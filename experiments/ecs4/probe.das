@@ -299,6 +299,7 @@ def main() : int {
         return 1
     }
     tplD.inv.note := "tpl inv"
+    tplD.inv.items := ["i1", "i2"]
     var capturedTpl <- ecs4::CaptureTemplate(tplIds[0])
     var capturedIds <- ecs4::SpawnTemplate(capturedTpl)
     if (length(capturedIds) != 2 || ParentOf(capturedIds[1]) != capturedIds[0]) {
@@ -308,7 +309,7 @@ def main() : int {
     var capturedD = MakeRef(capturedIds[1], type<Door>)
     if (!capturedD.open || capturedD.locked || capturedD.title != "tpl door"
         || length(capturedD.tags) != 1 || capturedD.tags[0] != "x"
-        || capturedD.inv.note != "tpl inv") {
+        || capturedD.inv.note != "tpl inv" || length(capturedD.inv.items) != 2) {
         print("FAIL: captured template script block\n")
         return 1
     }
