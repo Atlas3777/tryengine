@@ -143,27 +143,6 @@ def private ParseUInt64Array(cf : StructField?) : array<uint64> {
     return <- res
 }
 
-// requireMaterials is an array of authored references: a project path or "guid:<id>".
-// The loader resolves them to ids; there is no numeric fallback in the format.
-def private ParseAssetRefArray(cf : StructField?) : array<uint64> {
-    var res : array<uint64>
-    if (cf == null || !(cf.value is _array)) {
-        return <- res
-    }
-
-    assume arr = cf.value as _array
-    for (elem in arr) {
-        if (elem == null || !(elem.value is _string)) {
-            continue
-        }
-        let id = ResolveRef(elem.value as _string)
-        if (id != 0ul && !res.contains(id)) {
-            res |> push(id)
-        }
-    }
-    return <- res
-}
-
 //! Authored reference -> runtime id. `guid:<u64>` is a pure parse and needs no registry, so a
 //! bundle's asset table resolves even in a headless context; anything else is an authored path
 //! resolved through the asset registry.
@@ -208,8 +187,8 @@ def private CollectAssetTable(var deps : Dependencies; cf : StructField?) {
 }
 
 // Dependencies live on the item's components. `model` is the only appearance form: a mesh
-// guide plus an optional authored `.mat` override. The mesh default material is added by the
-// loader once the mesh artifact is loaded, so it is not collected here.
+// guide plus an optional authored `.mat` override, named by its uid. The mesh default material
+// is added by the loader once the mesh artifact is loaded, so it is not collected here.
 def private CollectObjectDependencies(var deps : Dependencies; obj : table<string; StructField?> const) {
     let model_cf = obj?["model"] ?? null
     if (model_cf == null || !(model_cf.value is _object)) {
@@ -219,10 +198,7 @@ def private CollectObjectDependencies(var deps : Dependencies; obj : table<strin
 
     AddMeshDependency(deps, from_CF(model_obj?["mesh"] ?? null, type<uint64>))
 
-    let material_path = from_CF(model_obj?["material"] ?? null, type<string>)
-    if (!empty(material_path)) {
-        AddMaterialDependency(deps, ResolveRef(material_path))
-    }
+    AddMaterialDependency(deps, from_CF(model_obj?["material"] ?? null, type<uint64>))
 }
 
 // Authored array of items differs by kind: a scene lists entities, a prefab document
@@ -251,7 +227,7 @@ def public CollectDependencies(items_field : string; root : StructField?) : Depe
     for (id in ParseUInt64Array(root_obj?["requireMeshs"] ?? null)) {
         AddMeshDependency(deps, id)
     }
-    for (id in ParseAssetRefArray(root_obj?["requireMaterials"] ?? null)) {
+    for (id in ParseUInt64Array(root_obj?["requireMaterials"] ?? null)) {
         AddMaterialDependency(deps, id)
     }
 

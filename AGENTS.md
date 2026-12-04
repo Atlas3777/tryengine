@@ -379,8 +379,8 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   `tools/agent/texture-probe.sh`; см. `game/assets/ui/README.md`.
 - Текст контента читается только через `tryengine/Assets.das`, документ разбирается через
   `tryengine/Content.das`: скрипт называет авторский путь,
-  движок превращает его в `PathId(путь)` и берёт loose-файл (редактор) или чанк пака
-  (игра). Пути в игровом коде пишутся относительно `game/`: `content/...` и `data/...`;
+  движок резолвит путь в uid (`<файл>.uid` у авторитетного файла, `guid:` у импортируемого)
+  и берёт loose-файл (редактор) или чанк пака (игра). Пути в игровом коде пишутся относительно `game/`: `content/...` и `data/...`;
   префикс `game/` подразумевается. Расширение файла указывается всегда явно, ничего не
   дописывается. Прямой `daslib/fio`/`FileReader` в игровой логике запрещён.
 - Общий слой документов: `tryengine/Content.das`. Здесь живут путь по виду документа
@@ -455,7 +455,7 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   же путь; `PlayMode.EndPlay` делает `Loader::Abort`, а задача `Load` завершается по
   своему поколению. Запрос типизирован (`AddScene`/`AddPrefab`/`AddBundle`), а
   `AddResource(kind, id)` добавляет уже адресованный ресурс (базовый материал UI:
-  `AssetPathId(UiMaterialPath())`). Четыре ресурсных вида (mesh/material/texture/font)
+  `ResolveAssetPath(UiMaterialPath())`). Четыре ресурсных вида (mesh/material/texture/font)
   обслуживает одна таблица операций в Loader: «где запрашивается текстура» — одно место.
   Callback получает `maps : table<string; AssetMap>` — плоские карты алиасов запроса.
   `Content::Dependencies` несёт meshes/materials/textures/fonts, поэтому бандл грузит и

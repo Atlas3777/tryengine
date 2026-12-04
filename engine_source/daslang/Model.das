@@ -5,16 +5,17 @@ module Model shared public
 
 //! Runtime resolution of the authored `model` component.
 //!
-//! `ModelRender` holds a mesh guide plus an optional `.mat` path. The pointers a draw call
+//! `ModelRender` holds a mesh guide plus an optional authored material uid. The pointers a draw call
 //! needs live in two runtime-only components (`mesh`, `material`), exactly the pair the
 //! renderer reads. Resolution happens when an entity is created (`Prefab::Spawn`,
 //! `Scene::Load`) or when the editor re-applies a material — never in the frame loop:
 //! loading is the loader's job (`Loader::Load`), and a model that is not ready is an error,
 //! not a pop-in.
 //!
-//! The material id is the override path when it is set, and the mesh artifact default
-//! otherwise. A derived (imported) material therefore never appears in authored content:
-//! `guid:<id>` in the material field is rejected, the default is the way to reach it.
+//! The material id is the override uid when it is set, and the mesh artifact default
+//! otherwise. A derived (imported) material therefore never appears in authored content: the
+//! field addresses an authoritative `.mat` by the uid from its sidecar, and the mesh default
+//! is the only way to reach an imported one.
 
 require strings
 require daslib/decs
@@ -26,10 +27,8 @@ let public MODEL_FIELD : string = "model"
 let public MESH_POINTER_FIELD : string = "mesh"
 let public MATERIAL_POINTER_FIELD : string = "material"
 
-let private GUID_REF_PREFIX : string = "guid:"
-
-//! Authored pair resolved to resource ids. `ok` is false when the material field is not an
-//! authored path; `material` is 0 when the mesh has no default and nothing overrides it.
+//! Authored pair resolved to resource ids. `material` is 0 when the mesh has no default and
+//! nothing overrides it.
 struct public ModelRefs {
     mesh     : uint64 = 0ul
     material : uint64 = 0ul
@@ -45,23 +44,15 @@ def public MeshMaterial(mesh_id : uint64) : uint64 {
     return MeshDefaultMaterial(mesh_id)
 }
 
-//! Resolves the authored pair. Pure: it reads the registry and the loaded mesh artifact, and
-//! never requests or waits, so a caller can decide what "not ready" means for it.
-def public Resolve(mesh_id : uint64; material_path : string) : ModelRefs {
+//! Resolves the authored pair. Pure: it reads the loaded mesh artifact, and never requests or
+//! waits, so a caller can decide what "not ready" means for it.
+def public Resolve(mesh_id : uint64; material_id : uint64) : ModelRefs {
     var refs = ModelRefs()
     refs.mesh = mesh_id
     refs.ok = true
 
-    if (!empty(material_path)) {
-        if (starts_with(material_path, GUID_REF_PREFIX)) {
-            // A derived material is addressed through the mesh default, not by guid.
-            refs.ok = false
-            return refs
-        }
-        refs.material = ResolveAssetPath(material_path)
-        // An unknown path is an error, not an empty override: silently falling back to the
-        // mesh default would hide a typo.
-        refs.ok = refs.material != 0ul
+    if (material_id != 0ul) {
+        refs.material = material_id
         return refs
     }
 

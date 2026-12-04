@@ -24,6 +24,8 @@ require tryengine/AssetKind
 require tryengine/Model
 require tryeditor/UndoRedo
 require daslib/rtti
+require TryEditor
+require tryResources
 
 // ---------------------------------------------------------------------
 // Поиск сущности в decsState
@@ -357,8 +359,8 @@ def private AddComponent(target_eid : EntityId) {
 //   @min / @max      — границы значения (можно задавать по одной);
 //   @speed = 0.1     — шаг drag-виджета;
 //   @readonly        — значение показывается текстом, без редактирования;
-//   @asset = "kind:ext" — поле-строка рисуется asset picker'ом
-//                        (см. tryengine/AssetKind и tryeditor/AssetPicker).
+//   @asset = "kind:ext" — поле рисуется asset picker'ом: строка хранит путь, uint64 —
+//                        uid ассета (см. tryengine/AssetKind и tryeditor/AssetPicker).
 // ---------------------------------------------------------------------
 struct FieldUi {
     hidden     : bool
@@ -550,13 +552,26 @@ def private clamp_number(ptr : void?; type_name : string; ui : FieldUi) {
     }
 }
 
-//! Поле с @asset = "kind:ext": обычная строка с кнопкой `...`, открывающей picker.
+//! Как ассет подписан человеку: путь для авторитетного файла, `guid:<id>` для производного.
+def private AssetLabel(uid : uint64) : string {
+    if (uid == 0ul) {
+        return "(none)"
+    }
+    let ref = AssetRefOf(uid)
+    if (!empty(ref)) {
+        return ref
+    }
+    return "{uid:d}"
+}
+
+//! Поле с @asset = "kind:ext": строка хранит путь и правится в input_text, uint64 — uid из
+//! sidecar-файла и выбирается только picker'ом (число руками не набирают).
 def private draw_asset_field(ptr : void?; type_name : string; display_name : string; id_key : string; ui : FieldUi) {
     if (ptr == null) {
         return
     }
-    if (type_name != "string") {
-        text("{display_name}: @asset needs a string field, not {type_name}")
+    if (type_name != "string" && type_name != "uint64") {
+        text("{display_name}: @asset needs a string or uint64 field, not {type_name}")
         return
     }
 
@@ -567,6 +582,35 @@ def private draw_asset_field(ptr : void?; type_name : string; display_name : str
         query(selected_eid) $(let model : ModelRender) {
             mesh_guid = model.mesh
         }
+    }
+
+    if (type_name == "uint64") {
+        unsafe {
+            var uid_ptr = reinterpret<uint64?>(ptr)
+            if (ui.readonly) {
+                text("{display_name}: {AssetLabel(*uid_ptr)}")
+                return
+            }
+
+            let current_uid = *uid_ptr
+            text("{display_name}: {AssetLabel(current_uid)}")
+            same_line()
+            if (button(BT_ASSET_OPEN, (text = "...", size = float2(30.0f, 0.0f)))) {
+                OpenAssetPicker(ui.asset, display_name, AssetLabel(current_uid), id_key, mesh_guid,
+                                ui.asset.ext == ".mat")
+            }
+            same_line()
+            if (current_uid != 0ul && button(BT_ASSET_CLEAR_CURRENT, (text = "X", size = float2(24.0f, 0.0f)))) {
+                *uid_ptr = 0ul
+            }
+            if (DrawAssetPickerPopup(id_key)) {
+                let picked = AssetPickerSelectionGuid()
+                if (picked != 0ul) {
+                    *uid_ptr = picked
+                }
+            }
+        }
+        return
     }
 
     unsafe {

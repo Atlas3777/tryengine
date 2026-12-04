@@ -49,8 +49,8 @@ requireMeshs: u64[] = [
 	3081795527557720915
 	18103440006364373279
 ]
-requireMaterials: string[] = [
-	"game/data/materials/grid.mat"
+requireMaterials: u64[] = [
+	4398068869309258943
 ]
 entities: Entity[] = [
 	{
@@ -540,7 +540,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 726077074807720883
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_4"
 		transform: Transform = {
@@ -553,7 +553,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 8990122205378089754
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_6"
 		transform: Transform = {
@@ -566,7 +566,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 2574393259714014009
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_8"
 		transform: Transform = {
@@ -579,7 +579,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 3264295888716604816
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_10"
 		transform: Transform = {
@@ -592,7 +592,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 2663657617652471615
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_12"
 		transform: Transform = {
@@ -605,7 +605,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 13451670437182869878
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_14"
 		transform: Transform = {
@@ -618,7 +618,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 6031293327909370997
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_16"
 		transform: Transform = {
@@ -631,7 +631,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 3974438684548453052
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_18"
 		transform: Transform = {
@@ -644,7 +644,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 17929452535425380331
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_20"
 		transform: Transform = {
@@ -657,7 +657,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 14022145420905586130
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_22"
 		transform: Transform = {
@@ -670,7 +670,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 8888616393358494202
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_24"
 		transform: Transform = {
@@ -683,7 +683,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 17143569731499808147
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_26"
 		transform: Transform = {
@@ -696,7 +696,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 2494466235217284208
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_28"
 		transform: Transform = {
@@ -709,7 +709,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 12902887294098105753
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_30"
 		transform: Transform = {
@@ -722,7 +722,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 12943321870661767894
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_32"
 		transform: Transform = {
@@ -735,7 +735,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 2423253071036424607
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_34"
 		transform: Transform = {
@@ -748,7 +748,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 9939011442206921372
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_36"
 		transform: Transform = {
@@ -761,7 +761,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 5645386376281625173
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_38"
 		transform: Transform = {
@@ -774,7 +774,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 12277960924680109874
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_40"
 		transform: Transform = {
@@ -787,7 +787,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 17159622881926059723
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_42"
 		transform: Transform = {
@@ -800,7 +800,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 4772613053452011883
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_44"
 		transform: Transform = {
@@ -813,7 +813,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 865305938932217682
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_46"
 		transform: Transform = {
@@ -826,7 +826,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 12510219204091759889
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_48"
 		transform: Transform = {
@@ -839,7 +839,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 13647479687799065192
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_50"
 		transform: Transform = {
@@ -852,7 +852,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 9556154804787291447
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_52"
 		transform: Transform = {
@@ -865,7 +865,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 15225032641802345646
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_54"
 		transform: Transform = {
@@ -878,7 +878,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 1383099830046049005
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_56"
 		transform: Transform = {
@@ -891,7 +891,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 12518670683282547220
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_58"
 		transform: Transform = {
@@ -904,7 +904,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 6015981666543904051
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_60"
 		transform: Transform = {
@@ -917,7 +917,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 14280026797114272922
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_62"
 		transform: Transform = {
@@ -930,7 +930,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 13801240444677860220
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_64"
 		transform: Transform = {
@@ -943,7 +943,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 8003310385447707957
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_66"
 		transform: Transform = {
@@ -956,7 +956,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 8805375554757408310
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_68"
 		transform: Transform = {
@@ -969,7 +969,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 16999883059519201023
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_70"
 		transform: Transform = {
@@ -982,7 +982,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 12317566882587334480
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_72"
 		transform: Transform = {
@@ -995,7 +995,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 4063772571789600505
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_74"
 		transform: Transform = {
@@ -1008,7 +1008,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 12244621816552913114
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_76"
 		transform: Transform = {
@@ -1021,7 +1021,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 2559054660261195379
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_78"
 		transform: Transform = {
@@ -1034,7 +1034,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 10338540868120797012
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_80"
 		transform: Transform = {
@@ -1047,7 +1047,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 11519894942357681709
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_82"
 		transform: Transform = {
@@ -1060,7 +1060,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 14158238941320212813
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_84"
 		transform: Transform = {
@@ -1073,7 +1073,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 735118097648291828
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_86"
 		transform: Transform = {
@@ -1086,7 +1086,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 14843693320662042519
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_88"
 		transform: Transform = {
@@ -1099,7 +1099,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 3424245366053686542
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_90"
 		transform: Transform = {
@@ -1112,7 +1112,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 17575794542809730289
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_92"
 		transform: Transform = {
@@ -1125,7 +1125,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 1741344749783042632
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_94"
 		transform: Transform = {
@@ -1138,7 +1138,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 17163688725366189899
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_96"
 		transform: Transform = {
@@ -1151,7 +1151,7 @@ entities: Entity[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 3081795527557720915
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Vulcan_Scarlet_Lance_Material_Vulcan_0"
 		transform: Transform = {
@@ -1181,7 +1181,7 @@ entities: Entity[] = [
 		}
 		model: ModelRender = {
 			mesh: u64 = 18103440006364373279
-			material: string = "game/data/materials/grid.mat"
+			material: u64 = 4398068869309258943
 		}
 		tag: string = "PB Box"
 		transform: Transform = {
@@ -1199,7 +1199,7 @@ entities: Entity[] = [
 		}
 		model: ModelRender = {
 			mesh: u64 = 18103440006364373279
-			material: string = "game/data/materials/grid.mat"
+			material: u64 = 4398068869309258943
 		}
 		tag: string = "PB Box"
 		transform: Transform = {
@@ -1217,7 +1217,7 @@ entities: Entity[] = [
 		}
 		model: ModelRender = {
 			mesh: u64 = 18103440006364373279
-			material: string = "game/data/materials/grid.mat"
+			material: u64 = 4398068869309258943
 		}
 		tag: string = "PB Box"
 		transform: Transform = {
@@ -1235,7 +1235,7 @@ entities: Entity[] = [
 		}
 		model: ModelRender = {
 			mesh: u64 = 18103440006364373279
-			material: string = "game/data/materials/grid.mat"
+			material: u64 = 4398068869309258943
 		}
 		rigidBody: RigidBody = {
 			motion: i32 = 2
@@ -1260,7 +1260,7 @@ entities: Entity[] = [
 		}
 		model: ModelRender = {
 			mesh: u64 = 18103440006364373279
-			material: string = "game/data/materials/grid.mat"
+			material: u64 = 4398068869309258943
 		}
 		rigidBody: RigidBody = {
 			motion: i32 = 2
@@ -1285,7 +1285,7 @@ entities: Entity[] = [
 		}
 		model: ModelRender = {
 			mesh: u64 = 18103440006364373279
-			material: string = "game/data/materials/grid.mat"
+			material: u64 = 4398068869309258943
 		}
 		rigidBody: RigidBody = {
 			motion: i32 = 2
@@ -1310,7 +1310,7 @@ entities: Entity[] = [
 		}
 		model: ModelRender = {
 			mesh: u64 = 18103440006364373279
-			material: string = "game/data/materials/grid.mat"
+			material: u64 = 4398068869309258943
 		}
 		rigidBody: RigidBody = {
 			motion: i32 = 2

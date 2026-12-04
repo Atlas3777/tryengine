@@ -4,7 +4,7 @@ nodes: PrefabNode[] = [
 	{
 		model: ModelRender = {
 			mesh: u64 = 4063772571789600505
-			material: string = ""
+			material: u64 = 0
 		}
 		tag: string = "Object_74"
 		transform: Transform = {

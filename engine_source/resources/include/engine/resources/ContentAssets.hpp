@@ -34,17 +34,17 @@ inline uint64_t ConfigUInt64(const ConfigField* field) {
     return 0;
 }
 
-inline void AddRefArray(const ConfigField* field, const AssetRegistry& registry, eastl::vector<uint64_t>& out) {
+// Authored documents name resources by id now (uid), so a dependency array is a plain u64
+// array. Only bundle `ref` values are still strings -- they are the manifest's own syntax.
+inline void AddUidArray(const ConfigField* field, eastl::vector<uint64_t>& out) {
     const ConfigArray* array = field ? GetArray(field->value) : nullptr;
     if (!array)
         return;
 
     for (const auto& element : array->elements) {
-        if (const auto* ref = eastl::get_if<eastl::string>(&element.value)) {
-            const auto id = registry.ResolveRef(*ref);
-            if (id.has_value() && *id != 0)
-                out.push_back(*id);
-        }
+        const uint64_t id = ConfigUInt64(&element);
+        if (id != 0)
+            out.push_back(id);
     }
 }
 
@@ -84,20 +84,11 @@ inline void CollectPrefabDependencies(eastl::string_view text, const AssetRegist
         if (mesh != 0)
             out.meshes.push_back(mesh);
 
-        if (const ConfigField* ref_field = FindField(*model, "material")) {
-            const ConfigObject* ref_obj = GetObject(ref_field->value);
-            if (!ref_obj)
-                continue;
-            const ConfigField* path_field = FindField(*ref_obj, "path");
-            if (!path_field)
-                continue;
-            const auto* ref = eastl::get_if<eastl::string>(&path_field->value);
-            if (!ref || ref->empty())
-                continue;
-            const auto id = registry.ResolveRef(*ref);
-            if (id.has_value() && *id != 0)
-                out.materials.push_back(*id);
-        }
+        // The override is an authored uid; the mesh default is added by BuildSystem once the
+        // mesh artifact is read.
+        const uint64_t material = ConfigUInt64(FindField(*model, "material"));
+        if (material != 0)
+            out.materials.push_back(material);
     }
 }
 
@@ -111,8 +102,8 @@ inline void CollectSceneDependencies(eastl::string_view text, const AssetRegistr
         return;
     }
 
-    AddRefArray(FindField(*parsed, "requireMeshs"), registry, out.meshes);
-    AddRefArray(FindField(*parsed, "requireMaterials"), registry, out.materials);
+    AddUidArray(FindField(*parsed, "requireMeshs"), out.meshes);
+    AddUidArray(FindField(*parsed, "requireMaterials"), out.materials);
 }
 
 // A bundle declares the assets of its screen as `{ name, kind, ref }`. The loader learns the

@@ -69,10 +69,10 @@ var private material_loaded = false
 var private schema_pending = false
 var private status = ""
 var private material_guid : uint64 = 0ul
-var private material_ref = ""
+var private material_uid : uint64 = 0ul
 var private material_readonly = false
 var private last_synced_eid : EntityId = INVALID_ENTITY_ID
-var private last_synced_ref = ""
+var private last_synced_ref : uint64 = 0ul
 var private follow_state = ToggleState(value = true)
 var private last_asset_generation : uint64 = 0ul
 // Выбор в Asset Browser — отдельный вход в панель: serial растёт на каждый клик, поэтому
@@ -549,10 +549,10 @@ def private RequestSchema() {
     schema_pending = false
 }
 
-// Открывает материал по пути. guid — id, под которым материал живёт в кеше ресурсов;
-// asset_ref — авторская ссылка, которая уйдёт в компонент при Apply: путь для авторитетного
-// файла, "guid:<id>" для импортированного.
-def private LoadMaterialAt(path : string; guid : uint64; asset_ref : string) {
+// Открывает материал по пути. guid — id, под которым материал живёт в кеше ресурсов: у
+// авторитетного файла это uid из sidecar-файла, и именно он уходит в `model.material` при
+// Apply.
+def private LoadMaterialAt(path : string; guid : uint64) {
     material_path = path
 
     let text = fio::fread(path)
@@ -572,7 +572,7 @@ def private LoadMaterialAt(path : string; guid : uint64; asset_ref : string) {
     material_loaded = true
     material_readonly = IsImportedAsset(guid)
     material_guid = guid
-    material_ref = asset_ref
+    material_uid = guid
     clear(schema)
     RequestSchema()
     if (material_readonly) {
@@ -582,33 +582,27 @@ def private LoadMaterialAt(path : string; guid : uint64; asset_ref : string) {
     }
 }
 
-// Открывает .mat по авторскому пути: регистрирует файл в реестре (PathId) и читает его.
+// Открывает .mat по авторскому пути: регистрирует файл в реестре (uid из sidecar-файла) и читает его.
 def private OpenMaterial(path : string) {
-    LoadMaterialAt(path, RegisterMaterialFile(path), path)
+    LoadMaterialAt(path, RegisterMaterialFile(path))
 }
 
-// Авторская ссылка, которой сущность реально рисуется: оверрайд из `model.material`, а если
-// он пуст — материал по умолчанию из артефакта меша. Импортированный материал отдаётся как
-// `guid:<id>`: его можно смотреть и править живьём, но не назначать другой сущности.
-// Панель замечает не только смену выделения, но и выбор материала через инспектор.
-def private SelectedMaterialRef() : string {
+// Идентичность материала, которым сущность реально рисуется: оверрайд из `model.material`, а
+// если он нулевой — материал по умолчанию из артефакта меша. Импортированный материал можно
+// смотреть и править живьём, но не назначать другой сущности. Панель замечает не только
+// смену выделения, но и выбор материала через инспектор.
+def private SelectedMaterialUid() : uint64 {
     if (!is_alive(selected_eid)) {
-        return ""
+        return 0ul
     }
-    var asset_ref = ""
+    var material_id = 0ul
     query(selected_eid) $(let model : ModelRender) {
-        asset_ref = model.material
-        if (empty(asset_ref) && model.mesh != 0ul) {
-            let default_material = MeshDefaultMaterial(model.mesh)
-            if (default_material != 0ul) {
-                let canonical = AssetRefOf(default_material)
-                if (!empty(canonical)) {
-                    asset_ref = canonical
-                }
-            }
+        material_id = model.material
+        if (material_id == 0ul && model.mesh != 0ul) {
+            material_id = MeshDefaultMaterial(model.mesh)
         }
     }
-    return asset_ref
+    return material_id
 }
 
 // Материал выбранной сущности: `model` -> id (оверрайд или дефолт меша) -> путь из реестра -> файл.
@@ -619,37 +613,23 @@ def private SyncFromSelected() : bool {
         return true
     }
 
-    let asset_ref = SelectedMaterialRef()
-    if (empty(asset_ref)) {
+    let guid = SelectedMaterialUid()
+    if (guid == 0ul) {
         status = "entity [{selected_eid.id:d}] has no material"
         return true
     }
 
-    let guid = ResolveAssetRef(asset_ref)
-    if (guid == 0ul) {
-        // Реестр заполняется асинхронно: не считаем ссылку битой, повторим на следующем кадре.
-        status = "material '{asset_ref}': unresolved reference"
-        return false
-    }
-
-    // Канонизируем ссылку: авторитетный материал — путь, импортированный — guid.
-    // Так Apply переводит старый guid на путь, а не тиражирует его дальше.
-    let canonical = AssetRefOf(guid)
-    var resolved_ref = asset_ref
-    if (!empty(canonical)) {
-        resolved_ref = canonical
-    }
-
+    // Реестр заполняется асинхронно: не считаем id битым, повторим на следующем кадре.
     let path = GetAssetFilePath(guid)
     if (empty(path)) {
         status = "material {guid:d}: path is unknown"
         return false
     }
     if (path == material_path && guid == material_guid && material_loaded) {
-        material_ref = resolved_ref
+        material_uid = guid
         return true
     }
-    LoadMaterialAt(path, guid, resolved_ref)
+    LoadMaterialAt(path, guid)
     return true
 }
 
@@ -754,14 +734,14 @@ def private ApplyMaterial() {
 
     update_entity(selected_eid) @(eid, cmp) {
         var model = decs::get(cmp, Model::MODEL_FIELD, ModelRender())
-        model.material = material_ref
+        model.material = material_uid
         cmp |> set(Model::MODEL_FIELD, model)
     }
     commit()
 
     // Указатели ставит резолвер модели: ленивой загрузки в кадре больше нет.
     if (Model::ApplyToEntity(selected_eid)) {
-        status = "applied to entity [{selected_eid.id:d}], ref {material_ref}"
+        status = "applied to entity [{selected_eid.id:d}], material {material_uid:d}"
     } else {
         status = "applied to entity [{selected_eid.id:d}], but the material is not loaded yet"
     }
@@ -923,7 +903,7 @@ def DrawMaterialEditor() {
         if (material_loaded && !material_readonly) {
             let reloaded_guid = ReloadMaterialFile(material_path)
             if (reloaded_guid != 0ul) {
-                LoadMaterialAt(material_path, reloaded_guid, material_ref)
+                LoadMaterialAt(material_path, reloaded_guid)
             }
         }
     }
@@ -956,7 +936,7 @@ def DrawMaterialEditor() {
         checkbox(follow_state, "Follow selection")
 
         if (follow_state.value) {
-            let current_ref = SelectedMaterialRef()
+            let current_ref = SelectedMaterialUid()
             if (selected_eid != last_synced_eid || current_ref != last_synced_ref) {
                 if (SyncFromSelected()) {
                     last_synced_eid = selected_eid

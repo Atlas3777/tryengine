@@ -527,7 +527,7 @@ def public SaveCurrentScene() : void {
 
 struct private SaveSceneDTO {
     requireMeshs : array<uint64>
-    requireMaterials : array<string>
+    requireMaterials : array<uint64>
     entities : array<StructField?>
 }
 
@@ -626,15 +626,15 @@ def private save_scene_to_config() : string {
     active_scene.requireMeshs |> clear()
     active_scene.requireMaterials |> clear()
 
-    // The scene stores authored references, not ids: a mesh guide and an optional path to an
-    // authoritative `.mat`. The effective material (an override, or the mesh artifact
-    // default) is what the runtime releases, so the header carries the resolved id.
-    var material_refs : array<string>
+    // The scene stores authored ids, not references: a mesh guide and the uid of an optional
+    // authoritative `.mat`. The effective material (an override, or the mesh artifact default)
+    // is what the runtime releases, so the header carries the resolved id.
+    var material_refs : array<uint64>
     query() $(model : ModelRender) {
         if (model.mesh != 0ul && !active_scene.requireMeshs.contains(model.mesh)) {
             active_scene.requireMeshs |> push(model.mesh)
         }
-        if (!empty(model.material) && !material_refs.contains(model.material)) {
+        if (model.material != 0ul && !material_refs.contains(model.material)) {
             material_refs |> push(model.material)
         }
         let refs = Model::Resolve(model.mesh, model.material)

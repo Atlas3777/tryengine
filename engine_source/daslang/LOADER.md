@@ -148,7 +148,7 @@ assets: BundleAsset[] = [
 `kHudBundle`, `kPauseBundle`, `kShopBundle`. `main_menu`/`hud`/`pause`/`shop` объявляют
 `parent = "data/bundles/ui.bundle"`; `ui.bundle` — корень со шрифтом. Базовый материал UI в
 бандле не нужен: `UiConfig.material_path` фиксирован, boot-запрос добавляет его как ресурс
-(`AddResource("material", AssetPathId(UiMaterialPath()))`), а `UiSystem` только ждёт
+(`AddResource("material", ResolveAssetPath(UiMaterialPath()))`), а `UiSystem` только ждёт
 готовности.
 
 ## Где грузятся префабы

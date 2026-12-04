@@ -60,7 +60,7 @@
 ## Модель и загрузка ресурсов
 
 - Компонент `model` (`ModelRender` в `tryengine/Types`) — единственная авторская форма
-  внешности: `mesh` (гид примитива) и `material` (строка — путь к `.mat`, поле помечено
+  внешности: `mesh` (гид примитива) и `material` (`uint64` — uid авторитетного `.mat`, поле помечено
   `@asset = "data:mat"`).
   Пустой путь означает «материал по умолчанию из артефакта меша»; `guid:` в этом поле
   запрещён, производный материал достигается через дефолт.
@@ -435,7 +435,7 @@
   `FinalizeDescriptors` материал выделяет новый descriptor set, как при live-правке.
 - `UiSystem` — сервис процесса (один на приложение). Он **не запрашивает** ресурсы: базовый
   материал задан `UiConfig.material_path` (константа `kUiMaterialPath`, `ui.mat`) и грузится
-  boot-запросом как `AddResource("material", AssetPathId(UiMaterialPath()))`; `Tick` только
+  boot-запросом как `AddResource("material", ResolveAssetPath(UiMaterialPath()))`; `Tick` только
   опрашивает `ResourceManager`. Единственная точка чтения с диска — `Loader`; шрифты и
   текстуры экранов приходят из бандлов, `UiSystem::TextureMaterial`/`FontMaterial` лишь
   читают готовые `TextureSampler`/`Font` и один раз пишут ошибку, если ресурс никто не

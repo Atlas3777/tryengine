@@ -73,11 +73,12 @@
   glTF-импортёр пишет суб-ассеты тем же `WriteMaterialConfig`. Меняется содержимое
   артефактов — поднимай `GltfImporter::GetVersion()`, иначе старые JSON-артефакты
   останутся на диске.
-- Материал в `data/` — файл без `.meta`/GUID. Его id — `core::PathId(путь)`: одна
-  функция нормализации и FNV для редактора и рантайма. Все файлы авторитетных доменов
-  регистрирует `AssetPipeline::BuildTreeFromDisk` (`AssetRegistry::RegisterAuthoritative`),
-  поэтому `ResolvePath` находит материал без ручной регистрации. `RegisterMaterialFile` /
-  `ReloadMaterialFile` резолвят путь (fallback — регистрация) и грузят `.mat`;
+- Материал в `data/` — файл без `.meta`/GUID. Его id — uid из sidecar-файла `<файл>.uid`
+  рядом с файлом (десятичное число; пишет редактор, хранится в git). Все файлы авторитетных
+  доменов регистрирует `AssetPipeline::BuildTreeFromDisk` (`AssetRegistry::RegisterAuthoritative`),
+  поэтому `ResolvePath` находит материал без ручной регистрации, а
+  `AssetRegistry::RegisterAuthoritative` заводит `.uid` файлу, у которого его нет.
+  `RegisterMaterialFile` / `ReloadMaterialFile` резолвят путь (fallback — регистрация) и грузят `.mat`;
   `Invalidate` откладывает старый ресурс в retired: указатели, уже отданные в кадр, не
   повисают.
 - `MaterialConfig` зарегистрирован и как ресурс (`MaterialConfigLoader`): `BuildSystem`
@@ -91,7 +92,7 @@
   `.mat` в Asset Browser (`AssetSelection::serial` растёт на каждый клик, поэтому повторный
   выбор того же файла — тоже событие), кнопкой **New...** или галкой Follow selection.
   Follow selection следует за выделением: материал сущности — это оверрайд
-  `model.material`, а если он пуст — дефолт из артефакта меша (`MeshDefaultMaterial`),
+  `model.material`, а если он ноль — дефолт из артефакта меша (`MeshDefaultMaterial`),
   дальше -> путь из `AssetRegistry` (`GetAssetFilePath`) -> файл. Follow selection
   реагирует не только на смену `selected_eid`, но и на смену эффективного материала у
   той же сущности.
@@ -126,16 +127,17 @@
   остаётся в `retired_descriptor_sets` материала), иначе обновление набора, который уже
   используется записанным command buffer, даёт
   `VUID-vkUpdateDescriptorSets-None-03047`. После Save перезагружать материал нельзя:
-  указатель в компоненте сущности станет висячим. Apply пишет путь в `model.material`
-  (не id) и сразу просит `Model::ApplyToEntity` поставить указатели; в кадре загрузки нет,
-  поэтому материал должен быть готов на момент Apply.
+  указатель в компоненте сущности станет висячим. Apply пишет uid материала в
+  `model.material` и сразу просит `Model::ApplyToEntity` поставить указатели; в кадре
+  загрузки нет, поэтому материал должен быть готов на момент Apply.
 - `CF(table)` забирает таблицу по move (`_object <- v`). В `WriteMaterial` поэтому
   `params` и `textures` сначала копируются в промежуточную таблицу (`copy := m.params`),
   и только она уходит в `CF`. Без копии `LiveApply`/`Save` опустошали глобальный
   `material.params`, и следующий кадр `EnsureParam` создавал поля заново с дефолтами —
   выглядело как сброс значений и серый материал.
 - Авторитетные файлы не имеют `.meta`: при построении деревьев `AssetPipeline`
-  регистрирует их в `AssetRegistry` под id = `PathId(путь)`. Отдельного
+  регистрирует их в `AssetRegistry` под id = uid из `<файл>.uid` и передаёт ту же пару
+  дереву, поэтому `UiFile.guid` у них больше не ноль. Отдельного
   `RegisterLooseDirectory` в `EditorApp` больше нет — регистрация следует за сканированием
   домена, а не за списком расширений.
 
@@ -158,8 +160,9 @@
   ищутся сразу в game и engine; `AssetPickerSelectionGuid` отдаёт guid импортируемого
   ассета.
 - Обёрток-структур (`MaterialRef`, `SceneRef`, `PrefabRef`) больше нет: ссылка на ассет —
-  это строка. `model.material` (`tryengine/Types`) — путь к авторитетному `.mat`,
-  пустая строка означает материал по умолчанию из артефакта меша.
+  это id. `model.material` (`tryengine/Types`) — `uint64`, uid авторитетного `.mat`,
+  ноль означает материал по умолчанию из артефакта меша. Поле помечено `@asset = "data:mat"`,
+  и инспектор рисует для `uint64`-поля picker с подписью пути (число руками не набирается).
 - Обход дерева — `FileSystemUtils.ForEachFile(domain, ext_key)`, ключ расширения даёт
   `asset_ext_key(".scene")`; списком — `FindFiles`. Пример — `BuildManager`.
 - Указатели модели ставит редактор, а не проход кадра: после отрисовки компонентов
@@ -230,7 +233,7 @@
   через `decs::after_gc`. Строки и массивы компонентов лежат в сырой памяти архетипов,
   и без этих корней GC их не видит. `MarkGcRoots` берёт **только те компоненты, которые
   реально владеют das-памятью**: `string`/`array`/`table`/`tuple`/`variant`/`lambda` и
-  структуры с `firstGcField < count` (например, `ModelRender` с полем `material`).
+  структуры с `firstGcField < count`.
   POD-компоненты (`Transform`, `PhysicsBody`, коллайдеры) и указатели
   (`mesh`/`material`) не rooting'ятся: первым это не нужно, вторые адресуют C++-ресурсы,
   и общий walker ушёл бы в чужую память (SIGSEGV в `BaseGcDataWalker::walk_struct`).
@@ -436,9 +439,9 @@
 - Билд кладёт **все** `.prefab` из `game/content` и все файлы `game/data` в
   `common_dto.pak`, вместе с мешами и материалами, которые эти префабы упоминают
   (и их шейдерами/текстурами): иначе `Prefab::Spawn` в игре получил бы текст без ресурсов.
-  Тексты сцен — в пак своей сцены. Пак не хранит ни списка путей, ни стартовой сцены:
-  layout — это `id -> {offset, size}`, а `id` content-файла равен `PathId(путь)`, поэтому
-  игра находит файл по хешу того же авторского пути. `PakManager` монтирует paks до запуска
+  Тексты сцен — в пак своей сцены. Layout — это `id -> {offset, size}`, а `id` content-файла
+  — uid; рядом едет таблица `uid -> авторский путь`, поэтому игра находит стартовую сцену и
+  бандл, названные путём. `PakManager` монтирует paks до запуска
   скриптов, поэтому задача `Loader::Load` читает сцены, бандлы и префабы через тот же
   `tryengine/Assets`, что и редактор; игра не читает loose-файлы и не перечисляет контент.
 - `game_client` не прогревает контент: `GameApp::Init` только монтирует паки и грузит
@@ -508,7 +511,7 @@
   локальных позах.
 - Формат префаба — `version: u32 = 7`, трансформ узла пишется как `transform: Transform = {
   position: ..., rotation: ..., scale: ... }`, внешность — `model: ModelRender = { mesh: ...,
-  material: "" }`. Импортёр glTF (`GetVersion() == 13`) пишет тот же формат и
+  material: 0ul }` (uid авторитетного материала, ноль — дефолт меша). Импортёр glTF (`GetVersion() == 13`) пишет тот же формат и
   печёт материал по умолчанию в шапку меш-артефакта, поэтому старые артефакты
   переимпортируются. `Prefab::BuildPrefabTextFromEntity` обнуляет `transform.position`
   корня, rotation/scale сохраняет.
@@ -720,8 +723,8 @@
   1 м имеет видимые верхнюю/нижнюю линии, хотя промежуточной горизонтальной клетки у неё нет.
   Параметры `albedo_color`, `line_color`, `cell_size`, `line_width` редактируются панелью
   Material.
-- Меш лежит в `data`, а не в `assets`: это авторитетный файл без импортёра, id —
-  `PathId("game/data/meshes/unit_box.mesh")`. Пересоздать его —
+- Меш лежит в `data`, а не в `assets`: это авторитетный файл без импортёра, id — его uid
+  (`game/data/meshes/unit_box.mesh.uid`). Пересоздать его —
   `python3 tools/agent/make-unit-box.py`; файл коммитится, потому что авторитетный домен не
   импортируется. Меняешь `MeshVersion` — обнови и скрипт.
 - Прогрев ассетов — `ProBuilderStart()` из `EditorStart`, не `[init]`: module init выполняется

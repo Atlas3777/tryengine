@@ -152,7 +152,7 @@ def main() : int {
 
     // --- the save path writes only declared save = true components ---
     let saved : EntityId = create_entity() @(seid : EntityId; var cmp : ComponentMap) {
-        cmp |> set("model", ModelRender(mesh = 0ul, material = ""))
+        cmp |> set("model", ModelRender(mesh = 0ul, material = 0ul))
     }
     commit()
     invoke(g_ecs_creators["transform"], saved)

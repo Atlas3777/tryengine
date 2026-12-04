@@ -5,9 +5,9 @@ header: AssetMetaHeader = {
 	]
 }
 settings: TextureImportSettings = {
-	format: string = "rgba8_srgb"
+	format: string = "r8"
 	generate_mips: bool = false
 	max_size: u32 = 0
 	filter: string = "linear"
-	wrap: string = "clamp"
+	wrap: string = "repeat"
 }

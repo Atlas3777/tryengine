@@ -57,6 +57,11 @@ require imgui/imgui_boost_v2
 let private UNIT_BOX_PATH : string = "data/meshes/unit_box.mesh"
 let private GRID_MATERIAL_PATH : string = "game/data/materials/grid.mat"
 
+//! The component stores the authored uid, not the path; the tool only knows the path.
+def private GridMaterialId() : uint64 {
+    return ResolveAssetPath(GRID_MATERIAL_PATH)
+}
+
 // The tag also marks the entity as a ProBuilder box. It is a saved component, so the
 // collider sync keeps working after the scene is written and loaded again.
 let private BOX_TAG : string = "PB Box"
@@ -122,7 +127,7 @@ def public ProBuilderStart() {
         print("[PROBUILDER] mesh '{UNIT_BOX_PATH}' is not registered; check game/data/meshes/unit_box.mesh\n")
         return
     }
-    let refs = Model::Resolve(mesh_id, GRID_MATERIAL_PATH)
+    let refs = Model::Resolve(mesh_id, GridMaterialId())
     if (!refs.ok) {
         print("[PROBUILDER] material '{GRID_MATERIAL_PATH}' is not registered\n")
         return
@@ -418,7 +423,8 @@ def private CreateBox(spec : BoxSpec) : bool {
         pb_status = "unit box mesh is not registered: {UNIT_BOX_PATH}"
         return false
     }
-    let refs = Model::Resolve(mesh_id, GRID_MATERIAL_PATH)
+    let grid_material_id = GridMaterialId()
+    let refs = Model::Resolve(mesh_id, grid_material_id)
     if (!refs.ok) {
         pb_status = "grid material is not resolvable: {GRID_MATERIAL_PATH}"
         return false
@@ -447,7 +453,7 @@ def private CreateBox(spec : BoxSpec) : bool {
         // object can be moved, rotated or scaled without losing the box size.
         ApplyEntityTransform(cmp, center, rotation, float3(1.0f, 1.0f, 1.0f))
         cmp |> set("meshScale", MeshScale(scale = size))
-        cmp |> set("model", ModelRender(mesh = mesh_id, material = GRID_MATERIAL_PATH))
+        cmp |> set("model", ModelRender(mesh = mesh_id, material = grid_material_id))
         cmp |> set(Model::MESH_POINTER_FIELD, mesh_pointer)
         cmp |> set(Model::MATERIAL_POINTER_FIELD, material_pointer)
         if (add_collider) {

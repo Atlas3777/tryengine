@@ -188,7 +188,7 @@ def public ResolveModels(data : EntitySetTemplate?; var out_refs : array<Model::
         let model = data.nodes[node_index].model
         let refs = Model::Resolve(model.mesh, model.material)
         if (!refs.ok) {
-            print("[ENTITY SET ERROR] '{data.path}' node {node_index}: material '{model.material}' is not an existing authored .mat path; a derived material is reached through the mesh default\n")
+            print("[ENTITY SET ERROR] '{data.path}' node {node_index}: material {model.material:d} is not an existing authored .mat uid; a derived material is reached through the mesh default\n")
             return false
         }
         if (model.mesh != 0ul && !Model::IsReady(refs)) {

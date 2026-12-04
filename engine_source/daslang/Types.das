@@ -9,16 +9,17 @@ require tryengine/ConfigFormatBoost
 require tryengine/Serializable
 
 // Authored appearance of one entity, one component. `mesh` is the imported mesh guide per
-// primitive; `material` is an optional override to an authoritative `.mat` — a derived
-// (imported) material is reached through its mesh artifact default, never addressed from
-// authored content. An empty path means "the material the mesh artifact carries by default".
+// primitive; `material` is an optional override to an authoritative `.mat`, addressed by the
+// uid from its sidecar — a derived (imported) material is reached through its mesh artifact
+// default, never addressed from authored content. 0 means "the material the mesh artifact
+// carries by default".
 // The pair of pointers a draw call needs lives in the runtime-only `mesh`/`material`
 // components, resolved once at entity creation — the frame loop never loads anything.
 [DecsSerializable]
 struct ModelRender {
     mesh     : uint64 = 0ul
     @asset = "data:mat"
-    material : string
+    material : uint64 = 0ul
 }
 
 // Authored mesh scale, applied by the renderer on top of Transform.scale. The mesh keeps its
