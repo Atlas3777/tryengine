@@ -12,6 +12,7 @@ require ecs4_macros
 
 var g_script_order : array<string>
 var g_event_order : array<string>
+var g_system_order : array<string>
 var g_pair_added = 0
 var g_change_calls = 0
 
@@ -137,9 +138,24 @@ struct ChangeWatcher {
     }
 }
 
+[system(phase = "order_test")]
+def OrderSysA() {
+    g_system_order |> push("A")
+}
+
+[system(phase = "order_test", after = "OrderSysA")]
+def OrderSysB() {
+    g_system_order |> push("B")
+}
+
+[system(phase = "order_test", before = "OrderSysA")]
+def OrderSysC() {
+    g_system_order |> push("C")
+}
+
 [system(phase = "fixed", reads = "Transform", writes = "Health")]
-def Sense(eid : ecs4::Entity; t : Transform; var h : Health) {
-    // Stub system: the access declaration comes from the parameters.
+def Sense() {
+    // System body would call query() $(eid : Entity; t : Transform; h : Health) { ... }.
 }
 
 [export]
@@ -504,6 +520,14 @@ def main() : int {
         return 1
     }
 
+    // ---- system order: phase -> after/before -> declaration ----
+    ecs4::RunSystems("order_test")
+    if (length(g_system_order) != 3 || g_system_order[0] != "C" || g_system_order[1] != "A"
+        || g_system_order[2] != "B") {
+        print("FAIL: system order {g_system_order}\n")
+        return 1
+    }
+
     // ---- script attach order, events, pair and change callbacks ----
     let ordered = Spawn()
     AttachOrderB(ordered)
@@ -528,6 +552,13 @@ def main() : int {
     FlushEvents()
     if (length(g_event_order) != 2 || g_event_order[0] != "A" || g_event_order[1] != "B") {
         print("FAIL: global event order {g_event_order}\n")
+        return 1
+    }
+    clear(g_event_order)
+    emit(globalOrder, EventA())
+    ecs4::ecs_barrier()
+    if (length(g_event_order) != 1 || g_event_order[0] != "A") {
+        print("FAIL: barrier did not flush events {g_event_order}\n")
         return 1
     }
 

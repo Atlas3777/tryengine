@@ -1035,10 +1035,20 @@ class WritesMacro : AstStructureAnnotation {
 [function_macro(name="system")]
 class SystemMacro : AstFunctionAnnotation {
     def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
+        if (!empty(func.arguments)) {
+            errors := "ecs4: [system] '{func.name}' must have no arguments for now; call query() in the body"
+            return false
+        }
         let readsArg = find_arg(args, "reads")
         let writesArg = find_arg(args, "writes")
         let reads = readsArg is tString ? string(readsArg as tString) : ""
         let writes = writesArg is tString ? string(writesArg as tString) : ""
+        let phaseArg = find_arg(args, "phase")
+        let phase = phaseArg is tString ? string(phaseArg as tString) : "fixed"
+        let afterArg = find_arg(args, "after")
+        let after = afterArg is tString ? string(afterArg as tString) : ""
+        let beforeArg = find_arg(args, "before")
+        let before = beforeArg is tString ? string(beforeArg as tString) : ""
         for (name in [reads, writes]) {
             if (empty(name)) continue
             for (part in split(name, ",")) {
@@ -1051,7 +1061,18 @@ class SystemMacro : AstFunctionAnnotation {
         }
         let mod = compiling_module()
         if (!AddAccessStringFunction(mod, func.at, "{func.name}Reads", reads, errors)) return false
-        return AddAccessStringFunction(mod, func.at, "{func.name}Writes", writes, errors)
+        if (!AddAccessStringFunction(mod, func.at, "{func.name}Writes", writes, errors)) return false
+
+        let name = string(func.name)
+        var fnReg = qmacro_function("__ecs4_reg_system_{name}") $() : void {
+            ecs4::RegisterSystem($v(name), $v(phase), $v(after), $v(before), $v(reads), $v(writes), @() {
+                $c(name)()
+            })
+        }
+        fnReg.flags.generated = true
+        fnReg.flags.init = true
+        fnReg.body |> force_at(func.at)
+        return AddGenerated(mod, fnReg, errors)
     }
 }
 

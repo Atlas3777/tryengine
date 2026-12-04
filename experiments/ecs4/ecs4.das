@@ -31,6 +31,7 @@ require daslib/rtti public
 require daslib/typemacro_boost
 require daslib/algorithm
 require strings
+require daslib/strings_boost
 
 // ---------------------------------------------------------------- entity handle
 
@@ -1216,11 +1217,25 @@ def FlushEvents() {
     //! Delivers the current FIFO in global order; events emitted by handlers wait for the next call.
     if (empty(g_events)) return
     var events <- g_events
+    let nested = g_ecs4.in_pass != 0
+    if (!nested) {
+        ecs_begin_pass()
+    }
     for (r in events) {
         unsafe {
             DispatchEvent(r.event, r.eid, addr(r.data[0]))
         }
     }
+    if (!nested) {
+        ecs_end_pass()
+    }
+}
+
+[init]
+def ecs4_register_event_barrier() {
+    RegisterBarrierHook(@() {
+        FlushEvents()
+    })
 }
 
 def DispatchEvent(event : uint64; eid : Entity; evp : void?) {
@@ -1234,6 +1249,115 @@ def DispatchEvent(event : uint64; eid : Entity; evp : void?) {
                 h.fn |> invoke(eid, evp)
             }
         }
+    }
+}
+
+struct SystemRecord {
+    //! One [system] function: phase, dependencies, declared access and the entry point.
+    name   : string
+    phase  : string
+    after  : string
+    before : string
+    reads  : string
+    writes : string
+    fn     : lambda<() : void>
+}
+
+var g_systems : array<SystemRecord>
+
+def public RegisterSystem(name : string; phase : string; after : string; before : string;
+                          reads : string; writes : string; fn : lambda<() : void>) {
+    //! Called from the generated [init] of every [system].
+    for (r in g_systems) {
+        if (r.name == name) {
+            panic("ecs4: duplicate system '{name}'")
+        }
+    }
+    g_systems |> push(SystemRecord(name = name, phase = phase, after = after, before = before,
+        reads = reads, writes = writes, fn = fn))
+}
+
+def private SystemNames(spec : string) : array<string> {
+    var res : array<string>
+    for (part in split(spec, ",")) {
+        let name = trim(part)
+        if (!empty(name)) {
+            res |> push(name)
+        }
+    }
+    return <- res
+}
+
+def public RunSystems(phase : string) {
+    //! Runs systems of one phase in phase -> after/before -> declaration order.
+    var idxs : array<int>
+    var phaseNames : table<string; bool>
+    for (i in range(length(g_systems))) {
+        if (g_systems[i].phase != phase) continue
+        idxs |> push(i)
+        phaseNames[g_systems[i].name] = true
+    }
+    for (i in idxs) {
+        for (dep in SystemNames(g_systems[i].after)) {
+            if (!key_exists(phaseNames, dep)) {
+                panic("ecs4: system '{g_systems[i].name}' waits for unknown system '{dep}' in phase '{phase}'")
+            }
+        }
+        for (dep in SystemNames(g_systems[i].before)) {
+            if (!key_exists(phaseNames, dep)) {
+                panic("ecs4: system '{g_systems[i].name}' must run before unknown system '{dep}' in phase '{phase}'")
+            }
+        }
+    }
+    // Predecessors: `after = X` means this depends on X; `before = X` means X depends on this.
+    var deps : table<string; array<string>>
+    for (i in idxs) {
+        for (dep in SystemNames(g_systems[i].after)) {
+            unsafe {
+                deps[g_systems[i].name] |> push(dep)
+            }
+        }
+        for (dep in SystemNames(g_systems[i].before)) {
+            unsafe {
+                deps[dep] |> push(g_systems[i].name)
+            }
+        }
+    }
+    var done : table<string; bool>
+    var count = 0
+    while (count < length(idxs)) {
+        var picked = -1
+        for (i in idxs) {
+            let name = g_systems[i].name
+            if (done?[name] ?? false) continue
+            var ready = true
+            if (key_exists(deps, name)) {
+                for (dep in deps[name]) {
+                    if (!(done?[dep] ?? false)) {
+                        ready = false
+                        break
+                    }
+                }
+            }
+            if (ready) {
+                picked = i
+                break
+            }
+        }
+        if (picked < 0) {
+            panic("ecs4: system order cycle in phase '{phase}'")
+        }
+        g_systems[picked].fn |> invoke()
+        ecs_barrier()
+        done[g_systems[picked].name] = true
+        count += 1
+    }
+}
+
+def public RunFrameSystems() {
+    //! Canonical phase order. The host can call one phase explicitly instead.
+    for (phase in ["load", "fixed", "update", "present"]) {
+        RunSystems(phase)
     }
 }
 
