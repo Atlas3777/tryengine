@@ -1,0 +1,423 @@
+options gen2
+options no_aot
+options relaxed_assign = false
+options gc
+
+//! ecs4 prototype on the ecs4 typed archetype world.
+//! A script struct is a handle + methods; its data fields become separate components.
+//! Run with the project file: daslang -project project.das_project experiments/ecs4/probe.das
+
+require ecs4
+require ecs4_macros
+
+[Component]
+struct Transform {
+    position : float3
+    rotation : float3
+}
+
+[Component]
+struct Health {
+    hp : int
+    max_hp : int
+}
+
+[Component]
+struct Inventory {
+    items : array<string>
+    note  : string
+}
+
+[Relationship(exclusive, acyclic, on_delete_target = "delete")]
+struct ChildOf {}
+
+[Relationship]
+struct Likes {}
+
+[Relationship(transitive)]
+struct LocatedIn {}
+
+[Relationship(symmetric)]
+struct Allies {}
+
+[Relationship(reflexive)]
+struct IsA {}
+
+[Relationship]
+struct Owns {
+    count : int
+}
+
+[Relationship(exclusive, symmetric)]
+struct MarriedTo {}
+
+[Event]
+struct Interact {
+    actor : ecs4::Entity = ecs4::ECS_NULL_ENTITY
+}
+
+[Script, uses(trans = Transform, health = Health, inv = Inventory), reads(Transform), writes(Health)]
+struct Door {
+    open   : bool = false
+    locked : bool = true
+    title  : string = "door"
+    tags   : array<string>
+
+    [on(Interact)]
+    def OnInteract(ev : Interact) {
+        if (entity.locked) {
+            return
+        }
+        entity.open := true
+        entity.trans.position := float3(1.0, 2.0, 3.0)
+        entity.health.hp := 42
+    }
+}
+
+[Script, uses(health = Health)]
+struct Weapon {
+    cooldown : bool = false
+}
+
+[system(phase = "fixed", reads = "Transform", writes = "Health")]
+def Sense(eid : ecs4::Entity; t : Transform; var h : Health) {
+    // Stub system: the access declaration comes from the parameters.
+}
+
+[export]
+def main() : int {
+    ecs4::ecs_reset()
+    let eid = Spawn()
+    AttachDoor(eid)
+
+    var entity = MakeRef(eid, type<Door>)
+    entity.locked := false
+    entity.title := "front door"
+    entity.tags := ["a", "b"]
+    entity.inv.note := "hello"
+    entity.inv.items := ["x", "y"]
+    unsafe {
+        heap_collect(true)
+    }
+    emit(eid, Interact())
+    FlushEvents()
+
+    if (!entity.open) {
+        print("FAIL: open field was not written\n")
+        return 1
+    }
+    if (entity.trans.position != float3(1.0, 2.0, 3.0)) {
+        print("FAIL: transform was not written\n")
+        return 1
+    }
+    if (entity.health.hp != 42) {
+        print("FAIL: health was not written\n")
+        return 1
+    }
+    if (entity.title != "front door" || length(entity.tags) != 2 || entity.tags[1] != "b") {
+        print("FAIL: non-POD script fields\n")
+        return 1
+    }
+    if (entity.inv.note != "hello" || length(entity.inv.items) != 2) {
+        print("FAIL: non-POD shared component\n")
+        return 1
+    }
+
+    // ---- relationships: pairs `(Relationship, target)`, flecs style ----
+    let bob = Spawn()
+    let apples = Spawn()
+    let pears = Spawn()
+    AddPair(bob, Likes(), apples)
+    AddPair(bob, Likes(), pears)
+    if (!HasPair(bob, type<Likes>, apples) || !HasPair(bob, type<Likes>, pears)) {
+        print("FAIL: two targets of one relationship\n")
+        return 1
+    }
+    var likeTargets <- TargetsOf(bob, type<Likes>)
+    if (length(likeTargets) != 2) {
+        print("FAIL: TargetsOf returned {length(likeTargets)}\n")
+        return 1
+    }
+    var likeRows = 0
+    ForEachLikesAny() $(src, tgt) {
+        if (src == bob) {
+            likeRows += 1
+        }
+    }
+    if (likeRows != 2) {
+        print("FAIL: ForEachLikesAny rows {likeRows}\n")
+        return 1
+    }
+    var toApple = 0
+    ForEachPairTo(apples) $(src, rel) {
+        if (src == bob && rel == ecs4::ecs4_hash(type<Likes>)) {
+            toApple += 1
+        }
+    }
+    if (toApple != 1) {
+        print("FAIL: ForEachPairTo rows {toApple}\n")
+        return 1
+    }
+    RemovePair(bob, Likes(), apples)
+    if (HasPair(bob, type<Likes>, apples) || length(TargetsOf(bob, type<Likes>)) != 1) {
+        print("FAIL: RemovePair left a target\n")
+        return 1
+    }
+
+    // Exclusive: a second target replaces the first.
+    let parentA = Spawn()
+    let parentB = Spawn()
+    let child = Spawn()
+    AddPair(child, ChildOf(), parentA)
+    AddPair(child, ChildOf(), parentB)
+    if (TargetOf(child, type<ChildOf>) != parentB) {
+        print("FAIL: exclusive relationship did not replace the target\n")
+        return 1
+    }
+    if (length(TargetsOf(child, type<ChildOf>)) != 1) {
+        print("FAIL: exclusive relationship kept two targets\n")
+        return 1
+    }
+    var children = 0
+    ForEachChildOf(parentB) $(e) {
+        children += 1
+    }
+    if (children != 1) {
+        print("FAIL: ForEachChildOf rows {children}\n")
+        return 1
+    }
+    children = 0
+    ForEachRelation(type<ChildOf>, parentB) $(e, tgt) {
+        children += 1
+    }
+    if (children != 1) {
+        print("FAIL: ForEachRelation rows {children}\n")
+        return 1
+    }
+
+    // Acyclic: adding the reverse edge would close a cycle.
+    if (!ecs4::WouldCycle(ecs4::ecs4_hash(type<ChildOf>), parentB, child)) {
+        print("FAIL: WouldCycle missed a child-parent cycle\n")
+        return 1
+    }
+
+    // OnDeleteTarget = delete: destroying the parent destroys the children.
+    let root = Spawn()
+    let leaf = Spawn()
+    AddPair(leaf, ChildOf(), root)
+    Destroy(root)
+    if (IsAlive(leaf)) {
+        print("FAIL: on_delete_target = delete kept the child alive\n")
+        return 1
+    }
+
+    // Default OnDeleteTarget = remove: the source survives, the pair does not.
+    let apple = Spawn()
+    let eater = Spawn()
+    AddPair(eater, Likes(), apple)
+    Destroy(apple)
+    if (!IsAlive(eater) || HasPair(eater, type<Likes>, apple)) {
+        print("FAIL: default target cleanup\n")
+        return 1
+    }
+
+    // Transitive: Manhattan is in New York, New York is in the USA.
+    let manhattan = Spawn()
+    let newYork = Spawn()
+    let usa = Spawn()
+    AddPair(manhattan, LocatedIn(), newYork)
+    AddPair(newYork, LocatedIn(), usa)
+    var reach = 0
+    ForEachLocatedIn(usa) $(e) {
+        reach += 1
+    }
+    if (reach != 2) {
+        print("FAIL: transitive ForEachLocatedIn rows {reach}\n")
+        return 1
+    }
+    if (length(relations_of(type<LocatedIn>, usa)) != 2) {
+        print("FAIL: relations_of did not follow transitivity\n")
+        return 1
+    }
+
+    // Symmetric: both directions are stored and removed together.
+    let alice = Spawn()
+    let ally = Spawn()
+    AddPair(alice, Allies(), ally)
+    if (!HasPair(ally, type<Allies>, alice)) {
+        print("FAIL: symmetric relationship did not add the reverse\n")
+        return 1
+    }
+    RemovePair(alice, Allies(), ally)
+    if (HasPair(ally, type<Allies>, alice)) {
+        print("FAIL: symmetric relationship did not remove the reverse\n")
+        return 1
+    }
+
+    // Reflexive: `IsA(tree, tree)` holds without a stored pair.
+    let oak = Spawn()
+    if (!HasPair(oak, type<IsA>, oak)) {
+        print("FAIL: reflexive relationship is false on itself\n")
+        return 1
+    }
+    var reflexRows = 0
+    ForEachIsA(oak) $(src) {
+        if (src == oak) {
+            reflexRows += 1
+        }
+    }
+    if (reflexRows != 1) {
+        print("FAIL: reflexive ForEachIsA rows {reflexRows}\n")
+        return 1
+    }
+
+    // Pair data: one POD value per (relationship, target).
+    let owner = Spawn()
+    let item = Spawn()
+    AddPair(owner, Owns(count = 3), item)
+    var owned : Owns
+    if (!GetPair(owner, type<Owns>, item, owned) || owned.count != 3) {
+        print("FAIL: pair data was not stored\n")
+        return 1
+    }
+    var ownedRows = 0
+    ForEachOwns(item) $(src, value) {
+        if (src == owner && value.count == 3) {
+            ownedRows += 1
+        }
+    }
+    if (ownedRows != 1) {
+        print("FAIL: ForEachOwns rows {ownedRows}\n")
+        return 1
+    }
+    RemovePair(owner, Owns(), item)
+    if (HasPair(owner, type<Owns>, item)) {
+        print("FAIL: pair data was not removed\n")
+        return 1
+    }
+
+    // Exclusive + symmetric: replacing a partner clears the old reverse edge too.
+    let husband = Spawn()
+    let wifeA = Spawn()
+    let wifeB = Spawn()
+    AddPair(husband, MarriedTo(), wifeA)
+    if (!HasPair(wifeA, type<MarriedTo>, husband)) {
+        print("FAIL: exclusive+symmetric reverse edge\n")
+        return 1
+    }
+    AddPair(husband, MarriedTo(), wifeB)
+    if (HasPair(wifeA, type<MarriedTo>, husband) || !HasPair(wifeB, type<MarriedTo>, husband)) {
+        print("FAIL: exclusive+symmetric did not replace the partner\n")
+        return 1
+    }
+    RemovePair(husband, MarriedTo(), wifeB)
+    if (HasPair(wifeB, type<MarriedTo>, husband)) {
+        print("FAIL: exclusive+symmetric left the reverse edge\n")
+        return 1
+    }
+
+    // Pair data survives a migration into another archetype (adding a component).
+    let owner2 = Spawn()
+    let item2 = Spawn()
+    AddPair(owner2, Owns(count = 5), item2)
+    unsafe {
+        var h = Health(hp = 1, max_hp = 2)
+        ecs4::ecs4_add_any(owner2, type<Health>, addr(h))
+    }
+    var owned2 : Owns
+    if (!GetPair(owner2, type<Owns>, item2, owned2) || owned2.count != 5) {
+        print("FAIL: pair data was lost on migration\n")
+        return 1
+    }
+    var migratedRows = 0
+    ForEachOwnsAny() $(src, tgt, value) {
+        if (src == owner2 && tgt == item2 && value.count == 5) {
+            migratedRows += 1
+        }
+    }
+    if (migratedRows != 1) {
+        print("FAIL: pair query missed the migrated archetype\n")
+        return 1
+    }
+
+    // Destroying the source removes its pairs from the target's reverse query.
+    let gone = Spawn()
+    let keeper = Spawn()
+    AddPair(gone, Likes(), keeper)
+    Destroy(gone)
+    var goneRows = 0
+    ForEachLikes(keeper) $(src) {
+        goneRows += 1
+    }
+    if (goneRows != 0) {
+        print("FAIL: destroyed source left a pair\n")
+        return 1
+    }
+
+    // Target generation: a reused slot must not match an old pair.
+    let dying = Spawn()
+    let watcher = Spawn()
+    AddPair(watcher, Likes(), dying)
+    let dyingIndex = ecs4::ecs_entity_index(dying)
+    Destroy(dying)
+    let reused = Spawn()
+    if (ecs4::ecs_entity_index(reused) == dyingIndex && HasPair(watcher, type<Likes>, reused)) {
+        print("FAIL: a reused entity slot matched an old pair\n")
+        return 1
+    }
+
+    print("fields={DoorFields()} reads={DoorReads()} writes={DoorWrites()}\n")
+    print("sys reads={SenseReads()} writes={SenseWrites()}\n")
+
+    var openComp : Door__open
+    unsafe {
+        ecs4::ecs4_get_into(type<Door__open>, eid, openComp)
+    }
+    if (!openComp.value) {
+        print("FAIL: Door__open component was not written\n")
+        return 1
+    }
+
+    AttachWeapon(eid)
+    let weapon = MakeRef(eid, type<Weapon>)
+    weapon.cooldown := true
+    if (!unsafe(ecs4::ecs4_has_any(type<Weapon__cooldown>, eid))) {
+        print("FAIL: second script component was not added\n")
+        return 1
+    }
+
+    DetachDoor(eid)
+    if (unsafe(ecs4::ecs4_has_any(type<Door__open>, eid))) {
+        print("FAIL: DetachDoor left Door__open on the entity\n")
+        return 1
+    }
+    AttachDoor(eid)
+    entity.title := "again"
+
+    // Generation / tombstone: destroy, reuse the slot, old handle must be dead.
+    let genBefore = ecs4::ecs_entity_generation(eid)
+    Destroy(eid)
+    if (ecs4::IsAlive(eid)) {
+        print("FAIL: destroyed entity is still alive\n")
+        return 1
+    }
+    let eid2 = Spawn()
+    if (ecs4::ecs_entity_index(eid2) != ecs4::ecs_entity_index(eid)) {
+        print("note: slot was not reused\n")
+    }
+    if (ecs4::ecs_entity_generation(eid2) == genBefore) {
+        print("FAIL: generation did not change on reuse\n")
+        return 1
+    }
+    if (ecs4::IsAlive(eid)) {
+        print("FAIL: old handle became alive again\n")
+        return 1
+    }
+    let entity2 = MakeRef(eid2, type<Door>)
+    if (entity2.title != "" || entity2.inv.note != "" || unsafe(ecs4::ecs4_has_any(type<Weapon__cooldown>, eid2))) {
+        print("FAIL: Destroy left side-table entries for the dead entity\n")
+        return 1
+    }
+    print("OK gen {genBefore} -> {ecs4::ecs_entity_generation(eid2)}\n")
+    return 0
+}
