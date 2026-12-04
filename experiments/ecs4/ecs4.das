@@ -127,6 +127,7 @@ var public g_ecs4 : EcsWorld
 //! index that must learn about every archetype, including ones created by a migration).
 var g_archetype_observers : array<lambda<(idx : int) : void>>
 var g_reset_observers : array<lambda<() : void>>
+var g_barrier_hooks : array<lambda<() : void>>
 
 def public ecs4_on_archetype(fn : lambda<(idx : int) : void>) {
     g_archetype_observers |> push(fn)
@@ -134,6 +135,56 @@ def public ecs4_on_archetype(fn : lambda<(idx : int) : void>) {
 
 def public ecs4_on_reset(fn : lambda<() : void>) {
     g_reset_observers |> push(fn)
+}
+
+def public RegisterBarrierHook(fn : lambda<() : void>) {
+    //! Called after every successful structural commit, in registration order.
+    g_barrier_hooks |> push(fn)
+}
+
+// ---------------------------------------------------------------- component changes
+//
+// A write marks `(entity, component)` dirty only when a script subscribed with [on_change].
+// The dirty set is coalesced and dispatched on the barrier, after structural and pair changes.
+
+struct DirtyComponent {
+    eid  : Entity
+    hash : uint64
+}
+
+struct ComponentHandlerRecord {
+    //! A script method subscribed to changes of one component.
+    hash   : uint64
+    script : uint64
+    fn     : lambda<(eid : Entity) : void>
+}
+
+var g_component_handlers : table<uint64; array<ComponentHandlerRecord>>
+var g_dirty_components : array<DirtyComponent>
+var g_dirty_seen : table<uint64; bool>
+
+def private DirtyKey(eid : Entity; hash : uint64) : uint64 {
+    var h = 0xcbf2_9ce4_8422_2325ul
+    h = (h ^ uint64(*eid)) * 0x0000_0100_0000_01b3ul
+    h = (h ^ hash) * 0x0000_0100_0000_01b3ul
+    return h
+}
+
+def public MarkChanged(eid : Entity; hash : uint64) {
+    //! Called by every write path; a no-op when nothing subscribes to this component.
+    if (!key_exists(g_component_handlers, hash)) return
+    let key = DirtyKey(eid, hash)
+    if (g_dirty_seen?[key] ?? false) return
+    g_dirty_seen[key] = true
+    g_dirty_components |> push(DirtyComponent(eid = eid, hash = hash))
+}
+
+def public RegisterComponentHandler(hash : uint64; script : uint64; fn : lambda<(eid : Entity) : void>) {
+    //! Called from the generated [init] of every [on_change] method.
+    unsafe {
+        var list & = g_component_handlers[hash]
+        list |> push(ComponentHandlerRecord(hash = hash, script = script, fn = fn))
+    }
 }
 
 // ---------------------------------------------------------------- world lifetime
@@ -439,9 +490,16 @@ def private add_impl(var e : Entity; hash : uint64; stride : int; value : void?)
     var old_arch & = ecs4_archetype(info.archetype)
     let ci = ecs4_column_index(old_arch, hash)
     if (ci >= 0) {
+        let ci_stride = old_arch.columns[ci].stride
+        var same = false
         unsafe {
-            memcpy(addr(old_arch.columns[ci].data[info.row * old_arch.columns[ci].stride]), value, stride)
+            same = memcmp(addr(old_arch.columns[ci].data[info.row * ci_stride]), value, ci_stride) == 0
         }
+        if (same) return
+        unsafe {
+            memcpy(addr(old_arch.columns[ci].data[info.row * ci_stride]), value, ci_stride)
+        }
+        MarkChanged(e, hash)
         g_ecs4.version += 1ul
         return
     }
@@ -687,9 +745,12 @@ def public ecs_commit() {
 }
 
 def public ecs_barrier() {
-    //! Commits the queue at the outermost pass boundary; a nested pass leaves it for the outer.
+    //! Commits the queue and runs notification hooks at the outermost pass boundary.
     if (g_ecs4.in_pass == 0) {
         ecs_commit()
+        for (f in g_barrier_hooks) {
+            f |> invoke()
+        }
     }
 }
 
@@ -837,14 +898,22 @@ def public QueryRowGet(var row : QueryRow; t : type<auto(TT)>; var out : TT) : b
 }
 
 def public QueryRowSet(var row : QueryRow; t : type<auto(TT)>; var value : TT) : bool {
-    //! Writes a component back to this row.
+    //! Writes a component back to this row; an unchanged value is not a change.
     if (!ecs_is_alive(row.eid)) return false
     var arch & = ecs4_archetype(row.arch)
-    let ci = ecs4_column_index(arch, ecs4_hash(type<TT>))
+    let hash = ecs4_hash(type<TT>)
+    let ci = ecs4_column_index(arch, hash)
     if (ci < 0) return false
+    let stride = arch.columns[ci].stride
+    var same = false
     unsafe {
-        memcpy(addr(arch.columns[ci].data[row.row * arch.columns[ci].stride]), addr(value), arch.columns[ci].stride)
+        same = memcmp(addr(arch.columns[ci].data[row.row * stride]), addr(value), stride) == 0
     }
+    if (same) return true
+    unsafe {
+        memcpy(addr(arch.columns[ci].data[row.row * stride]), addr(value), stride)
+    }
+    MarkChanged(row.eid, hash)
     return true
 }
 
@@ -1035,14 +1104,60 @@ struct NonPodRecord {
 }
 
 var g_scripts : array<ScriptRecord>
+var g_script_markers : table<uint64; uint64>
+var g_scripts_on : table<uint64; array<uint64>>   //! entity -> script hashes in attach order
 var g_nonpod : array<NonPodRecord>
 var g_handlers : array<HandlerRecord>
+var g_handlers_by_event : table<uint64; array<HandlerRecord>>
 var g_flushers : array<lambda<() : void>>
 
 def RegisterScript(script : uint64; marker : uint64; detach : lambda<(eid : Entity) : void>;
                    cleanup : lambda<(eid : Entity) : void>) {
     //! Called from a generated [init] of every [Script].
     g_scripts |> push(ScriptRecord(script = script, marker = marker, detach = detach, cleanup = cleanup))
+    g_script_markers[script] = marker
+}
+
+def RegisterAttached(eid : Entity; script : uint64) {
+    //! Records a script in the entity's attach order. Called by the generated Attach<S>.
+    let key = uint64(*eid)
+    unsafe {
+        var list & = g_scripts_on[key]
+        for (s in list) {
+            if (s == script) return
+        }
+        list |> push(script)
+    }
+}
+
+def UnregisterAttached(eid : Entity; script : uint64) {
+    //! Removes a script from the entity's attach order. Called by the generated Detach<S>.
+    let key = uint64(*eid)
+    if (!key_exists(g_scripts_on, key)) return
+    unsafe {
+        var list & = g_scripts_on[key]
+        for (i in range(length(list))) {
+            if (list[i] == script) {
+                list |> erase(i)
+                return
+            }
+        }
+    }
+}
+
+def ScriptsOn(eid : Entity) : array<uint64> {
+    //! Script type hashes on the entity, in attach order.
+    var res : array<uint64>
+    let key = uint64(*eid)
+    if (!key_exists(g_scripts_on, key)) return <- res
+    for (s in g_scripts_on[key]) {
+        res |> push(s)
+    }
+    return <- res
+}
+
+def private ClearScriptsOn(eid : Entity) {
+    g_scripts_on |> erase(uint64(*eid))
 }
 
 def RegisterNonPod(hash : uint64; erase : lambda<(eid : Entity) : void>) {
@@ -1050,7 +1165,12 @@ def RegisterNonPod(hash : uint64; erase : lambda<(eid : Entity) : void>) {
 }
 
 def RegisterHandler(event : uint64; script : uint64; fn : lambda<(eid : Entity; evp : void?) : void>) {
-    g_handlers |> push(HandlerRecord(event = event, script = script, fn = fn))
+    var h = HandlerRecord(event = event, script = script, fn = fn)
+    g_handlers |> push(h)
+    unsafe {
+        var byEvent & = g_handlers_by_event[event]
+        byEvent |> push(h)
+    }
 }
 
 def RegisterEventFlusher(fn : lambda<() : void>) {
@@ -1065,10 +1185,16 @@ def FlushEvents() {
 }
 
 def DispatchEvent(event : uint64; eid : Entity; evp : void?) {
-    for (h in g_handlers) {
-        if (h.event != event) continue
-        if (!HasScript(eid, h.script)) continue
-        h.fn |> invoke(eid, evp)
+    //! Handlers run for scripts in attach order, then in registration order within a script.
+    if (!key_exists(g_handlers_by_event, event)) return
+    let scripts <- ScriptsOn(eid)
+    for (s in scripts) {
+        if (!HasScript(eid, s)) continue
+        for (h in g_handlers_by_event[event]) {
+            if (h.script == s) {
+                h.fn |> invoke(eid, evp)
+            }
+        }
     }
 }
 
@@ -1082,11 +1208,8 @@ def HasHash(eid : Entity; hash : uint64) : bool {
 }
 
 def HasScript(eid : Entity; script : uint64) : bool {
-    for (r in g_scripts) {
-        if (r.script != script) continue
-        if (HasHash(eid, r.marker)) return true
-    }
-    return false
+    if (!key_exists(g_script_markers, script)) return false
+    return HasHash(eid, g_script_markers[script])
 }
 
 def Spawn() : Entity {
@@ -1128,6 +1251,22 @@ struct PairInfo {
     stride : int
 }
 
+struct public PairEvent {
+    //! One add/remove notification. Both sides receive the same record.
+    source : Entity
+    target : Entity
+    rel    : uint64
+    added  : bool
+}
+
+struct PairHandlerRecord {
+    //! A script method subscribed to pair changes of one relationship.
+    rel    : uint64
+    added  : bool
+    script : uint64
+    fn     : lambda<(eid : Entity; evp : void?) : void>
+}
+
 var g_relationships : table<uint64; RelationshipInfo>
 var g_pairs : table<uint64; PairInfo>
 var g_pair_archs : table<uint64; array<int>>     //! pair id -> archetypes containing it
@@ -1135,6 +1274,9 @@ var g_rel_archs : table<uint64; array<int>>      //! relationship -> archetypes 
 var g_target_pairs : table<uint64; array<uint64>> //! target -> pair ids targeting it
 var g_has_pairs : bool
 var g_destroying : table<uint64; bool>
+var g_pair_handlers : table<uint64; array<PairHandlerRecord>>
+var g_pair_changes : array<PairEvent>
+var g_suppress_pair_changes : int
 
 def public PairHash(rel : uint64; target : Entity) : uint64 {
     //! One archetype id per `(relationship, target)` pair. Stable for the target's handle.
@@ -1202,6 +1344,73 @@ def public IndexArchetype(ai : int) {
         PushUniqueInt(g_pair_archs, id, ai)
         PushUniqueInt(g_rel_archs, g_pairs[id].rel, ai)
     }
+}
+
+def private PushPairChange(source : Entity; target : Entity; rel : uint64; added : bool) {
+    if (g_suppress_pair_changes != 0) return
+    g_pair_changes |> push(PairEvent(source = source, target = target, rel = rel, added = added))
+}
+
+def public RegisterPairHandler(rel : uint64; added : bool; script : uint64;
+                               fn : lambda<(eid : Entity; evp : void?) : void>) {
+    //! Called from the generated [init] of every [on_pair] method.
+    unsafe {
+        var list & = g_pair_handlers[rel]
+        list |> push(PairHandlerRecord(rel = rel, added = added, script = script, fn = fn))
+    }
+}
+
+def private DispatchPairSide(side : Entity; var ev : PairEvent) {
+    if (!ecs_is_alive(side)) return
+    let scripts <- ScriptsOn(side)
+    for (s in scripts) {
+        if (!HasScript(side, s)) continue
+        if (!key_exists(g_pair_handlers, ev.rel)) continue
+        for (h in g_pair_handlers[ev.rel]) {
+            if (h.script == s && h.added == ev.added) {
+                unsafe {
+                    h.fn |> invoke(side, addr(ev))
+                }
+            }
+        }
+    }
+}
+
+def private DispatchNotifications() {
+    //! Snapshot both queues, then run pair callbacks and component changes in a pass.
+    //! Writes made by the callbacks land in the next barrier, so one barrier has no cascades.
+    if (empty(g_pair_changes) && empty(g_dirty_components)) return
+    var pairChanges <- g_pair_changes
+    var dirty <- g_dirty_components
+    clear(g_dirty_seen)
+    ecs_begin_pass()
+    for (ev in pairChanges) {
+        DispatchPairSide(ev.source, ev)
+        if (ev.target != ev.source) {
+            DispatchPairSide(ev.target, ev)
+        }
+    }
+    for (d in dirty) {
+        if (!ecs_is_alive(d.eid)) continue
+        if (!HasHash(d.eid, d.hash)) continue
+        let scripts <- ScriptsOn(d.eid)
+        for (s in scripts) {
+            if (!HasScript(d.eid, s)) continue
+            for (h in g_component_handlers[d.hash]) {
+                if (h.script == s) {
+                    h.fn |> invoke(d.eid)
+                }
+            }
+        }
+    }
+    ecs_end_pass()
+}
+
+[init]
+def ecs4_register_notification_barrier() {
+    RegisterBarrierHook(@() {
+        DispatchNotifications()
+    })
 }
 
 def private RegisterPair(pair : uint64; rel : uint64; target : Entity; stride : int) {
@@ -1375,9 +1584,13 @@ def public AddPairValue(eid : Entity; rel : uint64; target : Entity; stride : in
         panic("ecs4: relationship '{info.name}' is acyclic; adding ({eid} -> {target}) would close a cycle")
     }
     let pair = PairHash(rel, target)
+    let existed = ecs4_has_raw(eid, pair)
     RegisterPair(pair, rel, target, stride)
     unsafe {
         ecs4_add_raw(eid, pair, stride, value)
+    }
+    if (!existed) {
+        PushPairChange(eid, target, rel, true)
     }
     if (info.symmetric && ecs_is_alive(target) && target != eid) {
         if (info.exclusive) {
@@ -1403,9 +1616,14 @@ def public RemovePairValue(eid : Entity; rel : uint64; target : Entity) {
         return
     }
     let info = RelationshipOf(rel)
-    ecs4_remove_raw(eid, PairHash(rel, target))
+    let pair = PairHash(rel, target)
+    let existed = ecs4_has_raw(eid, pair)
+    ecs4_remove_raw(eid, pair)
     if (info.symmetric && ecs_is_alive(target) && target != eid) {
         ecs4_remove_raw(target, PairHash(rel, eid))
+    }
+    if (existed) {
+        PushPairChange(eid, target, rel, false)
     }
 }
 
@@ -1513,6 +1731,8 @@ def private ClearPairIndexes() {
     clear(g_rel_archs)
     clear(g_target_pairs)
     clear(g_destroying)
+    clear(g_pair_changes)
+    g_suppress_pair_changes = 0
     g_has_pairs = false
 }
 
@@ -1545,7 +1765,10 @@ def Destroy(eid : Entity) {
     for (r in g_nonpod) {
         r.erase |> invoke(eid)
     }
+    g_suppress_pair_changes += 1
     CleanupTargets(eid)
+    g_suppress_pair_changes -= 1
+    ClearScriptsOn(eid)
     ecs_destroy(eid)
     g_destroying |> erase(key)
 }

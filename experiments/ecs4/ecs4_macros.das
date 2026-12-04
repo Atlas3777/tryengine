@@ -12,6 +12,7 @@ module ecs4_macros public
 //!               removed from the struct and the struct keeps only the `entity` handle.
 //! [Relationship] — a flecs-style `(Relationship, target)` pair: a synthetic archetype id,
 //!               many targets per source, traits and an OnDeleteTarget policy.
+//! [on_change] — a script reaction to a component write, coalesced on the barrier.
 //! [uses]      — shared-component accessors on a script handle.
 //! [on]        — event-handler marker; validates the event type.
 //! [reads]/[writes]/[system] — access declarations (stubs) for the future scheduler.
@@ -703,6 +704,129 @@ class OnMacro : AstFunctionAnnotation {
     }
 }
 
+[function_macro(name="on_change")]
+class OnChangeMacro : AstFunctionAnnotation {
+    def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
+        let fname = string(func.name)
+        var parts <- split(fname, "`")
+        if (length(parts) != 2) {
+            errors := "ecs4: [on_change] expects a script method, got '{fname}'"
+            return false
+        }
+        let scriptName = parts[0]
+        let methodName = parts[1]
+        var scriptSt <- compiling_program() |> find_unique_structure(scriptName)
+        if (scriptSt == null) {
+            errors := "ecs4: [on_change] script type '{scriptName}' not found"
+            return false
+        }
+        if (length(args) != 1) {
+            errors := "ecs4: [on_change] expects one component type"
+            return false
+        }
+        let first = get_annotation_argument_value(args[0])
+        let compName = first is tString ? string(first as tString) : string(args[0].name)
+        var compSt <- compiling_program() |> find_unique_structure(compName)
+        if (compSt == null) {
+            errors := "ecs4: [on_change] '{fname}' refers to unknown component '{compName}'"
+            return false
+        }
+        if (StructNeedsGc(compSt)) {
+            errors := "ecs4: [on_change] '{compName}' is non-POD; change tracking is POD-only for now"
+            return false
+        }
+
+        let hname = "__ecs4_onchange_{scriptName}_{methodName}"
+        var fn = qmacro_function(hname) $(eid : ecs4::Entity) : void {
+            var c : $t(compSt)
+            unsafe {
+                ecs4::ecs4_get_into(type<$t(compSt)>, eid, c)
+            }
+            var s = default<$t(scriptSt)>
+            s.entity = MakeRef(eid, type<$t(scriptSt)>)
+            $c(fname)(s, c)
+        }
+        fn.flags.generated = true
+        fn.body |> force_at(func.at)
+        if (!AddGenerated(compiling_module(), fn, errors)) return false
+
+        var fnReg = qmacro_function("__ecs4_reg_onchange_{scriptName}_{methodName}") $() : void {
+            ecs4::RegisterComponentHandler(ecs4::ecs4_hash(type<$t(compSt)>),
+                ecs4::ecs4_hash(type<$t(scriptSt)>), @(eid : ecs4::Entity) {
+                    $c(hname)(eid)
+                })
+        }
+        fnReg.flags.generated = true
+        fnReg.flags.init = true
+        fnReg.body |> force_at(func.at)
+        return AddGenerated(compiling_module(), fnReg, errors)
+    }
+}
+
+[function_macro(name="on_pair")]
+class OnPairMacro : AstFunctionAnnotation {
+    def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
+        let fname = string(func.name)
+        var parts <- split(fname, "`")
+        if (length(parts) != 2) {
+            errors := "ecs4: [on_pair] expects a script method, got '{fname}'"
+            return false
+        }
+        let scriptName = parts[0]
+        let methodName = parts[1]
+        var scriptSt <- compiling_program() |> find_unique_structure(scriptName)
+        if (scriptSt == null) {
+            errors := "ecs4: [on_pair] script type '{scriptName}' not found"
+            return false
+        }
+        if (length(args) != 2) {
+            errors := "ecs4: [on_pair] expects (Relationship, added|removed)"
+            return false
+        }
+        let first = get_annotation_argument_value(args[0])
+        let relName = first is tString ? string(first as tString) : string(args[0].name)
+        var relSt <- compiling_program() |> find_unique_structure(relName)
+        if (relSt == null) {
+            errors := "ecs4: [on_pair] '{fname}' refers to unknown relationship '{relName}'"
+            return false
+        }
+        let mode = string(args[1].name)
+        var added = true
+        if (mode == "added" || mode == "add") {
+            added = true
+        } elif (mode == "removed" || mode == "remove") {
+            added = false
+        } else {
+            errors := "ecs4: [on_pair] second argument must be added or removed, got '{mode}'"
+            return false
+        }
+
+        let hname = "__ecs4_onpair_{scriptName}_{methodName}"
+        var fn = qmacro_function(hname) $(eid : ecs4::Entity; evp : void?) : void {
+            if (evp == null) return
+            var evp2 = unsafe(reinterpret<ecs4::PairEvent?>(evp))
+            var ev = *evp2
+            var s = default<$t(scriptSt)>
+            s.entity = MakeRef(eid, type<$t(scriptSt)>)
+            $c(fname)(s, ev)
+        }
+        fn.flags.generated = true
+        fn.body |> force_at(func.at)
+        if (!AddGenerated(compiling_module(), fn, errors)) return false
+
+        var fnReg = qmacro_function("__ecs4_reg_onpair_{scriptName}_{methodName}") $() : void {
+            ecs4::RegisterPairHandler(ecs4::ecs4_hash(type<$t(relSt)>), $v(added),
+                ecs4::ecs4_hash(type<$t(scriptSt)>), @(eid : ecs4::Entity; evp : void?) {
+                    $c(hname)(eid, evp)
+                })
+        }
+        fnReg.flags.generated = true
+        fnReg.flags.init = true
+        fnReg.body |> force_at(func.at)
+        return AddGenerated(compiling_module(), fnReg, errors)
+    }
+}
+
 [structure_macro(name="Script")]
 class ScriptMacro : AstStructureAnnotation {
     def override apply(var st : StructurePtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
@@ -806,6 +930,7 @@ class ScriptMacro : AstStructureAnnotation {
                 ecs4::ecs4_add_any(eid, type<$t(marker)>, addr(m))
             }
         })
+        attachStmts |> push(qmacro(ecs4::RegisterAttached(eid, ecs4::ecs4_hash(type<$t(st)>))))
         var fnAttach = qmacro_function("Attach{st.name}") $(eid : ecs4::Entity) : void {
             $b(attachStmts)
         }
@@ -814,6 +939,7 @@ class ScriptMacro : AstStructureAnnotation {
         if (!AddGenerated(st._module, fnAttach, errors)) return false
 
         var detachStmts : array<ExpressionPtr>
+        detachStmts |> push(qmacro(ecs4::UnregisterAttached(eid, ecs4::ecs4_hash(type<$t(st)>))))
         detachStmts |> push(qmacro_block() {
             unsafe {
                 ecs4::ecs4_remove_any(eid, type<$t(marker)>)

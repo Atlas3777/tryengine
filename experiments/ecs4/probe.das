@@ -10,6 +10,10 @@ options gc
 require ecs4
 require ecs4_macros
 
+var g_script_order : array<string>
+var g_pair_added = 0
+var g_change_calls = 0
+
 [Component]
 struct Transform {
     position : float3
@@ -77,6 +81,40 @@ struct Door {
 [Script, uses(health = Health)]
 struct Weapon {
     cooldown : bool = false
+}
+
+[Script]
+struct OrderA {
+    [on(Interact)]
+    def OnInteract(ev : Interact) {
+        g_script_order |> push("a")
+    }
+}
+
+[Script]
+struct OrderB {
+    [on(Interact)]
+    def OnInteract(ev : Interact) {
+        g_script_order |> push("b")
+    }
+}
+
+[Script]
+struct PairWatcher {
+    [on_pair(ChildOf, added)]
+    def OnChildAdded(ev : ecs4::PairEvent) {
+        if (ev.source == entity.eid) {
+            g_pair_added += 1
+        }
+    }
+}
+
+[Script]
+struct ChangeWatcher {
+    [on_change(Health)]
+    def OnHealth(h : Health) {
+        g_change_calls += 1
+    }
 }
 
 [system(phase = "fixed", reads = "Transform", writes = "Health")]
@@ -443,6 +481,58 @@ def main() : int {
     }
     if (exactRows != 1) {
         print("FAIL: exact pair query rows {exactRows}\n")
+        return 1
+    }
+
+    // ---- script attach order, events, pair and change callbacks ----
+    let ordered = Spawn()
+    AttachOrderB(ordered)
+    AttachOrderA(ordered)
+    var scriptOrder <- ecs4::ScriptsOn(ordered)
+    if (length(scriptOrder) != 2 || scriptOrder[0] != ecs4::ecs4_hash(type<OrderB>)
+        || scriptOrder[1] != ecs4::ecs4_hash(type<OrderA>)) {
+        print("FAIL: ScriptsOn attach order\n")
+        return 1
+    }
+    emit(ordered, Interact())
+    FlushEvents()
+    if (length(g_script_order) != 2 || g_script_order[0] != "b" || g_script_order[1] != "a") {
+        print("FAIL: event handler order {g_script_order}\n")
+        return 1
+    }
+
+    let pairWatcher = Spawn()
+    let pairParent = Spawn()
+    AttachPairWatcher(pairWatcher)
+    AddPair(pairWatcher, ChildOf(), pairParent)
+    ecs4::ecs_barrier()
+    if (g_pair_added != 1) {
+        print("FAIL: pair added callback {g_pair_added}\n")
+        return 1
+    }
+    RemovePair(pairWatcher, ChildOf(), pairParent)
+    ecs4::ecs_barrier()
+
+    let changeWatcher = Spawn()
+    AttachChangeWatcher(changeWatcher)
+    unsafe {
+        var h = Health(hp = 1, max_hp = 1)
+        ecs4::ecs4_add_any(changeWatcher, type<Health>, addr(h))
+    }
+    ecs4::ecs_barrier()
+    if (g_change_calls != 0) {
+        print("FAIL: add was reported as change {g_change_calls}\n")
+        return 1
+    }
+    unsafe {
+        var h = Health(hp = 2, max_hp = 2)
+        ecs4::ecs4_add_any(changeWatcher, type<Health>, addr(h))
+        var h2 = Health(hp = 3, max_hp = 3)
+        ecs4::ecs4_add_any(changeWatcher, type<Health>, addr(h2))
+    }
+    ecs4::ecs_barrier()
+    if (g_change_calls != 1) {
+        print("FAIL: change coalescing {g_change_calls}\n")
         return 1
     }
 
