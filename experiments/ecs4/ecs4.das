@@ -1105,17 +1105,38 @@ struct NonPodRecord {
 
 var g_scripts : array<ScriptRecord>
 var g_script_markers : table<uint64; uint64>
+var g_script_uses : table<uint64; lambda<(eid : Entity) : void>>
 var g_scripts_on : table<uint64; array<uint64>>   //! entity -> script hashes in attach order
 var g_nonpod : array<NonPodRecord>
 var g_handlers : array<HandlerRecord>
 var g_handlers_by_event : table<uint64; array<HandlerRecord>>
-var g_flushers : array<lambda<() : void>>
+
+struct EventRecord {
+    //! One queued event: type hash, target entity and the event bytes.
+    event : uint64
+    eid   : Entity
+    data  : array<uint8>
+}
+
+var g_events : array<EventRecord>
 
 def RegisterScript(script : uint64; marker : uint64; detach : lambda<(eid : Entity) : void>;
                    cleanup : lambda<(eid : Entity) : void>) {
     //! Called from a generated [init] of every [Script].
     g_scripts |> push(ScriptRecord(script = script, marker = marker, detach = detach, cleanup = cleanup))
     g_script_markers[script] = marker
+}
+
+def public RegisterScriptUses(script : uint64; fn : lambda<(eid : Entity) : void>) {
+    //! Called from the generated [init] of every [Script, uses(...)].
+    g_script_uses[script] = fn
+}
+
+def public AttachScriptUses(eid : Entity; script : uint64) {
+    //! Adds missing shared components declared by [uses] before the script marker.
+    if (key_exists(g_script_uses, script)) {
+        g_script_uses[script] |> invoke(eid)
+    }
 }
 
 def RegisterAttached(eid : Entity; script : uint64) {
@@ -1173,14 +1194,32 @@ def RegisterHandler(event : uint64; script : uint64; fn : lambda<(eid : Entity; 
     }
 }
 
-def RegisterEventFlusher(fn : lambda<() : void>) {
-    g_flushers |> push(fn)
+[unsafe_operation]
+def public EnqueueEvent(event : uint64; eid : Entity; evp : void?; stride : int) {
+    //! Copies one event into the global FIFO; generated `emit` calls this.
+    var data : array<uint8>
+    let n = stride > 0 ? stride : 1
+    data |> resize(n)
+    if (stride > 0) {
+        unsafe {
+            memcpy(addr(data[0]), evp, stride)
+        }
+    }
+    var rec : EventRecord
+    rec.event = event
+    rec.eid = eid
+    rec.data <- data
+    g_events |> emplace(rec)
 }
 
 def FlushEvents() {
-    //! Delivers every queued event to the registered handlers.
-    for (f in g_flushers) {
-        f |> invoke()
+    //! Delivers the current FIFO in global order; events emitted by handlers wait for the next call.
+    if (empty(g_events)) return
+    var events <- g_events
+    for (r in events) {
+        unsafe {
+            DispatchEvent(r.event, r.eid, addr(r.data[0]))
+        }
     }
 }
 

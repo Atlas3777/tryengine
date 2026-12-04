@@ -561,6 +561,24 @@ class ComponentMacro : AstStructureAnnotation {
             fnReg.body |> force_at(st.at)
             if (!AddGenerated(st._module, fnReg, errors)) return false
         }
+        var fnEnsure : FunctionPtr
+        if (needsGc) {
+            fnEnsure = qmacro_function("Ensure{st.name}") $(eid : ecs4::Entity) : void {
+                if (key_exists($i(tableName), eid)) return
+                $i(tableName)[eid] := default<$t(st)>
+            }
+        } else {
+            fnEnsure = qmacro_function("Ensure{st.name}") $(eid : ecs4::Entity) : void {
+                if (unsafe(ecs4::ecs4_has_any(type<$t(st)>, eid))) return
+                unsafe {
+                    var c <- default<$t(st)>
+                    ecs4::ecs4_add_any(eid, type<$t(st)>, addr(c))
+                }
+            }
+        }
+        fnEnsure.flags.generated = true
+        fnEnsure.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnEnsure, errors)) return false
         return AddSharedComponentAccessors(st, tableName, needsGc, errors)
     }
 }
@@ -568,65 +586,28 @@ class ComponentMacro : AstStructureAnnotation {
 [structure_macro(name="Event")]
 class EventMacro : AstStructureAnnotation {
     def override apply(var st : StructurePtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
-        let eventName = string(st.name)
-        var packet <- new Structure(name := "__ecs4_ev_{eventName}", at = st.at)
-        packet.fields |> resize(2)
-        packet.fields[0].name := "eid"
-        packet.fields[0]._type = qmacro_type(type<ecs4::Entity>)
-        packet.fields[0].init = qmacro(ecs4::ECS_NULL_ENTITY)
-        packet.fields[0].at = st.at
-        packet.fields[1].name := "ev"
-        packet.fields[1]._type = qmacro_type(type<$t(st)>)
-        packet.fields[1].init = qmacro(default<$t(st)>)
-        packet.fields[1].at = st.at
-        st._module |> add_structure(packet)
-
-        let queueName = "__ecs4_q_{eventName}"
-        var queueType = qmacro_type(type<array<$t(packet)>>)
-        if (!add_global_var(st._module, queueName, queueType, st.at, true)) {
-            errors := "ecs4: can't add event queue {queueName}"
+        if (StructNeedsGc(st)) {
+            errors := "ecs4: [Event] '{st.name}' must be POD; the queue copies event bytes"
             return false
         }
-
         var fnEmit = qmacro_function("emit") $(eid : ecs4::Entity; ev : $t(st)) : void {
-            var p <- default<$t(packet)>
-            p.eid = eid
-            p.ev := ev
-            $i(queueName) |> push(p)
-        }
-        fnEmit.flags.generated = true
-        fnEmit.body |> force_at(st.at)
-        if (!AddGenerated(st._module, fnEmit, errors)) return false
-
-        let flushName = "__ecs4_flush_{eventName}"
-        var fnFlush = qmacro_function(flushName) $() : void {
-            var q <- $i(queueName)
-            clear($i(queueName))
-            for (p in q) {
-                unsafe {
-                    ecs4::DispatchEvent(ecs4::ecs4_hash(type<$t(st)>), p.eid, addr(p.ev))
-                }
+            var v = ev
+            unsafe {
+                ecs4::EnqueueEvent(ecs4::ecs4_hash(type<$t(st)>), eid, addr(v),
+                    int(typeinfo sizeof(type<$t(st)>)))
             }
         }
-        fnFlush.flags.generated = true
-        fnFlush.body |> force_at(st.at)
-        if (!AddGenerated(st._module, fnFlush, errors)) return false
-
-        var fnReg = qmacro_function("__ecs4_reg_ev_{eventName}") $() : void {
-            ecs4::RegisterEventFlusher(@() {
-                $c(flushName)()
-            })
-        }
-        fnReg.flags.generated = true
-        fnReg.flags.init = true
-        fnReg.body |> force_at(st.at)
-        return AddGenerated(st._module, fnReg, errors)
+        fnEmit.flags.generated = true
+        fnEmit.moreFlags.mustInline = true
+        fnEmit.body |> force_at(st.at)
+        return AddGenerated(st._module, fnEmit, errors)
     }
 }
 
 [structure_macro(name="uses")]
 class UsesMacro : AstStructureAnnotation {
     def override apply(var st : StructurePtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
+        var attachStmts : array<ExpressionPtr>
         for (arg in args) {
             let value = get_annotation_argument_value(arg)
             if (!(value is tString)) {
@@ -645,8 +626,28 @@ class UsesMacro : AstStructureAnnotation {
             fnAcc.flags.generated = true
             fnAcc.body |> force_at(st.at)
             if (!AddGenerated(st._module, fnAcc, errors)) return false
+
+            let ensureName = "Ensure{compSt.name}"
+            attachStmts |> push(qmacro($c(ensureName)(eid)))
         }
-        return true
+
+        let usesName = "__ecs4_uses_{st.name}"
+        var fnUses = qmacro_function(usesName) $(eid : ecs4::Entity) : void {
+            $b(attachStmts)
+        }
+        fnUses.flags.generated = true
+        fnUses.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnUses, errors)) return false
+
+        var fnReg = qmacro_function("__ecs4_reguses_{st.name}") $() : void {
+            ecs4::RegisterScriptUses(ecs4::ecs4_hash(type<$t(st)>), @(eid : ecs4::Entity) {
+                $c(usesName)(eid)
+            })
+        }
+        fnReg.flags.generated = true
+        fnReg.flags.init = true
+        fnReg.body |> force_at(st.at)
+        return AddGenerated(st._module, fnReg, errors)
     }
 }
 
@@ -913,15 +914,23 @@ class ScriptMacro : AstStructureAnnotation {
         var attachStmts : array<ExpressionPtr>
         for (comp, tableName, needsGc, setFn, init in comps, tables, gcFlags, setFns, inits) {
             if (needsGc) {
-                attachStmts |> push(qmacro($c(setFn)(eid, $e(init))))
-            } else {
-                attachStmts |> push(qmacro_block() {
-                    unsafe {
-                        var c = default<$t(comp)>
-                        c.value := $e(init)
-                        ecs4::ecs4_add_any(eid, type<$t(comp)>, addr(c))
+                var setIfMissing = qmacro_block() {
+                    if (!key_exists($i(tableName), eid)) {
+                        $c(setFn)(eid, $e(init))
                     }
-                })
+                }
+                attachStmts |> push(setIfMissing)
+            } else {
+                var addIfMissing = qmacro_block() {
+                    if (!unsafe(ecs4::ecs4_has_any(type<$t(comp)>, eid))) {
+                        unsafe {
+                            var c <- default<$t(comp)>
+                            c.value := $e(init)
+                            ecs4::ecs4_add_any(eid, type<$t(comp)>, addr(c))
+                        }
+                    }
+                }
+                attachStmts |> push(addIfMissing)
             }
         }
         attachStmts |> push(qmacro_block() {
@@ -930,6 +939,7 @@ class ScriptMacro : AstStructureAnnotation {
                 ecs4::ecs4_add_any(eid, type<$t(marker)>, addr(m))
             }
         })
+        attachStmts |> push(qmacro(ecs4::AttachScriptUses(eid, ecs4::ecs4_hash(type<$t(st)>))))
         attachStmts |> push(qmacro(ecs4::RegisterAttached(eid, ecs4::ecs4_hash(type<$t(st)>))))
         var fnAttach = qmacro_function("Attach{st.name}") $(eid : ecs4::Entity) : void {
             $b(attachStmts)

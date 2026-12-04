@@ -11,6 +11,7 @@ require ecs4
 require ecs4_macros
 
 var g_script_order : array<string>
+var g_event_order : array<string>
 var g_pair_added = 0
 var g_change_calls = 0
 
@@ -96,6 +97,25 @@ struct OrderB {
     [on(Interact)]
     def OnInteract(ev : Interact) {
         g_script_order |> push("b")
+    }
+}
+
+[Event]
+struct EventA {}
+
+[Event]
+struct EventB {}
+
+[Script]
+struct GlobalOrder {
+    [on(EventA)]
+    def OnA(ev : EventA) {
+        g_event_order |> push("A")
+    }
+
+    [on(EventB)]
+    def OnB(ev : EventB) {
+        g_event_order |> push("B")
     }
 }
 
@@ -501,6 +521,16 @@ def main() : int {
         return 1
     }
 
+    let globalOrder = Spawn()
+    AttachGlobalOrder(globalOrder)
+    emit(globalOrder, EventA())
+    emit(globalOrder, EventB())
+    FlushEvents()
+    if (length(g_event_order) != 2 || g_event_order[0] != "A" || g_event_order[1] != "B") {
+        print("FAIL: global event order {g_event_order}\n")
+        return 1
+    }
+
     let pairWatcher = Spawn()
     let pairParent = Spawn()
     AttachPairWatcher(pairWatcher)
@@ -533,6 +563,37 @@ def main() : int {
     ecs4::ecs_barrier()
     if (g_change_calls != 1) {
         print("FAIL: change coalescing {g_change_calls}\n")
+        return 1
+    }
+
+    // ---- uses(): attach adds missing shared components, existing values survive ----
+    let usesEid = Spawn()
+    unsafe {
+        var h = Health(hp = 77, max_hp = 99)
+        ecs4::ecs4_add_any(usesEid, type<Health>, addr(h))
+    }
+    AttachDoor(usesEid)
+    if (!unsafe(ecs4::ecs4_has_any(type<Transform>, usesEid))) {
+        print("FAIL: uses did not add Transform\n")
+        return 1
+    }
+    var usesHealth : Health
+    unsafe {
+        ecs4::ecs4_get_into(type<Health>, usesEid, usesHealth)
+    }
+    if (usesHealth.hp != 77 || usesHealth.max_hp != 99) {
+        print("FAIL: uses overwrote Health {usesHealth.hp}/{usesHealth.max_hp}\n")
+        return 1
+    }
+
+    // ---- Attach keeps script field values already present (prefab/scene) ----
+    let prefabEid = Spawn()
+    var prefabDoor = MakeRef(prefabEid, type<Door>)
+    prefabDoor.open := true
+    prefabDoor.title := "prefab"
+    AttachDoor(prefabEid)
+    if (!prefabDoor.open || prefabDoor.title != "prefab") {
+        print("FAIL: Attach overwrote script fields\n")
         return 1
     }
 
