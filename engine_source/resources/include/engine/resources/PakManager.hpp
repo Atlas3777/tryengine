@@ -190,6 +190,15 @@ public:
                                                                        .size = entry.size});
         }
 
+        // 8. Content-файлы: пак несёт пары uid -> авторский путь, потому что код и документы
+        // всё ещё называют стартовую сцену и бандл путём. Чанк уже зарегистрирован выше.
+        for (const auto& content : manifest.content_paths) {
+            const auto chunk = registry_.GetAssetLocation(content.uid);
+            if (!chunk.has_value() || !eastl::holds_alternative<PakChunkLocation>(*chunk))
+                continue;
+            registry_.RegisterPakContent(content.uid, content.path.c_str(), eastl::get<PakChunkLocation>(*chunk));
+        }
+
         co_return new_handle;
     }
 

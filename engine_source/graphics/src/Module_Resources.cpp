@@ -257,14 +257,8 @@ bool IsImportedAsset(uint64_t id, das::Context* ctx) {
     return res_manager ? res_manager->GetAssetRegistry().IsImported(id) : false;
 }
 
-uint64_t AssetPathId(const char* path) {
-    if (!path || !*path)
-        return 0;
-    return tryengine::core::PathId(path);
-}
-
-// Путь (или ссылка `guid:`) -> id. В паке content-файл зарегистрирован под PathId(путь),
-// поэтому таблица путей не нужна: тот же путь даёт тот же id.
+// Путь (или ссылка `guid:`) -> id. В паке content-файл зарегистрирован под своим uid, а
+// пара uid -> путь лежит в таблице пак-контента, поэтому путь резолвится и в игре.
 uint64_t ResolveAssetPath(const char* path, das::Context* ctx) {
     if (!path || !*path)
         return 0;
@@ -435,8 +429,6 @@ public:
 
         das::addExtern<DAS_BIND_FUN(IsImportedAsset)>(*this, lib, "IsImportedAsset", das::SideEffects::accessGlobal,
                                                       "IsImportedAsset");
-
-        das::addExtern<DAS_BIND_FUN(AssetPathId)>(*this, lib, "AssetPathId", das::SideEffects::none, "AssetPathId");
 
         das::addExtern<DAS_BIND_FUN(ResolveAssetPath)>(*this, lib, "ResolveAssetPath", das::SideEffects::accessGlobal,
                                                        "ResolveAssetPath");

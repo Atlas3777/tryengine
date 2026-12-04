@@ -14,7 +14,7 @@ inline constexpr uint32_t kNoFolder = 0xFFFFFFFFu;
 
 // POD-структуры, которые видит daslang. Строки принадлежат StringTable и живут, пока узел в дереве.
 struct UiFile {
-    uint64_t guid;  // 0 у авторитетных файлов (content, data): у них нет .meta
+    uint64_t guid;  // uid авторитетного файла (content, data) или guid из .meta импортируемого
     uint64_t ext;   // ключ расширения, см. AssetExt.hpp
     const char* name;
     const char* path;
@@ -48,7 +48,11 @@ public:
 
     // Полная пересборка (первичная загрузка) из результата сканирования. path_to_guid ==
     // nullptr — у файлов домена нет guid (авторитетные content/data).
-    void BuildFrom(const ScanResult& scan, const eastl::hash_map<uint64_t, uint64_t>* path_to_guid);
+    // path_to_guid — импортируемые ассеты (PathId -> guid), path_to_uid — авторитетные
+    // файлы (путь -> uid из `<файл>.uid`). Авторитетный файл тоже получает id, поэтому
+    // `UiFile.guid == 0` больше не означает "нет guid".
+    void BuildFrom(const ScanResult& scan, const eastl::hash_map<uint64_t, uint64_t>* path_to_guid,
+                   const eastl::hash_map<eastl::string, uint64_t>* path_to_uid = nullptr);
     void Clear();
 
     const eastl::vector<UiFolder>& Folders() const {

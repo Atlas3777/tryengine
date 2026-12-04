@@ -9,11 +9,17 @@ namespace tryeditor {
 namespace {
 
 constexpr eastl::string_view kMetaExt = ".meta";
+constexpr eastl::string_view kUidExt = ".uid";
+
+bool EndsWith(eastl::string_view text, eastl::string_view suffix) {
+    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
+}
 
 struct FileRef {
     uint32_t offset;
     uint32_t length;
     bool is_meta;
+    bool is_uid;
     bool matched;
 };
 
@@ -41,11 +47,14 @@ public:
     }
 
     void OnFile(eastl::string_view full, eastl::string_view name) {
-        const bool is_meta = name.size() >= kMetaExt.size() && name.substr(name.size() - kMetaExt.size()) == kMetaExt;
+        // `.meta` и `.uid` — sidecar-файлы, а не ассеты: в дерево и в пак они не входят,
+        // путь к ним знает только идентичность ресурса.
+        const bool is_meta = EndsWith(name, kMetaExt);
+        const bool is_uid = EndsWith(name, kUidExt);
         const uint32_t offset = result_.Store(full);
-        if (!is_meta)
+        if (!is_meta && !is_uid)
             result_.entries.push_back(ScanEntry{offset, static_cast<uint32_t>(full.size()), false});
-        frames_.back().files.push_back(FileRef{offset, static_cast<uint32_t>(full.size()), is_meta, false});
+        frames_.back().files.push_back(FileRef{offset, static_cast<uint32_t>(full.size()), is_meta, is_uid, false});
     }
 
     void Finish() {
@@ -88,7 +97,7 @@ private:
         }
 
         for (const FileRef& f : files) {
-            if (f.matched)
+            if (f.matched || f.is_uid)
                 continue;
             const eastl::string_view v = View(f);
             (f.is_meta ? result_.orphan_metas : result_.orphan_assets).push_back(eastl::string(v.data(), v.size()));

@@ -11,7 +11,7 @@
 namespace tryengine::resources {
 
 constexpr uint32_t PAK_MAGIC = 0x4B415054;  // 'TPAK'
-constexpr uint32_t PAK_VERSION = 1;
+constexpr uint32_t PAK_VERSION = 2;
 
 struct ResourceLayout {
     uint64_t guid = 0;
@@ -26,17 +26,26 @@ struct AssetPakHeader {
     uint64_t dependencies_size = 0;
     uint64_t resource_layout_offset = 0;
     uint64_t resource_layout_size = 0;
+    uint64_t content_paths_offset = 0;
+    uint64_t content_paths_size = 0;
     uint64_t data_offset = 0;
     uint64_t data_size = 0;
-    uint8_t _padding[8];
 };
 
-static_assert(sizeof(AssetPakHeader) == 64, "AssetPakHeader changed size");
+static_assert(sizeof(AssetPakHeader) == 72, "AssetPakHeader changed size");
+
+// uid -> авторский путь content-файла. Нужен только для пути, названного кодом или
+// документом; идентичность по-прежнему uid.
+struct AssetPakContentPath {
+    uint64_t uid = 0;
+    eastl::string path;
+};
 
 struct AssetPakManifest {
     AssetPakHeader header;
     eastl::vector<eastl::string> dependencies;
     eastl::vector<ResourceLayout> layout;
+    eastl::vector<AssetPakContentPath> content_paths;
 };
 
 class AssetPakBinary {

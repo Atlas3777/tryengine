@@ -30,9 +30,10 @@ def public Start() {
     }
     var request <- LoaderRequest()
     request.AddBundle(ScreenMainMenu::kMenuBundle)
-    // The base UI material is engine-owned: its path is a C++ constant and its id is the
-    // authored path id, so it is added as a ready resource instead of a document.
-    request.AddResource("material", AssetPathId(UiMaterialPath()))
+    // The base UI material is engine-owned: its path is a C++ constant, and the registry
+    // resolves it to the uid from the pak path table, so it is added as a ready resource
+    // instead of a document.
+    request.AddResource("material", ResolveAssetPath(UiMaterialPath()))
     StartTask(Loader::Load(request, @@OnBootLoaded))
 }
 
@@ -56,7 +57,7 @@ def public Restore(scene_ready : bool) {
     request.AddBundle(ScreenShop::kShopBundle)
     // The base material is engine-owned and the previous request's hold was dropped by the
     // Abort that preceded this reload: re-request it together with the screen bundles.
-    request.AddResource("material", AssetPathId(UiMaterialPath()))
+    request.AddResource("material", ResolveAssetPath(UiMaterialPath()))
     StartTask(Loader::Load(request, @@OnGameLoaded))
 }
 

@@ -192,8 +192,12 @@ tryengine::async::Task<void> BuildSystem::Build(eastl::span<SceneDTO> scenes, co
         if (!is_prefab && !is_data)
             continue;
 
-        const uint64_t id = tryengine::core::PathId(path);
-        auto bytes = co_await tryengine::resources::ReadAssetBytes(file_m_, res_m_.GetAssetRegistry(), id);
+        const auto id = res_m_.GetAssetRegistry().ResolvePath(path);
+        if (!id.has_value()) {
+            LogError("Content file '{}' has no uid; skipped", path.c_str());
+            continue;
+        }
+        auto bytes = co_await tryengine::resources::ReadAssetBytes(file_m_, res_m_.GetAssetRegistry(), *id);
         if (!bytes.has_value()) {
             LogError("Content file '{}' is not readable; skipped", path.c_str());
             continue;
@@ -201,7 +205,7 @@ tryengine::async::Task<void> BuildSystem::Build(eastl::span<SceneDTO> scenes, co
 
         ContentFile file;
         file.path = path;
-        file.id = id;
+        file.id = *id;
         file.data = eastl::move(*bytes);
 
         if (is_prefab) {
@@ -226,7 +230,7 @@ tryengine::async::Task<void> BuildSystem::Build(eastl::span<SceneDTO> scenes, co
             // A material may be requested at runtime by path even if no scene/prefab
             // references it; its shader and textures belong in common as well.
             eastl::vector<uint64_t> data_mat;
-            data_mat.push_back(id);
+            data_mat.push_back(*id);
             AppendUnique(common_dto.mats, eastl::move(data_mat));
         }
 
@@ -311,6 +315,7 @@ tryengine::async::Task<void> BuildSystem::Build(eastl::span<SceneDTO> scenes, co
 
     for (auto& file : content_files) {
         common_pak.contents.push_back(file.id);
+        common_pak.content_paths.push_back(eastl::move(file.path));
         common_pak.contents_data.push_back(eastl::move(file.data));
     }
 
@@ -339,18 +344,23 @@ tryengine::async::Task<tryengine::resources::AssetPak> BuildSystem::CreatePak(
 
     auto& registry = res_m_.GetAssetRegistry();
 
-    // Текст сцены — такой же content-файл, как префаб: id = PathId(путь), данные — текст.
+    // Текст сцены — такой же content-файл, как префаб: id = uid из sidecar-файла, данные — текст.
     // Читается напрямую, без кеша: сцена могла быть сохранена в этой же сессии редактора,
     // и закешированная копия запаковала бы прошлую ревизию.
     if (!scene.path.empty()) {
-        const uint64_t scene_id = tryengine::core::PathId(scene.path);
-        auto bytes = co_await tryengine::resources::ReadAssetBytes(file_m_, registry, scene_id);
-        if (bytes.has_value()) {
-            pak.contents.push_back(scene_id);
-            pak.contents_data.push_back(eastl::move(*bytes));
-        } else {
-            LogError("Scene text '{}' is not readable", scene.path.c_str());
+        const auto scene_id = registry.ResolvePath(scene.path);
+        bool packed = false;
+        if (scene_id.has_value()) {
+            auto bytes = co_await tryengine::resources::ReadAssetBytes(file_m_, registry, *scene_id);
+            if (bytes.has_value()) {
+                pak.contents.push_back(*scene_id);
+                pak.content_paths.push_back(scene.path);
+                pak.contents_data.push_back(eastl::move(*bytes));
+                packed = true;
+            }
         }
+        if (!packed)
+            LogError("Scene text '{}' is not readable", scene.path.c_str());
     }
 
     for (uint64_t mesh : scene.meshes) {

@@ -9,9 +9,12 @@
 #include <EASTL/vector.h>
 #include <mutex>
 
+#include "engine/core/Log.hpp"
+#include "engine/core/Random.hpp"
 #include "engine/core/strings/Hash.hpp"
 #include "engine/resources/AssetLocation.hpp"
 #include "engine/resources/AssetRef.hpp"
+#include "engine/resources/AssetUid.hpp"
 
 namespace tryengine::resources {
 
@@ -22,30 +25,106 @@ public:
     virtual void OnRegistered(uint64_t guid) = 0;
 };
 
+namespace detail {
+
+// Ключ индекса «авторский путь -> id» — строка, а не её хеш: хеш может лежать только
+// внутри таблицы, но не быть идентичностью. Прозрачные функторы дают поиск по
+// `eastl::string_view` без создания временной строки.
+struct PathHash {
+    using is_transparent = void;
+
+    size_t operator()(eastl::string_view v) const noexcept {
+        uint64_t h = 14695981039346656037ull;
+        for (const char c : v) {
+            h ^= static_cast<uint8_t>(c);
+            h *= 1099511628211ull;
+        }
+        return static_cast<size_t>(h);
+    }
+
+    size_t operator()(const eastl::string& s) const noexcept {
+        return (*this)(eastl::string_view(s.data(), s.size()));
+    }
+
+    size_t operator()(const char* s) const noexcept {
+        return (*this)(eastl::string_view(s));
+    }
+};
+
+struct PathEqual {
+    using is_transparent = void;
+
+    static bool Same(eastl::string_view a, eastl::string_view b) {
+        return a.size() == b.size() && eastl::equal(a.begin(), a.end(), b.begin());
+    }
+
+    bool operator()(const eastl::string& a, const eastl::string& b) const noexcept {
+        return Same(eastl::string_view(a.data(), a.size()), eastl::string_view(b.data(), b.size()));
+    }
+
+    bool operator()(const eastl::string& a, eastl::string_view b) const noexcept {
+        return Same(eastl::string_view(a.data(), a.size()), b);
+    }
+
+    bool operator()(eastl::string_view a, const eastl::string& b) const noexcept {
+        return Same(a, eastl::string_view(b.data(), b.size()));
+    }
+
+    bool operator()(eastl::string_view a, eastl::string_view b) const noexcept {
+        return Same(a, b);
+    }
+};
+
+}  // namespace detail
+
 // Runtime тип, который используется в билде, в отличие от asset pipeline.
-// Идентичность ресурса — uint64: у импортируемого ассета это guid из .meta, у
-// авторитетного файла — PathId(путь). Путь в редакторе переводится в id только здесь.
+// Идентичность ресурса — uint64_t и ничего другого: у импортируемого ассета это guid из
+// `.meta`, у авторитетного файла — uid из `<файл>.uid` рядом с ним. Путь в id переводит
+// только этот реестр, и только как индекс: сам id от пути не зависит и переживает
+// переименование.
 class AssetRegistry {
 public:
-    // Авторитетный файл (content/data): у него нет .meta и guid, путь и есть его
-    // идентичность. Идемпотентно: повторная регистрация даёт тот же id.
+    // Авторитетный файл (content/data) регистрируется по своему uid из sidecar-файла.
+    // Файл, у которого uid нет, получает его здесь же (редактор), поэтому вызывающему не
+    // нужно помнить о sidecar. Идемпотентно.
     uint64_t RegisterAuthoritative(eastl::string_view path) {
-        const uint64_t id = core::PathId(path);
+        uint64_t uid = EnsureAssetUid(path);
+        if (uid == 0)
+            return 0;
+
+        uid = AdoptUid(path, uid);
+        if (uid == 0)
+            return 0;
+
         {
             std::lock_guard lock(mutex_);
-            locations_[id] = LooseFileLocation{eastl::string(path.data(), path.size()), AssetOrigin::Authoritative};
-            path_index_[id] = id;
+            locations_[uid] = LooseFileLocation{eastl::string(path.data(), path.size()), AssetOrigin::Authoritative};
+            IndexPath(path, uid);
         }
         if (miss_handler_)
-            miss_handler_->OnRegistered(id);
-        return id;
+            miss_handler_->OnRegistered(uid);
+        return uid;
+    }
+
+    // Content-чанк пака: идентичность — uid, путь едет в паке рядом, чтобы редактор и
+    // документы, которые всё ещё адресуют файл путём, находили его в игре.
+    void RegisterPakContent(uint64_t uid, eastl::string_view path, const PakChunkLocation& location) {
+        if (uid == 0)
+            return;
+        {
+            std::lock_guard lock(mutex_);
+            locations_[uid] = location;
+            if (!path.empty())
+                IndexPath(path, uid);
+        }
+        if (miss_handler_)
+            miss_handler_->OnRegistered(uid);
     }
 
     void RegisterLooseArtifact(uint64_t guid, eastl::string path) {
-        // LogTrace("Loose asset {} registred, {}", guid, path);
         {
             std::lock_guard lock(mutex_);
-            path_index_[core::PathId(eastl::string_view(path.data(), path.size()))] = guid;
+            IndexPath(eastl::string_view(path.data(), path.size()), guid);
             locations_[guid] = LooseFileLocation{std::move(path), AssetOrigin::Imported};
         }
         if (miss_handler_)
@@ -59,27 +138,20 @@ public:
         const uint64_t id = core::PathId(path);
         {
             std::lock_guard lock(mutex_);
-            path_index_[id] = id;
+            IndexPath(path, id);
             locations_[id] = LooseFileLocation{eastl::string(path.data(), path.size()), AssetOrigin::Imported};
         }
         if (miss_handler_)
             miss_handler_->OnRegistered(id);
     }
 
-    // Путь -> id. Нужен редактору, чтобы резолвить авторские ссылки, не зная заранее,
-    // авторитетный это файл или артефакт импорта.
+    // Авторский путь -> id. Единственный способ получить id из пути: редактор резолвит
+    // ссылку из сцены, игра — путь из пак-таблицы.
     eastl::optional<uint64_t> ResolvePath(eastl::string_view path) const {
         std::lock_guard lock(mutex_);
-        const uint64_t id = core::PathId(path);
-        auto it = path_index_.find(id);
+        auto it = path_index_.find(path);
         if (it != path_index_.end())
             return it->second;
-
-        // У content-файла id — это PathId(путь), и в паке он зарегистрирован под этим
-        // id без пути. Таблица путей в паке не нужна: запрос по пути даёт тот же хеш.
-        if (locations_.find(id) != locations_.end())
-            return id;
-
         return eastl::nullopt;
     }
 
@@ -125,7 +197,6 @@ public:
     }
 
     void RegisterPakArtifact(uint64_t guid, const PakChunkLocation& location) {
-        // LogTrace("Pak asset {} registred", guid);
         {
             std::lock_guard lock(mutex_);
             locations_[guid] = location;
@@ -142,9 +213,9 @@ public:
         return eastl::nullopt;
     }
 
-    // Список авторитетных файлов, которые знает редактор. Пак листинга не хранит: у
-    // content-файла id = PathId(путь), поэтому runtime находит его по хешу пути, а не по
-    // таблице путей. Список нужен только сборщику редактора, чтобы обойти content/data.
+    // Список авторитетных файлов, которые знает редактор. Пак листинга не хранит: пути
+    // едут отдельной таблицей пак-контента. Список нужен только сборщику редактора,
+    // чтобы обойти content/data.
     eastl::vector<eastl::string> AuthoritativePaths() const {
         std::lock_guard lock(mutex_);
         eastl::vector<eastl::string> paths;
@@ -171,11 +242,50 @@ public:
     }
 
 private:
+    void IndexPath(eastl::string_view path, uint64_t id) {
+        auto it = path_index_.find(path);
+        if (it != path_index_.end()) {
+            it->second = id;
+            return;
+        }
+        path_index_.emplace(eastl::string(path.data(), path.size()), id);
+    }
+
+    bool IsUidTakenByOther(uint64_t uid, eastl::string_view path) const {
+        std::lock_guard lock(mutex_);
+        auto it = locations_.find(uid);
+        if (it == locations_.end())
+            return false;
+        const auto* loose = eastl::get_if<LooseFileLocation>(&it->second);
+        if (!loose)
+            return true;  // чанк пака или импортируемый ресурс с тем же id
+        return !detail::PathEqual::Same(eastl::string_view(loose->path.data(), loose->path.size()), path);
+    }
+
+    // Скопированный файл приносит чужой sidecar: uid повторяется, и два файла слились бы
+    // в один ресурс. Владелец остаётся у первого, копия получает новый uid и новый sidecar.
+    uint64_t AdoptUid(eastl::string_view path, uint64_t uid) {
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            if (!IsUidTakenByOther(uid, path))
+                return uid;
+            LogError(LogCategory::Importer, "AssetUid: '{}' repeats uid {} of another file; assigning a new one",
+                     eastl::string(path.data(), path.size()).c_str(), uid);
+            uint64_t fresh = core::random::GenerateInt64();
+            if (fresh == 0 || IsUidTakenByOther(fresh, path))
+                continue;
+            if (!WriteAssetUid(path, fresh))
+                return 0;
+            uid = fresh;
+        }
+        LogError(LogCategory::Importer, "AssetUid: cannot assign a unique uid to '{}'",
+                 eastl::string(path.data(), path.size()).c_str());
+        return 0;
+    }
+
     mutable std::mutex mutex_;
     eastl::hash_map<uint64_t, AssetLocation> locations_;
-    // PathId(путь) -> id. Авторитетные файлы индексируются под своим id, артефакты
-    // импорта — под путём артефакта, чтобы редактор мог найти ресурс по любому пути.
-    eastl::hash_map<uint64_t, uint64_t> path_index_;
+    // Авторский путь -> id. Ключ — строка: хеш внутри таблицы не является идентичностью.
+    eastl::hash_map<eastl::string, uint64_t, detail::PathHash, detail::PathEqual> path_index_;
     IAssetMissHandler* miss_handler_ = nullptr;
 };
 

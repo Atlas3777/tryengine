@@ -58,7 +58,8 @@ void UiTree::Clear() {
     ++version_;
 }
 
-void UiTree::BuildFrom(const ScanResult& scan, const eastl::hash_map<uint64_t, uint64_t>* path_to_guid) {
+void UiTree::BuildFrom(const ScanResult& scan, const eastl::hash_map<uint64_t, uint64_t>* path_to_guid,
+                       const eastl::hash_map<eastl::string, uint64_t>* path_to_uid) {
     Clear();
     if (scan.entries.empty())
         return;
@@ -88,6 +89,10 @@ void UiTree::BuildFrom(const ScanResult& scan, const eastl::hash_map<uint64_t, u
             if (path_to_guid) {
                 auto it = path_to_guid->find(PathId(path));
                 if (it != path_to_guid->end())
+                    guid = it->second;
+            } else if (path_to_uid) {
+                auto it = path_to_uid->find(eastl::string(path.data(), path.size()));
+                if (it != path_to_uid->end())
                     guid = it->second;
             }
             folders_[parent].files.push_back(UiFile{guid, ExtKey(name), strings_.Intern(name), strings_.Intern(path)});

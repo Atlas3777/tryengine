@@ -71,16 +71,24 @@ eastl::string AssetPipeline::SourcePathOf(uint64_t guid) const {
 
 void AssetPipeline::BuildTreeFromDisk(StorageDomain domain) {
     ScanResult scan = AssetScanner::ScanDirectory(RootOf(domain).dir);
+    eastl::hash_map<eastl::string, uint64_t> path_to_uid;
     if (!IsAssetDomain(domain)) {
-        // Авторитетный файл не импортируется: его идентичность — путь. Регистрируем все
-        // файлы домена, чтобы ссылка из сцены резолвилась через AssetRegistry.
-        for (const ScanEntry& entry : scan.entries)
-            if (!entry.is_dir)
-                registry_.RegisterAuthoritative(scan.Path(entry));
+        // Авторитетный файл не импортируется: его идентичность — uid из `<файл>.uid` рядом
+        // с файлом (его заводит сам реестр). Регистрируем все файлы домена, чтобы ссылка из
+        // сцены резолвилась через AssetRegistry, и отдаём дереву ту же пару путь -> id.
+        path_to_uid.reserve(scan.entries.size());
+        for (const ScanEntry& entry : scan.entries) {
+            if (entry.is_dir)
+                continue;
+            const eastl::string_view path = scan.Path(entry);
+            const uint64_t uid = registry_.RegisterAuthoritative(path);
+            if (uid != 0)
+                path_to_uid.emplace(eastl::string(path.data(), path.size()), uid);
+        }
     }
     std::lock_guard lock(db_mutex_);
-    // У авторитетных файлов нет guid: карта путей в дерево не передаётся.
-    Tree(domain).BuildFrom(scan, IsAssetDomain(domain) ? &path_to_guid_ : nullptr);
+    Tree(domain).BuildFrom(scan, IsAssetDomain(domain) ? &path_to_guid_ : nullptr,
+                           IsAssetDomain(domain) ? nullptr : &path_to_uid);
 }
 
 void AssetPipeline::BuildAuthoritativeTrees() {

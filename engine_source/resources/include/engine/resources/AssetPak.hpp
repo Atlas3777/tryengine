@@ -21,9 +21,11 @@ struct AssetPak {
     eastl::vector<eastl::vector<uint8_t>> mats_data;
     eastl::vector<eastl::vector<uint8_t>> fonts_data;
 
-    // Content-файлы (prefabs, scenes, data): id — PathId(путь), данные — сам текст.
-    // Путь в пак не пишется: runtime считает тот же хеш из авторского пути.
+    // Content-файлы (prefabs, scenes, data): id — uid из `<файл>.uid`, данные — сам текст.
+    // Путь едет рядом (`content_paths`): игра по-прежнему просит стартовую сцену и бандл
+    // авторским путём, и таблица переводит его в uid. Идентичность при этом — uid.
     eastl::vector<uint64_t> contents;
+    eastl::vector<eastl::string> content_paths;
     eastl::vector<eastl::vector<uint8_t>> contents_data;
 
     eastl::vector<eastl::string> requirement_paks;

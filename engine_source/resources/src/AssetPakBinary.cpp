@@ -42,7 +42,8 @@ Result<AssetPakManifest> AssetPakBinary::UnpackManifest(eastl::span<const uint8_
     meta.header = *header_res;
 
     if (!FitsInBuffer(meta.header.dependencies_offset, meta.header.dependencies_size, buffer.size()) ||
-        !FitsInBuffer(meta.header.resource_layout_offset, meta.header.resource_layout_size, buffer.size())) {
+        !FitsInBuffer(meta.header.resource_layout_offset, meta.header.resource_layout_size, buffer.size()) ||
+        !FitsInBuffer(meta.header.content_paths_offset, meta.header.content_paths_size, buffer.size())) {
         return LogAndMakeError("PAK metadata offsets out of buffer bounds");
     }
 
@@ -89,6 +90,45 @@ Result<AssetPakManifest> AssetPakBinary::UnpackManifest(eastl::span<const uint8_
         meta.layout.resize(layout_count);
         std::memcpy(meta.layout.data(), buffer.data() + meta.header.resource_layout_offset,
                     static_cast<size_t>(meta.header.resource_layout_size));
+    }
+
+    // 4. Таблица uid -> авторский путь content-файлов.
+    if (meta.header.content_paths_size > 0) {
+        const uint8_t* base = buffer.data() + meta.header.content_paths_offset;
+        const size_t section_size = static_cast<size_t>(meta.header.content_paths_size);
+        size_t off = 0;
+
+        if (section_size < sizeof(uint32_t))
+            return LogAndMakeError("PAK content paths section too small for count");
+
+        uint32_t count = 0;
+        std::memcpy(&count, base, sizeof(count));
+        off += sizeof(count);
+
+        // Запись — минимум 12 байт (uid + длина); так count не обгонит секцию.
+        if (static_cast<size_t>(count) * (sizeof(uint64_t) + sizeof(uint32_t)) > section_size - off)
+            return LogAndMakeError("PAK content path count exceeds section size");
+
+        meta.content_paths.reserve(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            if (off + sizeof(uint64_t) + sizeof(uint32_t) > section_size)
+                return LogAndMakeError("PAK content path entry out of bounds");
+
+            AssetPakContentPath entry;
+            std::memcpy(&entry.uid, base + off, sizeof(entry.uid));
+            off += sizeof(entry.uid);
+
+            uint32_t len = 0;
+            std::memcpy(&len, base + off, sizeof(len));
+            off += sizeof(len);
+
+            if (len > section_size - off)
+                return LogAndMakeError("PAK content path string out of bounds");
+
+            entry.path.assign(reinterpret_cast<const char*>(base + off), len);
+            off += len;
+            meta.content_paths.push_back(eastl::move(entry));
+        }
     }
 
     return meta;
@@ -166,12 +206,48 @@ eastl::vector<uint8_t> AssetPakBinary::Pack(AssetPak& pak) {
     for (size_t i = 0; i < font_count; ++i)
         append_resource(pak.fonts[i], pak.fonts_data[i]);
 
-    // Content-файлы. Идентичность — PathId(путь), поэтому ни пути, ни таблицы
-    // path -> id в паке нет: runtime просит файл по пути и считает тот же хеш.
+    // Content-файлы: идентичность — uid, данные — текст. Путь кладём в таблицу только для
+    // того uid, который действительно попал в layout (повтор id отсекает append), иначе
+    // таблица разъехалась бы с содержимым.
+    eastl::vector<AssetPakContentPath> content_paths;
     const size_t content_count =
         pak.contents.size() < pak.contents_data.size() ? pak.contents.size() : pak.contents_data.size();
-    for (size_t i = 0; i < content_count; ++i)
-        append_resource(pak.contents[i], pak.contents_data[i]);
+    for (size_t i = 0; i < content_count; ++i) {
+        const uint64_t uid = pak.contents[i];
+        if (!appended_ids.insert(uid).second)
+            continue;
+
+        ResourceLayout entry;
+        entry.guid = uid;
+        entry.offset = static_cast<uint64_t>(data_buffer.size());
+        entry.size = static_cast<uint64_t>(pak.contents_data[i].size());
+        data_buffer.insert(data_buffer.end(), pak.contents_data[i].begin(), pak.contents_data[i].end());
+        layout.push_back(entry);
+
+        if (i < pak.content_paths.size())
+            content_paths.push_back(AssetPakContentPath{uid, pak.content_paths[i]});
+    }
+
+    // Таблица uid -> авторский путь: только она позволяет игре найти файл по пути,
+    // названному кодом (стартовая сцена) или документом.
+    eastl::vector<uint8_t> paths_bytes;
+    {
+        const uint32_t count = static_cast<uint32_t>(content_paths.size());
+        const auto* count_bytes = reinterpret_cast<const uint8_t*>(&count);
+        paths_bytes.insert(paths_bytes.end(), count_bytes, count_bytes + sizeof(count));
+
+        for (const auto& content : content_paths) {
+            const uint64_t uid = content.uid;
+            const uint32_t len = static_cast<uint32_t>(content.path.size());
+
+            const auto* uid_bytes = reinterpret_cast<const uint8_t*>(&uid);
+            paths_bytes.insert(paths_bytes.end(), uid_bytes, uid_bytes + sizeof(uid));
+            const auto* len_bytes = reinterpret_cast<const uint8_t*>(&len);
+            paths_bytes.insert(paths_bytes.end(), len_bytes, len_bytes + sizeof(len));
+            const auto* path_bytes = reinterpret_cast<const uint8_t*>(content.path.data());
+            paths_bytes.insert(paths_bytes.end(), path_bytes, path_bytes + len);
+        }
+    }
 
     // 3. Формируем заголовок.
     AssetPakHeader header{};
@@ -184,7 +260,10 @@ eastl::vector<uint8_t> AssetPakBinary::Pack(AssetPak& pak) {
     header.resource_layout_offset = header.dependencies_offset + header.dependencies_size;
     header.resource_layout_size = static_cast<uint64_t>(layout.size() * sizeof(ResourceLayout));
 
-    header.data_offset = header.resource_layout_offset + header.resource_layout_size;
+    header.content_paths_offset = header.resource_layout_offset + header.resource_layout_size;
+    header.content_paths_size = static_cast<uint64_t>(paths_bytes.size());
+
+    header.data_offset = header.content_paths_offset + header.content_paths_size;
     header.data_size = static_cast<uint64_t>(data_buffer.size());
 
     // 4. Собираем итоговый буфер.
@@ -197,6 +276,8 @@ eastl::vector<uint8_t> AssetPakBinary::Pack(AssetPak& pak) {
         std::memcpy(result.data() + header.resource_layout_offset, layout.data(),
                     static_cast<size_t>(header.resource_layout_size));
     }
+    if (!paths_bytes.empty())
+        std::memcpy(result.data() + header.content_paths_offset, paths_bytes.data(), paths_bytes.size());
     if (!data_buffer.empty())
         std::memcpy(result.data() + header.data_offset, data_buffer.data(), data_buffer.size());
 
