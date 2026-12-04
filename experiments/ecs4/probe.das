@@ -38,9 +38,6 @@ struct Inventory {
     note  : string
 }
 
-[Relationship(exclusive, acyclic, on_delete_target = "delete")]
-struct ChildOf {}
-
 [Relationship]
 struct Likes {}
 
@@ -51,7 +48,7 @@ struct LocatedIn {}
 struct Allies {}
 
 [Relationship(reflexive)]
-struct IsA {}
+struct RelatedTo {}
 
 [Relationship]
 struct Owns {
@@ -60,6 +57,30 @@ struct Owns {
 
 [Relationship(exclusive, symmetric)]
 struct MarriedTo {}
+
+[Relationship(oneof)]
+struct LockedBy {}
+
+[Component(on_instantiate = "dont_inherit")]
+struct Secret {
+    value : int
+}
+
+[Component(on_instantiate = "inherit")]
+struct SharedTag {
+    value : int
+}
+
+[Script]
+struct PrefabTag {
+    value : int = 0
+}
+
+[Script]
+struct PrefabBody {
+    title : string = ""
+    tags  : array<string>
+}
 
 [Event]
 struct Interact {
@@ -273,18 +294,18 @@ def main() : int {
     let parentA = Spawn()
     let parentB = Spawn()
     let child = Spawn()
-    AddPair(child, ChildOf(), parentA)
-    AddPair(child, ChildOf(), parentB)
-    if (TargetOf(child, type<ChildOf>) != parentB) {
+    AddChild(parentA, child)
+    AddChild(parentB, child)
+    if (ParentOf(child) != parentB) {
         print("FAIL: exclusive relationship did not replace the target\n")
         return 1
     }
-    if (length(TargetsOf(child, type<ChildOf>)) != 1) {
+    if (length(ecs4::TargetsOfHash(child, ecs4::ChildOfRel())) != 1) {
         print("FAIL: exclusive relationship kept two targets\n")
         return 1
     }
     var children = 0
-    ForEachChildOf(parentB) $(e) {
+    ForEachChild(parentB) $(e) {
         children += 1
     }
     if (children != 1) {
@@ -292,7 +313,7 @@ def main() : int {
         return 1
     }
     children = 0
-    ForEachRelation(type<ChildOf>, parentB) $(e, tgt) {
+    for (e in ChildrenOf(parentB)) {
         children += 1
     }
     if (children != 1) {
@@ -309,7 +330,7 @@ def main() : int {
     // OnDeleteTarget = delete: destroying the parent destroys the children.
     let root = Spawn()
     let leaf = Spawn()
-    AddPair(leaf, ChildOf(), root)
+    AddChild(root, leaf)
     Destroy(root)
     if (IsAlive(leaf)) {
         print("FAIL: on_delete_target = delete kept the child alive\n")
@@ -359,20 +380,20 @@ def main() : int {
         return 1
     }
 
-    // Reflexive: `IsA(tree, tree)` holds without a stored pair.
+    // Reflexive: `RelatedTo(tree, tree)` holds without a stored pair.
     let oak = Spawn()
-    if (!HasPair(oak, type<IsA>, oak)) {
+    if (!HasPair(oak, type<RelatedTo>, oak)) {
         print("FAIL: reflexive relationship is false on itself\n")
         return 1
     }
     var reflexRows = 0
-    ForEachIsA(oak) $(src) {
+    ForEachRelatedTo(oak) $(src) {
         if (src == oak) {
             reflexRows += 1
         }
     }
     if (reflexRows != 1) {
-        print("FAIL: reflexive ForEachIsA rows {reflexRows}\n")
+        print("FAIL: reflexive ForEachRelatedTo rows {reflexRows}\n")
         return 1
     }
 
@@ -476,10 +497,10 @@ def main() : int {
     let stageParent = Spawn()
     let stageChild = Spawn()
     let stageNewParent = Spawn()
-    AddPair(stageChild, ChildOf(), stageParent)
+    AddChild(stageParent, stageChild)
     ecs4::ecs_begin_pass()
     Destroy(doomed)
-    AddPair(stageChild, ChildOf(), stageNewParent)
+    AddChild(stageNewParent, stageChild)
     unsafe {
         var h = Health(hp = 3, max_hp = 9)
         ecs4::ecs4_add_any(stageChild, type<Health>, addr(h))
@@ -488,7 +509,7 @@ def main() : int {
         print("FAIL: destroy was immediate during a pass\n")
         return 1
     }
-    if (TargetOf(stageChild, type<ChildOf>) != stageParent) {
+    if (ParentOf(stageChild) != stageParent) {
         print("FAIL: pair add was immediate during a pass\n")
         return 1
     }
@@ -502,7 +523,7 @@ def main() : int {
         print("FAIL: queued destroy was not applied\n")
         return 1
     }
-    if (TargetOf(stageChild, type<ChildOf>) != stageNewParent) {
+    if (ParentOf(stageChild) != stageNewParent) {
         print("FAIL: queued pair was not applied\n")
         return 1
     }
@@ -519,7 +540,7 @@ def main() : int {
         var qh = Health(hp = 11, max_hp = 11)
         ecs4::ecs4_add_any(qChild, type<Health>, addr(qh))
     }
-    AddPair(qChild, ChildOf(), qParent)
+    AddChild(qParent, qChild)
     AddPair(qChild, Owns(count = 4), qOther)
     var queryRows = 0
     query() $(eid : ecs4::Entity; h : Health; childOf : Pair(type<ChildOf>)) {
@@ -596,13 +617,13 @@ def main() : int {
     let pairWatcher = Spawn()
     let pairParent = Spawn()
     AttachPairWatcher(pairWatcher)
-    AddPair(pairWatcher, ChildOf(), pairParent)
+    AddChild(pairParent, pairWatcher)
     ecs4::ecs_barrier()
     if (g_pair_added != 1) {
         print("FAIL: pair added callback {g_pair_added}\n")
         return 1
     }
-    RemovePair(pairWatcher, ChildOf(), pairParent)
+    RemoveChild(pairParent, pairWatcher)
     ecs4::ecs_barrier()
 
     let changeWatcher = Spawn()
@@ -650,7 +671,7 @@ def main() : int {
         var ah = Health(hp = 5, max_hp = 5)
         ecs4::ecs4_add_any(autoEid, type<Health>, addr(ah))
     }
-    AddPair(autoEid, ChildOf(), autoParent)
+    AddChild(autoParent, autoEid)
     g_change_calls = 0
     ecs4::RunSystems("auto_test")
     if (g_auto_rows != 1 || g_auto_pair != autoParent) {
@@ -753,6 +774,413 @@ def main() : int {
         print("FAIL: Destroy left side-table entries for the dead entity\n")
         return 1
     }
+    // ---- built-in ChildOf: ordered children, traversal, up-queries ----
+    let hRoot = Spawn()
+    let hA = Spawn()
+    let hB = Spawn()
+    let hC = Spawn()
+    let hGrand = Spawn()
+    unsafe {
+        var ht = Transform(position = float3(4.0, 5.0, 6.0), rotation = float3(0.0, 0.0, 0.0))
+        ecs4::ecs4_add_any(hRoot, type<Transform>, addr(ht))
+    }
+    AddChild(hRoot, hA)
+    AddChild(hRoot, hB)
+    AddChild(hRoot, hC)
+    AddChild(hA, hGrand)
+    var kids <- ChildrenOf(hRoot)
+    if (length(kids) != 3 || kids[0] != hA || kids[1] != hB || kids[2] != hC) {
+        print("FAIL: child order {length(kids)}\n")
+        return 1
+    }
+    if (ChildIndexIn(hRoot, hB) != 1 || ChildIndexIn(hRoot, hA) != 0) {
+        print("FAIL: ChildIndexIn\n")
+        return 1
+    }
+    MoveChild(hRoot, hC, 0)
+    var kids2 <- ChildrenOf(hRoot)
+    if (kids2[0] != hC || kids2[1] != hA || kids2[2] != hB) {
+        print("FAIL: MoveChild order\n")
+        return 1
+    }
+    if (RootOf(hGrand) != hRoot || DepthOf(hGrand) != 2 || !IsDescendantOf(hGrand, hRoot)) {
+        print("FAIL: root/depth/descendant\n")
+        return 1
+    }
+    if (ParentOf(hGrand) != hA) {
+        print("FAIL: ParentOf\n")
+        return 1
+    }
+    var bfsDepth = 0
+    var bfsRows = 0
+    var grandAfterParent = false
+    ForEachDescendant(hRoot) $(e, d) {
+        bfsRows += 1
+        if (e == hGrand) {
+            bfsDepth = d
+        }
+        if (e == hGrand && d == 2) {
+            grandAfterParent = true
+        }
+    }
+    if (bfsRows != 4 || bfsDepth != 2 || !grandAfterParent) {
+        print("FAIL: ForEachDescendant rows={bfsRows} depth={bfsDepth}\n")
+        return 1
+    }
+    let transformOwner = ecs4::GetTargetFor(hGrand, ecs4::ChildOfRel(), type<Transform>)
+    if (transformOwner != hRoot) {
+        print("FAIL: GetTargetFor found {transformOwner}\n")
+        return 1
+    }
+    var parentTransform : Transform
+    if (!ecs4::TryGetComponent(transformOwner, type<Transform>, parentTransform)
+        || parentTransform.position.x != 4.0) {
+        print("FAIL: TryGetComponent from parent\n")
+        return 1
+    }
+    var childOfRows = 0
+    query() $(eid : ecs4::Entity; p : Pair(type<ChildOf>)) {
+        if (eid == hB && p.target == hRoot && p.value.index == 2) {
+            childOfRows += 1
+        }
+    }
+    if (childOfRows != 1) {
+        print("FAIL: ChildOf pair value rows {childOfRows}\n")
+        return 1
+    }
+
+    // ---- mass relationship operations ----
+    let massTarget = Spawn()
+    let massA = Spawn()
+    let massB = Spawn()
+    AddPair(massA, Likes(), massTarget)
+    AddPair(massB, Likes(), massTarget)
+    if (ecs4::RemoveAllPairsTo(ecs4::ecs4_hash(type<Likes>), massTarget) != 2) {
+        print("FAIL: RemoveAllPairsTo count\n")
+        return 1
+    }
+    if (HasPair(massA, type<Likes>, massTarget) || HasPair(massB, type<Likes>, massTarget)) {
+        print("FAIL: RemoveAllPairsTo left pairs\n")
+        return 1
+    }
+    AddPair(massA, Likes(), massTarget)
+    AddPair(massA, Likes(), massB)
+    if (ecs4::RemoveAllOn(massA, ecs4::ecs4_hash(type<Likes>)) != 2) {
+        print("FAIL: RemoveAllOn count\n")
+        return 1
+    }
+    AddPair(massA, Allies(), massB)
+    let allyPairs = ecs4::RemoveAllPairs(ecs4::ecs4_hash(type<Allies>))
+    if (allyPairs != 2 || HasPair(massA, type<Allies>, massB) || HasPair(massB, type<Allies>, massA)) {
+        print("FAIL: RemoveAllPairs count={allyPairs}\n")
+        return 1
+    }
+    let massDoomed = Spawn()
+    unsafe {
+        var sh = Secret(value = 1)
+        ecs4::ecs4_add_any(massDoomed, type<Secret>, addr(sh))
+    }
+    let deleted = ecs4::DeleteWith(type<Secret>)
+    if (deleted < 1 || IsAlive(massDoomed)) {
+        print("FAIL: DeleteWith count={deleted}\n")
+        return 1
+    }
+    let massScripted = Spawn()
+    AttachPrefabTag(massScripted)
+    if (ecs4::DeleteWithScript(ecs4::ecs4_hash(type<PrefabTag>)) < 1 || IsAlive(massScripted)) {
+        print("FAIL: DeleteWithScript\n")
+        return 1
+    }
+    let massClear = Spawn()
+    AddChild(hRoot, massClear)
+    unsafe {
+        var mh = Health(hp = 1, max_hp = 1)
+        ecs4::ecs4_add_any(massClear, type<Health>, addr(mh))
+    }
+    ecs4::RemoveAll(massClear)
+    if (!IsAlive(massClear) || unsafe(ecs4::ecs4_has_any(type<Health>, massClear))
+        || ParentOf(massClear) != ecs4::ECS_NULL_ENTITY) {
+        print("FAIL: RemoveAll\n")
+        return 1
+    }
+
+    // ---- bulk spawn/add/remove: one migration per archetype ----
+    var bulk <- ecs4::BulkSpawn(64)
+    if (length(bulk) != 64) {
+        print("FAIL: BulkSpawn count {length(bulk)}\n")
+        return 1
+    }
+    if (ecs4::BulkAdd(bulk, type<Transform>) != 64) {
+        print("FAIL: BulkAdd Transform count\n")
+        return 1
+    }
+    for (i in range(64)) {
+        var bt = Transform(position = float3(float(i), 0.0, 0.0), rotation = float3(0.0, 0.0, 0.0))
+        unsafe {
+            ecs4::ecs4_add_any(bulk[i], type<Transform>, addr(bt))
+        }
+    }
+    if (ecs4::BulkAdd(bulk, type<Health>) != 64) {
+        print("FAIL: BulkAdd count\n")
+        return 1
+    }
+    if (ecs4::BulkAdd(bulk, type<Health>) != 0) {
+        print("FAIL: BulkAdd repeated component count\n")
+        return 1
+    }
+    let bulkArch = ecs4::ecs4_entity_archetype(bulk[0])
+    for (e in bulk) {
+        if (ecs4::ecs4_entity_archetype(e) != bulkArch
+            || !unsafe(ecs4::ecs4_has_any(type<Health>, e))) {
+            print("FAIL: BulkAdd left an entity outside the shared archetype\n")
+            return 1
+        }
+    }
+    if (ecs4::BulkRemove(bulk, type<Health>) != 64) {
+        print("FAIL: BulkRemove count\n")
+        return 1
+    }
+    for (i in range(64)) {
+        var bt2 : Transform
+        unsafe {
+            ecs4::ecs4_get_into(type<Transform>, bulk[i], bt2)
+        }
+        if (unsafe(ecs4::ecs4_has_any(type<Health>, bulk[i])) || bt2.position.x != float(i)) {
+            print("FAIL: BulkRemove corrupted the kept component\n")
+            return 1
+        }
+    }
+    let deadHandle = Spawn()
+    let deadSlot = ecs4::ecs_entity_index(deadHandle)
+    Destroy(deadHandle)
+    if (ecs4::IsAlive(deadHandle)) {
+        print("FAIL: dead handle is alive\n")
+        return 1
+    }
+    let revived = ecs4::MakeAlive(deadHandle)
+    if (!ecs4::IsAlive(revived) || ecs4::ecs_entity_index(revived) != deadSlot) {
+        print("FAIL: MakeAlive\n")
+        return 1
+    }
+
+    // ---- EcsRef survives a migration ----
+    let refE = Spawn()
+    unsafe {
+        var rh0 = Health(hp = 1, max_hp = 9)
+        ecs4::ecs4_add_any(refE, type<Health>, addr(rh0))
+    }
+    var href <- ecs4::MakeEcsRef(refE, type<Health>)
+    if (!ecs4::EcsRefValid(href)) {
+        print("FAIL: EcsRef invalid after make\n")
+        return 1
+    }
+    unsafe {
+        var rt = Transform(position = float3(0.0, 0.0, 0.0), rotation = float3(0.0, 0.0, 0.0))
+        ecs4::ecs4_add_any(refE, type<Transform>, addr(rt))
+    }
+    var rhref = ecs4::EcsRefGet(href, type<Health>)
+    if (rhref.hp != 1) {
+        print("FAIL: EcsRef lost the row after migration\n")
+        return 1
+    }
+    ecs4::EcsRefSet(href, type<Health>, Health(hp = 5, max_hp = 9))
+    var refHealth : Health
+    unsafe {
+        ecs4::ecs4_get_into(type<Health>, refE, refHealth)
+    }
+    if (refHealth.hp != 5) {
+        print("FAIL: EcsRef write\n")
+        return 1
+    }
+    ecs4::EcsRefSet(href, type<Health>, Health(hp = 6, max_hp = 9))
+    unsafe {
+        ecs4::ecs4_get_into(type<Health>, refE, refHealth)
+    }
+    if (refHealth.hp != 6) {
+        print("FAIL: EcsRefSet\n")
+        return 1
+    }
+    var pairRef <- ecs4::MakePairRef(hRoot, ecs4::ChildOfRel(), hRoot)
+    if (ecs4::EcsRefValid(pairRef)) {
+        print("FAIL: pair ref matched a non-existent pair\n")
+        return 1
+    }
+
+    // ---- type-entity targets and oneof ----
+    let door = Spawn()
+    let healthType = ecs4::TypeEntity(type<Health>)
+    if (ecs4::TypeEntity(type<Health>) != healthType || !ecs4::IsStaticEntity(healthType)) {
+        print("FAIL: TypeEntity is not stable\n")
+        return 1
+    }
+    AddPair(door, LockedBy(), healthType)
+    if (!HasPair(door, type<LockedBy>, healthType)) {
+        print("FAIL: pair with a type target\n")
+        return 1
+    }
+
+    // ---- prefab / IsA / OnInstantiate ----
+    let prefab = Spawn()
+    ecs4::MarkPrefab(prefab)
+    unsafe {
+        var ph = Health(hp = 10, max_hp = 20)
+        ecs4::ecs4_add_any(prefab, type<Health>, addr(ph))
+        var ps = Secret(value = 3)
+        ecs4::ecs4_add_any(prefab, type<Secret>, addr(ps))
+        var pt = SharedTag(value = 4)
+        ecs4::ecs4_add_any(prefab, type<SharedTag>, addr(pt))
+        var pp = Transform(position = float3(9.0, 8.0, 7.0), rotation = float3(0.0, 0.0, 0.0))
+        ecs4::ecs4_add_any(prefab, type<Transform>, addr(pp))
+    }
+    AttachPrefabTag(prefab)
+    var prefabTag = MakeRef(prefab, type<PrefabTag>)
+    prefabTag.value := 7
+    AttachPrefabBody(prefab)
+    var prefabBody = MakeRef(prefab, type<PrefabBody>)
+    prefabBody.title := "hero"
+    prefabBody.tags := ["a"]
+    EnsureInventory(prefab)
+    var prefabInv = MakeRef(prefab, type<Inventory>)
+    prefabInv.note := "pack"
+    let prefabChild = Spawn()
+    unsafe {
+        var ct = Transform(position = float3(1.0, 2.0, 3.0), rotation = float3(0.0, 0.0, 0.0))
+        ecs4::ecs4_add_any(prefabChild, type<Transform>, addr(ct))
+    }
+    AddChild(prefab, prefabChild)
+    let inst = ecs4::Instantiate(prefab)
+    if (ecs4::IsPrefab(inst)) {
+        print("FAIL: instance inherited the Prefab tag\n")
+        return 1
+    }
+    if (!HasPair(inst, ecs4::IsARel(), prefab)) {
+        print("FAIL: instance has no (IsA, prefab)\n")
+        return 1
+    }
+    var instHealth : Health
+    unsafe {
+        ecs4::ecs4_get_into(type<Health>, inst, instHealth)
+    }
+    if (instHealth.hp != 10) {
+        print("FAIL: prefab Health not copied\n")
+        return 1
+    }
+    if (unsafe(ecs4::ecs4_has_any(type<Secret>, inst))) {
+        print("FAIL: dont_inherit component was copied\n")
+        return 1
+    }
+    if (unsafe(ecs4::ecs4_has_any(type<SharedTag>, inst))) {
+        print("FAIL: inherit component was copied\n")
+        return 1
+    }
+    var instShared : SharedTag
+    if (!ecs4::TryGetInherited(inst, type<SharedTag>, instShared) || instShared.value != 4) {
+        print("FAIL: TryGetInherited through IsA\n")
+        return 1
+    }
+    var instScripts <- ecs4::ScriptsOn(inst)
+    if (length(instScripts) != 2 || instScripts[0] != ecs4::ecs4_hash(type<PrefabTag>)
+        || instScripts[1] != ecs4::ecs4_hash(type<PrefabBody>)) {
+        print("FAIL: prefab scripts were not attached to the instance\n")
+        return 1
+    }
+    var instTag = MakeRef(inst, type<PrefabTag>)
+    if (instTag.value != 7) {
+        print("FAIL: prefab script field {instTag.value}\n")
+        return 1
+    }
+    var instBody = MakeRef(inst, type<PrefabBody>)
+    if (instBody.title != "hero" || length(instBody.tags) != 1) {
+        print("FAIL: prefab non-POD script field title='{instBody.title}' tags={length(instBody.tags)}\n")
+        return 1
+    }
+    instBody.title := "copy"
+    if (prefabBody.title != "hero") {
+        print("FAIL: prefab and instance share a non-POD field\n")
+        return 1
+    }
+    var instInv = MakeRef(inst, type<Inventory>)
+    if (instInv.note != "pack") {
+        print("FAIL: non-POD shared component not copied '{instInv.note}'\n")
+        return 1
+    }
+    var instKids <- ChildrenOf(inst)
+    if (length(instKids) != 1 || ParentOf(instKids[0]) != inst) {
+        print("FAIL: prefab child subtree\n")
+        return 1
+    }
+    var instChildTransform : Transform
+    unsafe {
+        ecs4::ecs4_get_into(type<Transform>, instKids[0], instChildTransform)
+    }
+    if (instChildTransform.position.x != 1.0) {
+        print("FAIL: prefab child components\n")
+        return 1
+    }
+    let ownInv = Spawn()
+    EnsureInventory(ownInv)
+    var ownInvRef = MakeRef(ownInv, type<Inventory>)
+    ownInvRef.note := "own"
+    ecs4::InheritFrom(ownInv, prefab)
+    if (ownInvRef.note != "own") {
+        print("FAIL: InheritFrom overwrote an existing non-POD component\n")
+        return 1
+    }
+    let base2 = Spawn()
+    ecs4::MarkPrefab(base2)
+    unsafe {
+        var bh = Health(hp = 33, max_hp = 44)
+        ecs4::ecs4_add_any(base2, type<Health>, addr(bh))
+    }
+    let derived = Spawn()
+    ecs4::InheritFrom(derived, base2)
+    var derivedHealth : Health
+    unsafe {
+        ecs4::ecs4_get_into(type<Health>, derived, derivedHealth)
+    }
+    if (derivedHealth.hp != 33 || !HasPair(derived, ecs4::IsARel(), base2)) {
+        print("FAIL: InheritFrom\n")
+        return 1
+    }
+
+    // ---- stats ----
+    let stats = ecs4::ecs_stats()
+    if (stats.alive <= 0 || stats.archetypes <= 0 || stats.pairs <= 0 || stats.bytes <= 0) {
+        print("FAIL: ecs_stats alive={stats.alive} archetypes={stats.archetypes} pairs={stats.pairs}\n")
+        return 1
+    }
+
+    // ---- snapshot/restore keeps the pair registry and the slot map ----
+    let snapE = Spawn()
+    let snapT = Spawn()
+    AddPair(snapE, Likes(), snapT)
+    AddChild(snapT, snapE)
+    var snap <- ecs4::ecs_snapshot()
+    Destroy(snapE)
+    if (HasPair(snapT, type<Likes>, snapE) || IsAlive(snapE)) {
+        print("FAIL: snapshot mutation did not apply\n")
+        return 1
+    }
+    ecs4::ecs_restore(snap)
+    if (!IsAlive(snapE) || !HasPair(snapE, type<Likes>, snapT)) {
+        print("FAIL: snapshot restore lost a pair\n")
+        return 1
+    }
+    var snapRows = 0
+    ForEachLikes(snapT) $(src) {
+        if (src == snapE) {
+            snapRows += 1
+        }
+    }
+    if (snapRows != 1) {
+        print("FAIL: snapshot pair index was not rebuilt\n")
+        return 1
+    }
+    if (ParentOf(snapE) != snapT) {
+        print("FAIL: snapshot restore lost ChildOf\n")
+        return 1
+    }
+
     print("OK gen {genBefore} -> {ecs4::ecs_entity_generation(eid2)}\n")
     return 0
 }

@@ -446,7 +446,11 @@ def public ecs_is_alive(e : Entity) : bool {
     if (e == ECS_NULL_ENTITY) return false
     let index = ecs_entity_index(e)
     if (index >= uint(g_ecs4.high_water)) return false
-    return g_ecs4.generations[index] == ecs_entity_generation(e) && ecs_entity_generation(e) != 0u
+    let gen = ecs_entity_generation(e)
+    if (gen == 0u || g_ecs4.generations[index] != gen) return false
+    // A destroyed slot keeps the bumped generation but has no row; without this check the
+    // "next" handle would read as alive while the slot still sits in the free list.
+    return g_ecs4.entity_lookup[index].archetype >= 0
 }
 
 // ---------------------------------------------------------------- structural queue helpers
@@ -500,6 +504,7 @@ def public ecs_destroy(e : Entity) {
     var arch & = ecs4_archetype(info.archetype)
     arch_remove_row(arch, info.row)
     g_ecs4.generations[slot] += 1u
+    g_ecs4.entity_lookup[slot] = EcsEntityInfo(generation = g_ecs4.generations[slot], archetype = -1, row = -1)
     g_ecs4.free_indices |> push(slot)
     g_ecs4.alive -= 1
     g_ecs4.version += 1ul
@@ -508,6 +513,179 @@ def public ecs_destroy(e : Entity) {
 def public ecs_entity_of_slot(slot : uint) : Entity {
     //! Handle of the live entity in a slot (used by query `eid` bindings).
     return make_entity(slot, g_ecs4.generations[slot])
+}
+
+// ---------------------------------------------------------------- bulk
+//
+// `BulkSpawn` allocates the entity handles first; `BulkAdd`/`BulkRemove` then migrate every
+// matching entity of one source archetype in a single pass over the rows (one memcpy per
+// column, one compaction of the source), instead of one migration per entity.
+
+def public BulkSpawn(count : int) : array<Entity> {
+    var res : array<Entity>
+    for (i in range(count)) {
+        res |> push(ecs_create())
+    }
+    return <- res
+}
+
+def private BulkTargetTypes(var old_arch : EcsArchetype; add : bool; hash : uint64; stride : int) : int {
+    var hashes & = g_ecs4.scratch_h
+    var strides & = g_ecs4.scratch_s
+    hashes |> clear
+    strides |> clear
+    var inserted = false
+    for (i in range(length(old_arch.types))) {
+        let t = old_arch.types[i]
+        if (t == hash) continue
+        if (add && !inserted && hash < t) {
+            hashes |> push(hash)
+            strides |> push(stride)
+            inserted = true
+        }
+        hashes |> push(t)
+        strides |> push(old_arch.columns[i].stride)
+    }
+    if (add && !inserted) {
+        hashes |> push(hash)
+        strides |> push(stride)
+    }
+    return archetype_make(hashes, strides)
+}
+
+def private BulkMoveArchetype(ai : int; eids : array<Entity>; hash : uint64; stride : int; add : bool) : int {
+    var old_arch & = ecs4_archetype(ai)
+    var rows : table<int; bool>
+    for (e in eids) {
+        let info = g_ecs4.entity_lookup[ecs_entity_index(e)]
+        if (info.archetype == ai) {
+            rows[info.row] = true
+        }
+    }
+    if (empty(rows)) return 0
+    let new_idx = BulkTargetTypes(old_arch, add, hash, stride)
+    if (new_idx == ai) return 0
+    var new_arch & = ecs4_archetype(new_idx)
+    var moved = 0
+    for (row in range(old_arch.size)) {
+        if (!(rows?[row] ?? false)) continue
+        let slot = old_arch.entities[row]
+        let nrow = arch_append_row(new_arch, slot)
+        for (ci in range(length(new_arch.columns))) {
+            let h = new_arch.types[ci]
+            if (add && h == hash) continue
+            let oi = ecs4_column_index(old_arch, h)
+            if (oi < 0) continue
+            unsafe {
+                memcpy(addr(new_arch.columns[ci].data[nrow * new_arch.columns[ci].stride]),
+                    addr(old_arch.columns[oi].data[row * old_arch.columns[oi].stride]),
+                    new_arch.columns[ci].stride)
+            }
+        }
+        let gen = g_ecs4.entity_lookup[slot].generation
+        g_ecs4.entity_lookup[slot] = EcsEntityInfo(generation = gen, archetype = new_idx, row = nrow)
+        moved += 1
+    }
+    // Compact the source: keep the rows that stayed, in their original relative order.
+    var write = 0
+    for (row in range(old_arch.size)) {
+        if (rows?[row] ?? false) continue
+        if (write != row) {
+            for (ci in range(length(old_arch.columns))) {
+                var c & = unsafe(old_arch.columns[ci])
+                unsafe {
+                    memcpy(addr(old_arch.columns[ci].data[write * c.stride]),
+                        addr(old_arch.columns[ci].data[row * c.stride]), c.stride)
+                }
+            }
+            old_arch.entities[write] = old_arch.entities[row]
+            g_ecs4.entity_lookup[old_arch.entities[write]].row = write
+        }
+        write += 1
+    }
+    old_arch.size = write
+    old_arch.entities |> resize(write)
+    for (ci in range(length(old_arch.columns))) {
+        var c & = unsafe(old_arch.columns[ci])
+        old_arch.columns[ci].data |> resize(write * c.stride)
+    }
+    g_ecs4.version += 1ul
+    return moved
+}
+
+def private BulkMove(eids : array<Entity>; hash : uint64; stride : int; add : bool) : int {
+    var groups : table<int; array<Entity>>
+    for (e in eids) {
+        if (!ecs_is_alive(e)) continue
+        let ai = ecs4_entity_archetype(e)
+        if (ai < 0) continue
+        var arch & = ecs4_archetype(ai)
+        let has = ecs4_column_index(arch, hash) >= 0
+        if (add == has) continue
+        unsafe {
+            var group & = groups[ai]
+            group |> push(e)
+        }
+    }
+    var moved = 0
+    for (ai, group in keys(groups), values(groups)) {
+        if (empty(group)) continue
+        moved += BulkMoveArchetype(ai, group, hash, stride, add)
+    }
+    return <- moved
+}
+
+def public BulkAdd(eids : array<Entity>; comp : type<auto(T)>) : int {
+    //! Adds a default-valued component to every entity that lacks it, one migration per
+    //! source archetype.
+    return BulkMove(eids, ecs4_hash(type<T>), int(typeinfo sizeof(type<T -const>)), true)
+}
+
+def public BulkRemove(eids : array<Entity>; comp : type<auto(T)>) : int {
+    //! Removes a component from every entity that has it, one migration per source archetype.
+    return BulkMove(eids, ecs4_hash(type<T>), 0, false)
+}
+
+def public SetVersion(e : Entity; generation : uint) : Entity {
+    //! Forces the slot to `generation` and makes it alive; used by snapshot/undo tooling.
+    if (g_ecs4.in_pass != 0) {
+        panic("ecs4: SetVersion inside a pass")
+    }
+    if (generation == 0u) {
+        panic("ecs4: entity generation 0 is reserved")
+    }
+    let slot = ecs_entity_index(e)
+    while (uint(length(g_ecs4.generations)) <= slot) {
+        g_ecs4.generations |> push(0u)
+        g_ecs4.entity_lookup |> push(EcsEntityInfo(generation = 0u, archetype = -1, row = -1))
+    }
+    if (int(slot) + 1 > g_ecs4.high_water) {
+        g_ecs4.high_water = int(slot) + 1
+    }
+    let cur = make_entity(slot, g_ecs4.generations[slot])
+    if (ecs_is_alive(cur)) {
+        if (g_ecs4.generations[slot] == generation) return cur
+        Destroy(cur)
+    }
+    for (i in range(length(g_ecs4.free_indices))) {
+        if (g_ecs4.free_indices[i] == slot) {
+            g_ecs4.free_indices |> erase(i)
+            break
+        }
+    }
+    g_ecs4.generations[slot] = generation
+    let ai = empty_archetype()
+    var arch & = ecs4_archetype(ai)
+    let row = arch_append_row(arch, slot)
+    g_ecs4.entity_lookup[slot] = EcsEntityInfo(generation = generation, archetype = ai, row = row)
+    g_ecs4.alive += 1
+    g_ecs4.version += 1ul
+    return make_entity(slot, generation)
+}
+
+def public MakeAlive(e : Entity) : Entity {
+    //! Resurrects the handle's exact id; returns the live handle.
+    return SetVersion(e, ecs_entity_generation(e))
 }
 
 // ---------------------------------------------------------------- component access
@@ -1033,10 +1211,100 @@ def public ecs4_view(t : type<auto(TT)>; var col : EcsColumn; size : int) : arra
     return <- v
 }
 
+// ---------------------------------------------------------------- component refs
+//
+// `EcsRef` is the flecs `ref<T>` equivalent: it caches where the component currently lives,
+// so a hot loop does not repeat the entity -> archetype -> column lookup. A structural change
+// bumps the world version and the next access re-resolves the row. The cached value is the
+// (archetype, row, column) triple, never a raw pointer into a column: a column grows and
+// moves its bytes, so only the row indices are stable until the next structural change.
+
+struct public EcsRef {
+    //! Cached address of one component or pair column.
+    eid     : Entity
+    hash    : uint64
+    arch    : int
+    row     : int
+    col     : int
+    version : uint64
+    valid   : bool
+}
+
+def private ResolveEcsRef(var r : EcsRef) {
+    r.valid = false
+    r.arch = -1
+    r.row = -1
+    r.col = -1
+    r.version = g_ecs4.version
+    if (!ecs_is_alive(r.eid)) return
+    let info = g_ecs4.entity_lookup[ecs_entity_index(r.eid)]
+    r.arch = info.archetype
+    r.row = info.row
+    var arch & = ecs4_archetype(r.arch)
+    r.col = ecs4_column_index(arch, r.hash)
+    r.valid = r.col >= 0
+}
+
+def private TouchEcsRef(var r : EcsRef) {
+    if (r.version != g_ecs4.version) {
+        ResolveEcsRef(r)
+    }
+}
+
+def public MakeEcsRef(e : Entity; comp : type<auto(T)>) : EcsRef {
+    var r = EcsRef(eid = e, hash = ecs4_hash(type<T>))
+    ResolveEcsRef(r)
+    return r
+}
+
+def public MakeEcsRefHash(e : Entity; hash : uint64) : EcsRef {
+    var r = EcsRef(eid = e, hash = hash)
+    ResolveEcsRef(r)
+    return r
+}
+
+def public EcsRefValid(var r : EcsRef) : bool {
+    TouchEcsRef(r)
+    return r.valid
+}
+
+def public EcsRefGet(var r : EcsRef; comp : type<auto(T)>) : T {
+    //! Copy of the component through the cached row; panics when the entity lost it.
+    //! A write goes through `EcsRefSet`, so a ref cannot dangle across a migration.
+    TouchEcsRef(r)
+    if (!r.valid) panic("ecs4: EcsRef is invalid")
+    var arch & = ecs4_archetype(r.arch)
+    var col & = unsafe(arch.columns[r.col])
+    var out : T
+    unsafe {
+        memcpy(addr(out), addr(col.data[r.row * col.stride]), int(typeinfo sizeof(type<T -const>)))
+    }
+    return out
+}
+
+def public EcsRefSet(var r : EcsRef; comp : type<auto(T)>; value : T) {
+    //! Writes the value through the cached row and marks `[on_change]` subscribers.
+    TouchEcsRef(r)
+    if (!r.valid) panic("ecs4: EcsRef is invalid")
+    var arch & = ecs4_archetype(r.arch)
+    var col & = unsafe(arch.columns[r.col])
+    unsafe {
+        memcpy(addr(col.data[r.row * col.stride]), addr(value), int(typeinfo sizeof(type<T -const>)))
+    }
+    MarkChanged(r.eid, r.hash)
+}
+
+def public MakePairRef(e : Entity; rel : uint64; target : Entity) : EcsRef {
+    //! Cached address of the `(rel, target)` pair value, used like a component ref.
+    return MakeEcsRefHash(e, PairHash(rel, target))
+}
+
 // ---------------------------------------------------------------- snapshot
 
 struct public EcsSnapshot {
-    //! Whole-world byte copy: per archetype its key, rows and column bytes.
+    //! Whole-world byte copy: per archetype its key, rows and column bytes, plus the pair
+    //! registry (a pair id is a hash, so the relationship and target cannot be recovered from
+    //! the archetype id alone and must travel with the snapshot).
     keys         : array<uint64>
     sizes        : array<int>
     entities     : array<array<uint>>
@@ -1046,6 +1314,22 @@ struct public EcsSnapshot {
     high_water   : int
     alive        : int
     version      : uint64
+    pair_ids     : array<uint64>
+    pair_rels    : array<uint64>
+    pair_targets : array<uint64>
+    pair_strides : array<int>
+}
+
+struct public EcsStats {
+    //! Cheap counters for the debug overlay and tests.
+    alive      : int
+    slots      : int
+    archetypes : int
+    components : int
+    pairs      : int
+    pending    : int
+    queries    : int
+    bytes      : int    //! live row bytes across every column
 }
 
 def public ecs_snapshot() : EcsSnapshot {
@@ -1069,11 +1353,18 @@ def public ecs_snapshot() : EcsSnapshot {
     snap.high_water = g_ecs4.high_water
     snap.alive = g_ecs4.alive
     snap.version = g_ecs4.version
+    for (id, info in keys(g_pairs), values(g_pairs)) {
+        snap.pair_ids |> push(id)
+        snap.pair_rels |> push(info.rel)
+        snap.pair_targets |> push(uint64(*info.target))
+        snap.pair_strides |> push(info.stride)
+    }
     return <- snap
 }
 
 def public ecs_restore(var snap : EcsSnapshot) {
-    //! Restores a snapshot taken on a world with the same archetype set.
+    //! Restores a snapshot taken on a world with the same archetype set. Rebuilds the
+    //! slot -> (archetype, row) map and the pair indexes from the restored bytes.
     if (length(snap.keys) != length(g_ecs4.archetypes)) {
         panic("ecs4: snapshot has {length(snap.keys)} archetypes, the world has {length(g_ecs4.archetypes)}")
     }
@@ -1092,7 +1383,69 @@ def public ecs_restore(var snap : EcsSnapshot) {
     g_ecs4.free_indices := snap.free_indices
     g_ecs4.high_water = snap.high_water
     g_ecs4.alive = snap.alive
+    clear(g_ecs4.pending)
+    clear(g_ecs4.pending_data)
+    g_ecs4.entity_lookup |> resize(length(g_ecs4.generations))
+    for (i in range(length(g_ecs4.generations))) {
+        g_ecs4.entity_lookup[i] = EcsEntityInfo(generation = g_ecs4.generations[i], archetype = -1, row = -1)
+    }
+    // Rows moved since the snapshot was taken, so the slot map is rebuilt, not restored.
+    for (ai in range(length(g_ecs4.archetypes))) {
+        var arch & = ecs4_archetype(ai)
+        for (row in range(arch.size)) {
+            let slot = arch.entities[row]
+            if (slot < uint(length(g_ecs4.generations))) {
+                g_ecs4.entity_lookup[slot] = EcsEntityInfo(
+                    generation = g_ecs4.generations[slot], archetype = ai, row = row)
+            }
+        }
+    }
+    clear(g_pairs)
+    clear(g_pair_archs)
+    clear(g_rel_archs)
+    clear(g_target_pairs)
+    clear(g_pair_changes)
+    clear(g_dirty_components)
+    clear(g_dirty_seen)
+    for (i in range(length(snap.pair_ids))) {
+        g_pairs[snap.pair_ids[i]] := PairInfo(rel = snap.pair_rels[i],
+            target = Entity(snap.pair_targets[i]), stride = snap.pair_strides[i])
+    }
+    g_has_pairs = !empty(g_pairs)
+    for (ai in range(length(g_ecs4.archetypes))) {
+        IndexArchetype(ai)
+    }
     g_ecs4.version += 1ul
+}
+
+def public ecs_stats() : EcsStats {
+    var st = EcsStats(alive = g_ecs4.alive, slots = g_ecs4.high_water,
+        archetypes = length(g_ecs4.archetypes), queries = length(g_ecs4.queries),
+        pairs = length(g_pairs), pending = length(g_ecs4.pending))
+    var seen : array<uint64>
+    var bytes = 0
+    for (a in g_ecs4.archetypes) {
+        if (a == null) continue
+        unsafe {
+            var arch & = *a
+            for (ci in range(length(arch.columns))) {
+                bytes += length(arch.columns[ci].data)
+            }
+            for (t in arch.types) {
+                var have = false
+                for (s2 in seen) {
+                    if (s2 == t) {
+                        have = true
+                        break
+                    }
+                }
+                if (!have) { seen |> push(t) }
+            }
+        }
+    }
+    st.components = length(seen)
+    st.bytes = bytes
+    return <- st
 }
 
 // ---------------------------------------------------------------- diagnostics
@@ -1142,11 +1495,14 @@ def IsAlive(eid : Entity) : bool {
 }
 
 struct ScriptRecord {
-    //! One script type: its type hash, marker, full detach and fast cleanup.
+    //! One script type: its type hash, marker, attach (marker + default fields + uses),
+    //! full detach, fast cleanup and a copy of its non-POD field tables.
     script  : uint64
     marker  : uint64
+    attach  : lambda<(eid : Entity) : void>
     detach  : lambda<(eid : Entity) : void>
     cleanup : lambda<(eid : Entity) : void>
+    copy    : lambda<(from : Entity; to : Entity) : void>
 }
 
 struct HandlerRecord {
@@ -1157,9 +1513,11 @@ struct HandlerRecord {
 }
 
 struct NonPodRecord {
-    //! A shared non-POD component: its type hash and how to erase its side-table entry.
+    //! A shared non-POD component: type hash, presence, erase and a deep copy for prefabs.
     hash  : uint64
+    has   : lambda<(eid : Entity) : bool>
     erase : lambda<(eid : Entity) : void>
+    copy  : lambda<(from : Entity; to : Entity) : bool>
 }
 
 var g_scripts : array<ScriptRecord>
@@ -1179,10 +1537,12 @@ struct EventRecord {
 
 var g_events : array<EventRecord>
 
-def RegisterScript(script : uint64; marker : uint64; detach : lambda<(eid : Entity) : void>;
-                   cleanup : lambda<(eid : Entity) : void>) {
+def RegisterScript(script : uint64; marker : uint64; attach : lambda<(eid : Entity) : void>;
+                   detach : lambda<(eid : Entity) : void>; cleanup : lambda<(eid : Entity) : void>;
+                   copy : lambda<(from : Entity; to : Entity) : void>) {
     //! Called from a generated [init] of every [Script].
-    g_scripts |> push(ScriptRecord(script = script, marker = marker, detach = detach, cleanup = cleanup))
+    g_scripts |> push(ScriptRecord(script = script, marker = marker, attach = attach,
+        detach = detach, cleanup = cleanup, copy = copy))
     g_script_markers[script] = marker
 }
 
@@ -1240,8 +1600,10 @@ def private ClearScriptsOn(eid : Entity) {
     g_scripts_on |> erase(uint64(*eid))
 }
 
-def RegisterNonPod(hash : uint64; erase : lambda<(eid : Entity) : void>) {
-    g_nonpod |> push(NonPodRecord(hash = hash, erase = erase))
+def RegisterNonPod(hash : uint64; has : lambda<(eid : Entity) : bool>;
+                   erase : lambda<(eid : Entity) : void>;
+                   copy : lambda<(from : Entity; to : Entity) : bool>) {
+    g_nonpod |> push(NonPodRecord(hash = hash, has = has, erase = erase, copy = copy))
 }
 
 def RegisterHandler(event : uint64; script : uint64; fn : lambda<(eid : Entity; evp : void?) : void>) {
@@ -1477,6 +1839,7 @@ struct RelationshipInfo {
     symmetric        : bool
     reflexive        : bool
     acyclic          : bool
+    oneof            : bool   //! target must be a `TypeEntity` (a component/tag id)
     on_delete_target : uint8
 }
 
@@ -1531,14 +1894,15 @@ def public RelationshipOf(rel : uint64) : RelationshipInfo {
     if (key_exists(g_relationships, rel)) {
         return g_relationships[rel]
     }
-    return RelationshipInfo(name = "?", on_delete_target = ECS4_ON_DELETE_REMOVE)
+    return RelationshipInfo(name = "?", oneof = false, on_delete_target = ECS4_ON_DELETE_REMOVE)
 }
 
 def public RegisterRelationship(rel : uint64; name : string; exclusive : bool; transitive : bool;
-                                symmetric : bool; reflexive : bool; acyclic : bool; on_delete_target : uint8) {
+                                symmetric : bool; reflexive : bool; acyclic : bool; oneof : bool;
+                                on_delete_target : uint8) {
     //! Called from the generated `[init]` of every `[Relationship]`.
     g_relationships[rel] = RelationshipInfo(name = name, exclusive = exclusive, transitive = transitive,
-        symmetric = symmetric, reflexive = reflexive, acyclic = acyclic,
+        symmetric = symmetric, reflexive = reflexive, acyclic = acyclic, oneof = oneof,
         on_delete_target = on_delete_target)
 }
 
@@ -1694,6 +2058,106 @@ def public PairRelationship(pair : uint64) : uint64 {
     return g_pairs[pair].rel
 }
 
+def public RemoveAllPairsTo(rel : uint64; target : Entity) : int {
+    //! Drops every `(rel, target)` pair: `(rel, target)` wildcard in the source direction.
+    var sources <- SourcesOfPair(PairHash(rel, target))
+    for (s in sources) {
+        RemovePairValue(s, rel, target)
+    }
+    return length(sources)
+}
+
+def public RemoveAllOn(e : Entity; rel : uint64) : int {
+    //! Drops every target of `rel` on one entity: `(rel, *)` wildcard.
+    var targets <- TargetsOfHash(e, rel)
+    for (t in targets) {
+        RemovePairValue(e, rel, t)
+    }
+    return length(targets)
+}
+
+def public RemoveAllPairs(rel : uint64) : int {
+    //! Drops every pair of the relationship across the whole world: `(rel, *)` for all sources.
+    var eids : array<Entity>
+    var targets : array<Entity>
+    for (ai in RelArchetypes(rel)) {
+        var arch & = ecs4_archetype(ai)
+        for (id in arch.types) {
+            if (!IsPairHash(id)) continue
+            if (!key_exists(g_pairs, id)) continue
+            if (g_pairs[id].rel != rel) continue
+            let tgt = g_pairs[id].target
+            for (row in range(arch.size)) {
+                eids |> push(ecs_entity_of_slot(arch.entities[row]))
+                targets |> push(tgt)
+            }
+        }
+    }
+    for (i in range(length(eids))) {
+        RemovePairValue(eids[i], rel, targets[i])
+    }
+    return length(eids)
+}
+
+def public DeleteWithHash(hash : uint64) : int {
+    //! Destroys every entity that has the component (or pair) id.
+    var eids : array<Entity>
+    for (ai in range(length(g_ecs4.archetypes))) {
+        var arch & = ecs4_archetype(ai)
+        if (ecs4_column_index(arch, hash) < 0) continue
+        for (row in range(arch.size)) {
+            eids |> push(ecs_entity_of_slot(arch.entities[row]))
+        }
+    }
+    for (e in eids) {
+        if (ecs_is_alive(e)) Destroy(e)
+    }
+    return length(eids)
+}
+
+def public DeleteWith(comp : type<auto(T)>) : int {
+    return DeleteWithHash(ecs4_hash(type<T>))
+}
+
+def public DeleteWithScript(script : uint64) : int {
+    if (!key_exists(g_script_markers, script)) return 0
+    return DeleteWithHash(g_script_markers[script])
+}
+
+def private DetachAllScripts(e : Entity) {
+    let scripts <- ScriptsOn(e)
+    for (s in scripts) {
+        for (r in g_scripts) {
+            if (r.script == s) {
+                r.detach |> invoke(e)
+                break
+            }
+        }
+    }
+}
+
+def public RemoveAll(e : Entity) : int {
+    //! Removes every component and pair from a live entity, keeping the entity and its
+    //! scripts' side-table cleanup consistent (scripts are detached first).
+    if (!ecs_is_alive(e)) return 0
+    DetachAllScripts(e)
+    var hashes : array<uint64>
+    let ai = ecs4_entity_archetype(e)
+    var arch & = ecs4_archetype(ai)
+    for (id in arch.types) {
+        hashes |> push(id)
+    }
+    for (h in hashes) {
+        if (IsPairHash(h) && key_exists(g_pairs, h)) {
+            let info = g_pairs[h]
+            RemovePairValue(e, info.rel, info.target)
+        } else {
+            remove_impl(e, h)
+        }
+    }
+    return length(hashes)
+}
+
 def public SourcesOfPair(pair : uint64) : array<Entity> {
     //! Entities that have this exact pair. One entity lives in one archetype, so no duplicates.
     var res : array<Entity>
@@ -1808,6 +2272,9 @@ def public AddPairValue(eid : Entity; rel : uint64; target : Entity; stride : in
         return
     }
     let info = RelationshipOf(rel)
+    if (info.oneof && !IsStaticEntity(target)) {
+        panic("ecs4: relationship '{info.name}' is oneof; target must be a type entity")
+    }
     if (info.exclusive) {
         let old <- TargetsOfHash(eid, rel)
         for (other in old) {
@@ -1986,6 +2453,9 @@ def Destroy(eid : Entity) {
     //! Detaches every registered script (including side tables), applies relationship cleanup
     //! and destroys the row in one archetype removal. During a pass it is queued.
     if (!ecs_is_alive(eid)) return
+    if (IsStaticEntity(eid)) {
+        panic("ecs4: Destroy on a type entity; type ids live as long as the world")
+    }
     if (g_ecs4.in_pass != 0) {
         QueueDestroy(eid)
         return
@@ -2007,5 +2477,540 @@ def Destroy(eid : Entity) {
     ClearScriptsOn(eid)
     ecs_destroy(eid)
     g_destroying |> erase(key)
+}
+
+// ---------------------------------------------------------------- type entities
+//
+// In flecs a pair target is an entity, and component/tag ids are entities too, so `(LockedBy,
+// Door)` works. ecs4 has no entity per component type, so `TypeEntity` materializes one on
+// demand: a static entity with no components, one per component hash. It lives in the empty
+// archetype, is skipped by `DeleteWith`, and cannot be destroyed while the world is alive.
+
+var g_type_entities : table<uint64; Entity>
+var g_static_entities : table<uint64; bool>
+
+def public TypeEntityHash(hash : uint64) : Entity {
+    let found = g_type_entities?[hash] ?? ECS_NULL_ENTITY
+    if (found != ECS_NULL_ENTITY && ecs_is_alive(found)) return found
+    if (g_ecs4.in_pass != 0) {
+        panic("ecs4: TypeEntity cannot be created inside a pass; resolve type ids before it")
+    }
+    let e = ecs_create()
+    g_type_entities[hash] = e
+    g_static_entities[uint64(*e)] = true
+    return e
+}
+
+def public TypeEntity(comp : type<auto(T)>) : Entity {
+    //! Stable entity id of a component/tag type, usable as a pair target: `(Rel, TypeEntity)`.
+    return TypeEntityHash(ecs4_hash(type<T>))
+}
+
+def public IsStaticEntity(e : Entity) : bool {
+    return g_static_entities?[uint64(*e)] ?? false
+}
+
+// ---------------------------------------------------------------- hierarchy
+//
+// `ChildOf` is a built-in exclusive, acyclic relationship with `on_delete_target = "delete"`:
+// destroying a parent destroys its subtree. The pair value is the sibling index, so ordered
+// children migrate, snapshot and restore with the pair column instead of a side table.
+
+struct public ChildOf {
+    index : uint
+}
+
+struct public ChildOf__Pair {
+    target : Entity
+    value  : ChildOf = default<ChildOf>
+}
+
+struct public IsA {
+    pad : uint8
+}
+
+struct public IsA__Pair {
+    target : Entity
+    value  : IsA = default<IsA>
+}
+
+struct public Prefab {
+    pad : uint8
+}
+
+struct public Final {
+    pad : uint8
+}
+
+var g_childof : uint64
+var g_isa : uint64
+var g_prefab_hash : uint64
+var g_final_hash : uint64
+
+def public ChildOfRel() : uint64 {
+    return g_childof
+}
+
+def public IsARel() : uint64 {
+    return g_isa
+}
+
+def private NextChildIndex(parent : Entity) : int {
+    var maxIndex = -1
+    for (c in ChildrenOf(parent)) {
+        let idx = ChildIndexIn(parent, c)
+        if (idx > maxIndex) {
+            maxIndex = idx
+        }
+    }
+    return maxIndex + 1
+}
+
+def public ChildIndexIn(parent : Entity; child : Entity) : int {
+    //! Sibling index of `child` under `parent`, -1 when it is not a child.
+    var v : ChildOf
+    var ok = false
+    unsafe {
+        ok = GetPairValue(child, g_childof, parent, addr(v))
+    }
+    if (!ok) return -1
+    return int(v.index)
+}
+
+def private WriteChildIndex(parent : Entity; child : Entity; index : uint) {
+    let ai = ecs4_entity_archetype(child)
+    if (ai < 0) return
+    var arch & = ecs4_archetype(ai)
+    let pair = PairHash(g_childof, parent)
+    let ci = ecs4_column_index(arch, pair)
+    if (ci < 0) return
+    let row = g_ecs4.entity_lookup[ecs_entity_index(child)].row
+    var v = index
+    unsafe {
+        memcpy(addr(arch.columns[ci].data[row * arch.columns[ci].stride]), addr(v),
+            int(typeinfo sizeof(type<uint>)))
+    }
+}
+
+def public AddChild(parent : Entity; child : Entity) : void {
+    //! Appends `child` to `parent` at the end of the sibling order. Exclusive: the child is
+    //! detached from its previous parent. A cycle panics.
+    if (!ecs_is_alive(parent) || !ecs_is_alive(child)) {
+        panic("ecs4: AddChild on a dead entity")
+    }
+    if (parent == child) {
+        panic("ecs4: AddChild with itself")
+    }
+    if (HasPair(child, g_childof, parent)) return
+    var v = ChildOf(index = uint(NextChildIndex(parent)))
+    unsafe {
+        AddPairValue(child, g_childof, parent, int(typeinfo sizeof(type<ChildOf>)), addr(v))
+    }
+}
+
+def public RemoveChild(parent : Entity; child : Entity) {
+    RemovePairValue(child, g_childof, parent)
+}
+
+def public ParentOf(e : Entity) : Entity {
+    return TargetOfHash(e, g_childof)
+}
+
+def public ChildrenOf(parent : Entity) : array<Entity> {
+    //! Direct children in sibling order. Sorted by the pair's `index` value.
+    var res : array<Entity>
+    if (!ecs_is_alive(parent)) return <- res
+    let pair = PairHash(g_childof, parent)
+    for (e in SourcesOfPair(pair)) {
+        res |> push(e)
+    }
+    for (i in range(1, length(res))) {
+        let item = res[i]
+        let key = ChildIndexIn(parent, item)
+        var j = i
+        while (j > 0 && ChildIndexIn(parent, res[j - 1]) > key) {
+            res[j] = res[j - 1]
+            j -= 1
+        }
+        res[j] = item
+    }
+    return <- res
+}
+
+def public ChildCount(parent : Entity) : int {
+    return length(ChildrenOf(parent))
+}
+
+def public MoveChild(parent : Entity; child : Entity; at : int) : void {
+    //! Reorders one child and renumbers its siblings from 0.
+    var kids <- ChildrenOf(parent)
+    var pos = -1
+    for (i in range(length(kids))) {
+        if (kids[i] == child) {
+            pos = i
+            break
+        }
+    }
+    if (pos < 0) return
+    kids |> erase(pos)
+    var target = at
+    if (target < 0) {
+        target = 0
+    }
+    if (target > length(kids)) {
+        target = length(kids)
+    }
+    var item = child
+    kids |> emplace(item, target)
+    for (i in range(length(kids))) {
+        WriteChildIndex(parent, kids[i], uint(i))
+    }
+}
+
+def public RootOf(e : Entity) : Entity {
+    //! Walks `ChildOf` to the topmost ancestor (the entity itself when it has no parent).
+    if (!ecs_is_alive(e)) return ECS_NULL_ENTITY
+    var cur = e
+    var guard = 0
+    while (guard < 65536) {
+        let p = ParentOf(cur)
+        if (p == ECS_NULL_ENTITY) break
+        cur = p
+        guard += 1
+    }
+    return cur
+}
+
+def public DepthOf(e : Entity) : int {
+    var depth = 0
+    var cur = e
+    var guard = 0
+    while (guard < 65536) {
+        let p = ParentOf(cur)
+        if (p == ECS_NULL_ENTITY) break
+        cur = p
+        depth += 1
+        guard += 1
+    }
+    return depth
+}
+
+def public IsDescendantOf(e : Entity; ancestor : Entity) : bool {
+    //! True when `ancestor` is a strict ancestor of `e`.
+    var cur = e
+    var guard = 0
+    while (guard < 65536) {
+        let p = ParentOf(cur)
+        if (p == ECS_NULL_ENTITY) return false
+        if (p == ancestor) return true
+        cur = p
+        guard += 1
+    }
+    return false
+}
+
+def public AncestorsOf(e : Entity) : array<Entity> {
+    var res : array<Entity>
+    var cur = e
+    var guard = 0
+    while (guard < 65536) {
+        let p = ParentOf(cur)
+        if (p == ECS_NULL_ENTITY) break
+        res |> push(p)
+        cur = p
+        guard += 1
+    }
+    return <- res
+}
+
+def public ForEachChild(parent : Entity; blk : block<(child : Entity) : void>) {
+    let kids <- ChildrenOf(parent)
+    for (k in kids) {
+        blk(k)
+    }
+}
+
+def public ForEachAncestor(e : Entity; blk : block<(ancestor : Entity; depth : int) : void>) {
+    var cur = e
+    var depth = 0
+    var guard = 0
+    while (guard < 65536) {
+        let p = ParentOf(cur)
+        if (p == ECS_NULL_ENTITY) break
+        depth += 1
+        blk(p, depth)
+        cur = p
+        guard += 1
+    }
+}
+
+def public ForEachDescendant(root : Entity; blk : block<(child : Entity; depth : int) : void>) {
+    //! Breadth-first over the subtree, excluding the root, children in sibling order.
+    var queue : array<Entity>
+    var depths : array<int>
+    queue |> push(root)
+    depths |> push(0)
+    var head = 0
+    while (head < length(queue)) {
+        let cur = queue[head]
+        let depth = depths[head]
+        head += 1
+        for (k in ChildrenOf(cur)) {
+            blk(k, depth + 1)
+            queue |> push(k)
+            depths |> push(depth + 1)
+        }
+    }
+}
+
+def public DescendantsOf(root : Entity) : array<Entity> {
+    var res : array<Entity>
+    ForEachDescendant(root) $(child, depth) {
+        res |> push(child)
+    }
+    return <- res
+}
+
+// ---------------------------------------------------------------- traversal queries
+
+def public GetTargetForHash(e : Entity; rel : uint64; hash : uint64) : Entity {
+    //! First entity in the `rel` traversal (starting at `e`) that owns `hash`.
+    //! For `ChildOf` this is "the nearest parent with that component"; the start entity is
+    //! included, so an entity that owns the component returns itself.
+    var queue : array<Entity>
+    var seen : table<uint64; bool>
+    queue |> push(e)
+    seen[uint64(*e)] = true
+    var head = 0
+    while (head < length(queue)) {
+        let cur = queue[head]
+        head += 1
+        if (ecs4_has_raw(cur, hash)) return cur
+        for (t in TargetsOfHash(cur, rel)) {
+            let key = uint64(*t)
+            if (!(seen?[key] ?? false)) {
+                seen[key] = true
+                queue |> push(t)
+            }
+        }
+    }
+    return ECS_NULL_ENTITY
+}
+
+def public GetTargetFor(e : Entity; rel : uint64; comp : type<auto(T)>) : Entity {
+    return GetTargetForHash(e, rel, ecs4_hash(type<T>))
+}
+
+def public TryGetComponent(e : Entity; comp : type<auto(T)>; var out : T) : bool {
+    //! Copies the component into `out`; false when absent (non-POD components are not in the
+    //! archetype and always report false here).
+    unsafe {
+        return ecs4_get_raw_into(e, ecs4_hash(type<T>), addr(out))
+    }
+}
+
+def public TryGetInherited(e : Entity; comp : type<auto(T)>; var out : T) : bool {
+    //! Reads the component from the entity or from its `IsA` bases (flecs `ecs_get`).
+    if (TryGetComponent(e, type<T>, out)) return true
+    let src = GetTargetFor(e, g_isa, type<T>)
+    if (src == ECS_NULL_ENTITY) return false
+    return TryGetComponent(src, type<T>, out)
+}
+
+// ---------------------------------------------------------------- prefab / IsA
+
+let public ECS4_ON_INSTANTIATE_COPY : uint8 = 0
+let public ECS4_ON_INSTANTIATE_INHERIT : uint8 = 1
+let public ECS4_ON_INSTANTIATE_DONT_INHERIT : uint8 = 2
+
+var g_on_instantiate : table<uint64; uint8>
+
+def public RegisterOnInstantiate(hash : uint64; policy : uint8) {
+    //! Called from the generated [init] of a `[Component(on_instantiate = ...)]`.
+    g_on_instantiate[hash] = policy
+}
+
+def public OnInstantiatePolicy(hash : uint64) : uint8 {
+    return g_on_instantiate?[hash] ?? ECS4_ON_INSTANTIATE_COPY
+}
+
+def public MarkPrefab(e : Entity) {
+    //! Tags the entity as a prefab template. Prefabs are ordinary entities.
+    if (!ecs_is_alive(e)) return
+    unsafe {
+        var p = Prefab(pad = 0)
+        ecs4_add_any(e, type<Prefab>, addr(p))
+    }
+}
+
+def public IsPrefab(e : Entity) : bool {
+    return HasHash(e, g_prefab_hash)
+}
+
+def public MarkFinal(e : Entity) {
+    //! A Final entity cannot be instantiated or used as an `IsA` base.
+    if (!ecs_is_alive(e)) return
+    unsafe {
+        var p = Final(pad = 0)
+        ecs4_add_any(e, type<Final>, addr(p))
+    }
+}
+
+def public IsFinal(e : Entity) : bool {
+    return HasHash(e, g_final_hash)
+}
+
+def private CopyComponents(from : Entity; to : Entity; var protected : table<uint64; bool>) {
+    let ai = ecs4_entity_archetype(from)
+    if (ai < 0) return
+    var arch & = ecs4_archetype(ai)
+    let row = g_ecs4.entity_lookup[ecs_entity_index(from)].row
+    for (ci in range(length(arch.columns))) {
+        var c & = unsafe(arch.columns[ci])
+        let hash = c.hash
+        if (hash == g_prefab_hash || hash == g_final_hash) continue
+        if (protected?[hash] ?? false) continue
+        if (IsPairHash(hash)) {
+            if (!key_exists(g_pairs, hash)) continue
+            let rel = g_pairs[hash].rel
+            // IsA is rebuilt for the instance, ChildOf is rebuilt from the prefab tree.
+            if (rel == g_childof || rel == g_isa) continue
+        }
+        // Inherit means "not copied": read it through GetTargetFor(e, IsA, type<T>).
+        if (OnInstantiatePolicy(hash) != ECS4_ON_INSTANTIATE_COPY) continue
+        unsafe {
+            ecs4_add_raw(to, hash, c.stride, addr(c.data[row * c.stride]))
+        }
+    }
+    // Non-POD components live in side tables, not in archetype columns.
+    for (r in g_nonpod) {
+        if (protected?[r.hash] ?? false) continue
+        if (OnInstantiatePolicy(r.hash) != ECS4_ON_INSTANTIATE_COPY) continue
+        if (!(r.has |> invoke(from))) continue
+        unsafe {
+            r.copy |> invoke(from, to)
+        }
+    }
+}
+
+def private CopyScriptFields(from : Entity; to : Entity) {
+    //! Non-POD script fields live in their own tables; copy them before attach so the default
+    //! initializers do not overwrite the prefab's values.
+    for (s in ScriptsOn(from)) {
+        for (r in g_scripts) {
+            if (r.script == s) {
+                r.copy |> invoke(from, to)
+                break
+            }
+        }
+    }
+}
+
+def private CopyInheritance(from : Entity; to : Entity; depth : int; var protected : table<uint64; bool>) {
+    if (depth > 64) panic("ecs4: IsA chain is too deep")
+    for (base in TargetsOfHash(from, g_isa)) {
+        CopyInheritance(base, to, depth + 1, protected)
+    }
+    CopyComponents(from, to, protected)
+}
+
+def public AttachScriptByHash(e : Entity; script : uint64) {
+    for (r in g_scripts) {
+        if (r.script == script) {
+            r.attach |> invoke(e)
+            return
+        }
+    }
+}
+
+def private InstantiateInto(e : Entity; prefab : Entity; depth : int) {
+    var prot : table<uint64; bool>
+    CopyInheritance(prefab, e, depth, prot)
+    CopyScriptFields(prefab, e)
+    for (s in ScriptsOn(prefab)) {
+        AttachScriptByHash(e, s)
+    }
+    var v = IsA(pad = 0)
+    unsafe {
+        AddPairValue(e, g_isa, prefab, int(typeinfo sizeof(type<IsA>)), addr(v))
+    }
+    for (c in ChildrenOf(prefab)) {
+        let child = ecs_create()
+        InstantiateInto(child, c, depth + 1)
+        AddChild(e, child)
+    }
+}
+
+def public Instantiate(prefab : Entity) : Entity {
+    //! Creates an instance: copies the prefab's component chain, attaches its scripts and
+    //! rebuilds the child subtree. Pair callbacks are suppressed; use a query afterwards.
+    if (g_ecs4.in_pass != 0) {
+        panic("ecs4: Instantiate inside a pass; spawn before or after the query")
+    }
+    if (!ecs_is_alive(prefab)) panic("ecs4: Instantiate of a dead entity")
+    if (!IsPrefab(prefab)) panic("ecs4: Instantiate expects an entity tagged Prefab")
+    if (IsFinal(prefab)) panic("ecs4: prefab is Final and cannot be instantiated")
+    let e = ecs_create()
+    let saved = g_suppress_pair_changes
+    g_suppress_pair_changes += 1
+    InstantiateInto(e, prefab, 0)
+    g_suppress_pair_changes = saved
+    return e
+}
+
+def public InstantiateMany(prefab : Entity; count : int) : array<Entity> {
+    var res : array<Entity>
+    for (i in range(count)) {
+        res |> push(Instantiate(prefab))
+    }
+    return <- res
+}
+
+def public InheritFrom(e : Entity; base : Entity) {
+    //! Adds `(IsA, base)` to an existing entity and fills in the components it lacks.
+    if (g_ecs4.in_pass != 0) {
+        panic("ecs4: InheritFrom inside a pass")
+    }
+    if (!ecs_is_alive(e) || !ecs_is_alive(base)) panic("ecs4: InheritFrom on a dead entity")
+    if (e == base) panic("ecs4: InheritFrom with itself")
+    if (IsFinal(base)) panic("ecs4: IsA base is Final")
+    var prot : table<uint64; bool>
+    let ai = ecs4_entity_archetype(e)
+    var arch & = ecs4_archetype(ai)
+    for (t in arch.types) {
+        prot[t] = true
+    }
+    // Non-POD components are not in the archetype type list; protect them explicitly.
+    for (r in g_nonpod) {
+        if (r.has |> invoke(e)) {
+            prot[r.hash] = true
+        }
+    }
+    let saved = g_suppress_pair_changes
+    g_suppress_pair_changes += 1
+    CopyInheritance(base, e, 0, prot)
+    CopyScriptFields(base, e)
+    for (s in ScriptsOn(base)) {
+        AttachScriptByHash(e, s)
+    }
+    var v = IsA(pad = 0)
+    unsafe {
+        AddPairValue(e, g_isa, base, int(typeinfo sizeof(type<IsA>)), addr(v))
+    }
+    g_suppress_pair_changes = saved
+}
+
+[init]
+def ecs4_hierarchy_init() {
+    g_childof = ecs4_hash(type<ChildOf>)
+    g_isa = ecs4_hash(type<IsA>)
+    g_prefab_hash = ecs4_hash(type<Prefab>)
+    g_final_hash = ecs4_hash(type<Final>)
+    RegisterRelationship(g_childof, "ChildOf", true, false, false, false, true, false, ECS4_ON_DELETE_DELETE)
+    RegisterRelationship(g_isa, "IsA", false, false, false, false, true, false, ECS4_ON_DELETE_DELETE)
+    ecs4_on_reset(@() {
+        clear(g_type_entities)
+        clear(g_static_entities)
+    })
 }
 

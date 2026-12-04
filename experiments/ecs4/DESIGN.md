@@ -170,9 +170,6 @@ PairHash(rel, target) = mix(rel, target) | ECS4_SYNTHETIC_BIT
   новой генерацией не совпадёт со старой парой.
 
 ```das
-[Relationship(exclusive, acyclic, on_delete_target = "delete")]
-struct ChildOf {}
-
 [Relationship]
 struct Likes {}                                  // тег, много целей
 
@@ -237,6 +234,120 @@ let kids = relations_of(type<ChildOf>, parent)
 компонентов с `[on_change]` дополнительно снимается старое значение и сравнивается
 на выходе из строки:
 
+### 2.2.1 Встроенная иерархия
+
+`ChildOf` — не пример, а встроенное отношение ядра (`ecs4::ChildOf`): эксклюзивное,
+ацикличное, `on_delete_target = "delete"`. Значение пары — индекс среди сиблингов
+(`ChildOf.index`), поэтому порядок детей переживает миграцию, снапшот и восстановление без
+отдельной side-table.
+
+```das
+AddChild(parent, child)          // пара (ChildOf, parent) + индекс в конце
+RemoveChild(parent, child)
+ParentOf(child)
+ChildrenOf(parent)               // отсортированы по index
+ChildIndexIn(parent, child)
+MoveChild(parent, child, at)     // переставляет и перенумеровывает сиблингов
+RootOf(e), DepthOf(e), IsDescendantOf(e, root)
+AncestorsOf(e), DescendantsOf(root)
+ForEachChild(parent) $(child) { }
+ForEachAncestor(e) $(ancestor, depth) { }
+ForEachDescendant(root) $(e, depth) { }   // BFS, дети в порядке index
+```
+
+Поиск вверх по цепочке (flecs `ecs_get_target_for`):
+
+```das
+let owner = GetTargetFor(e, ChildOfRel(), type<Transform>)  // ближайший предок с Transform
+let same  = GetTargetFor(e, IsARel(), type<Health>)         // база IsA с Health
+var t : Transform
+if (TryGetComponent(owner, type<Transform>, t)) { ... }
+var h : Health
+if (TryGetInherited(e, type<Health>, h)) { ... }            // сам e или его IsA-база
+```
+
+`GetTargetFor` идёт BFS по всем целям отношения и включает стартовую сущность, поэтому
+работает и для не-эксклюзивных отношений. Каскадное удаление — `on_delete_target =
+"delete"`: `Destroy(parent)` рекурсивно удаляет поддерево.
+
+### 2.2.2 Цели-типы и `oneof`
+
+Цель обычной пары — живая сущность. Чтобы разрешить `(LockedBy, Door)`, как в flecs, тип
+материализуется в стабильную сущность:
+
+```das
+let door = TypeEntity(type<Door>)   // один id на хэш типа, живёт до ecs_reset
+AddPair(lock, LockedBy(), door)
+HasPair(lock, type<LockedBy>, door)
+```
+
+`[Relationship(oneof)]` требует, чтобы цель была type-сущностью (проверка в `AddPair`).
+Type-сущности нельзя уничтожать, `DeleteWith` их не трогает, `ecs_reset` очищает реестр.
+
+### 2.2.3 Массовые операции
+
+```das
+RemoveAllOn(e, relHash)             // (rel, *) у одной сущности
+RemoveAllPairsTo(relHash, target)   // все источники (rel, target)
+RemoveAllPairs(relHash)             // (rel, *) по миру
+DeleteWith(type<T>)                 // удалить всех с компонентом
+DeleteWithScript(scriptHash)
+RemoveAll(e)                        // снять все компоненты и пары, сущность жива
+```
+
+`RemoveAllPairs` собирает список пар до удаления: удаление меняет архетипы, а обход
+`RelArchetypes` берёт снимок индекса. Симметричные отношения удаляют и обратную пару.
+
+### 2.2.4 Префабы, `IsA` и `OnInstantiate`
+
+Встроенные `IsA` (не эксклюзивное, `on_delete_target = "delete"`) и теги `Prefab`/`Final`.
+Префаб — обычная сущность с тегом `Prefab`; инстанс получает `(IsA, prefab)`.
+
+```das
+let prefab = Spawn()
+MarkPrefab(prefab)
+// компоненты, скрипты, дети
+let inst = Instantiate(prefab)
+```
+
+`Instantiate`:
+
+* копирует цепочку `IsA` (дальние базы первыми, ближние перекрывают) и собственные
+  компоненты префаба; `Prefab`/`Final`/`ChildOf`/`IsA` не копируются;
+* уважает `[Component(on_instantiate = ...)]`: `copy` (по умолчанию), `dont_inherit`,
+  `inherit` — не копируется и читается через `GetTargetFor`/`TryGetInherited`, в обычный
+  `query()` не виден (как `up(IsA)` в flecs v4);
+* рекурсивно инстансит детей префаба и строит такое же `ChildOf`-дерево;
+* прикрепляет скрипты префаба по хэшу (`ScriptsOn` -> attach): маркеры, `uses`, порядок
+  колбэков и `Ref`-поля работают на инстансе. Значения полей уже скопированы как
+  компоненты, поэтому `Attach` их не перезаписывает; non-POD поля скриптов и общие non-POD
+  компоненты копируются из side table (`Copy<S>` и `RegisterNonPod.copy`), а не теряются;
+* подавляет pair-колбэки на время инстанса (как bulk-операции flecs): после спавна смотри
+  `query()`, а не `[on_pair]`.
+
+`InheritFrom(e, base)` добавляет `(IsA, base)` к живой сущности и добирает отсутствующие
+компоненты; собственные компоненты `e` всегда выигрывают.
+
+### 2.2.5 Bulk, `EcsRef`, статистика
+
+```das
+var eids <- BulkSpawn(1000)
+BulkAdd(eids, type<Health>)       // одна миграция на исходный архетип
+BulkRemove(eids, type<Health>)
+SetVersion(e, generation)         // и MakeAlive(e)
+var r <- MakeEcsRef(e, type<Health>)
+var h = EcsRefGet(r, type<Health>)  // копия через кеш строки
+EcsRefSet(r, type<Health>, h2)
+let s = ecs_stats()
+```
+
+`BulkAdd`/`BulkRemove` группируют сущности по исходному архетипу, переносят все строки
+одним проходом по колонкам и компактят источник; это одна миграция на архетип, а не N.
+`EcsRef` кеширует `(archetype, row, column)` и версию мира: любое структурное изменение
+поднимает версию, следующее чтение/запись переразрешает строку. Сырой указатель не
+хранится — колонка растёт и переезжает. Геттер возвращает копию (daslang не даёт
+связывать `var &` с результатом функции), запись — `EcsRefSet`.
+
 ```das
 // все сущности с Transform и любым ChildOf
 query() $(eid : Entity; t : Transform; childOf : Pair(type<ChildOf>)) {
@@ -286,20 +397,23 @@ query(item) $(eid : Entity; owns : Pair(type<Owns>)) {
 
 Ограничения текущей формы:
 
-* цель пары должна быть живой (`AddPair` паникует на мёртвой цели); сначала создай цели,
-  потом пары;
+* цель обычной пары — живая сущность (`AddPair` паникует на мёртвой цели); тип/компонент
+  доступен через `TypeEntity` (2.2.2);
 * данные пары — только POD; не-POD состояние отношения храни в обычном компоненте
   источника (`OwnsState`), иначе понадобится side table на пару;
-* цель — только сущность, не тип/компонент (в flecs `(R, Component)` разрешён);
 * `OnDelete` для самого типа отношения не нужен: тип отношения — структура, а не сущность;
 * `transitive`-запрос — BFS на каждый вызов, кеша замыкания нет;
-* порядок целей/детей не сохраняется (порядок — порядок hash'ей в архетипе);
+* порядок сохраняется только у `ChildOf` (значение пары); у остальных отношений порядок —
+  порядок hash'ей в архетипе;
 * пары не входят в `[reads]`/`[writes]` планировщика: типы отношений валидируются, но
   конфликты пар пока не выводятся;
 * `query()` — один pair-терм и до четырёх компонентов; несколько pair-термов и join по
   двум целям — следующий шаг;
-* `ChildOf` не встроен в ядро: это обычное объявление `[Relationship(exclusive, acyclic,
-  on_delete_target = "delete")]`, чтобы ядро не зависело от макросов.
+* `ChildOf` встроен в ядро; остальные отношения объявляются `[Relationship]`;
+* `inherit` не копирует компонент и не виден в обычном `query()` — нужен
+  `GetTargetFor`/`TryGetInherited` (как `up(IsA)` в flecs v4);
+* `Instantiate`/`BulkSpawn`/`BulkAdd` нельзя звать внутри pass; инстанс префаба не
+  батчится (`InstantiateMany` — цикл), это следующий шаг.
 
 ### 2.3 Доступ
 
@@ -1376,11 +1490,14 @@ GC-типов.
 Файлы:
 
 * `ecs4.das` — всё ядро в одном модуле: типизированные архетипы, колонки, миграция,
-  `Entity = index + generation`, `Ref(type<T>)`, `MakeRef`, `IsAlive`, реестры скриптов и
-  событий, пары `(Relationship, target)` и их индексы. `Ref` хранит только `Entity`
-  (8 байт) и не является компонентом. Верхний бит хеша (`ECS4_SYNTHETIC_BIT`) зарезервирован
-  под пары; там же `Query`/`QueryRow`, `Pair(type<R>)` и структурная очередь
-  (`pending`, `ecs_begin_pass`/`ecs_end_pass`/`ecs_barrier`).
+  `Entity = index + generation`, `Ref(type<T>)` (хэндл), `MakeRef`, `IsAlive`, реестры
+  скриптов и событий, пары `(Relationship, target)` и их индексы. `Ref` хранит только
+  `Entity` (8 байт) и не является компонентом; `EcsRef` — кеш строки компонента с
+  переразрешением по версии мира. Верхний бит хеша (`ECS4_SYNTHETIC_BIT`) зарезервирован
+  под пары; там же `Query`/`QueryRow`, `Pair(type<R>)`, структурная очередь
+  (`pending`, `ecs_begin_pass`/`ecs_end_pass`/`ecs_barrier`), встроенные `ChildOf`/`IsA`,
+  `Prefab`/`Final`, `TypeEntity`, bulk-операции (`BulkSpawn`/`BulkAdd`/`BulkRemove`),
+  массовые операции с парами и снапшот со статистикой.
 * `ecs4_macros.das` — `[Component]`, `[Script]`, `[Event]`, `[Relationship]`, `[uses]`,
   `[on]`, `[reads]`, `[writes]`, `[system]` и `query()` с pair-термом.
 * `probe.das` — сценарий.
@@ -1437,6 +1554,13 @@ OK gen 0x1 -> 0x2
 | порядок скриптов | `ScriptsOn` в порядке `attach`; обработчики события и pair/change-колбэки идут в этом порядке |
 | колбэки отношений | `[on_pair(ChildOf, added/removed)]`, `PairEvent` обеим сторонам, на барьере; каскадный destroy подавляет |
 | изменение компонента | `[on_change(Health)]`, dirty-очередь, coalescing, `memcmp`-отсев, на барьере; первый `add` не уведомляет |
+| встроенный `ChildOf` | `AddChild`/`ChildrenOf` (index в значении пары), `MoveChild`, `RootOf`/`DepthOf`, BFS `ForEachDescendant`, `GetTargetFor` |
+| масса отношений | `RemoveAllOn`/`RemoveAllPairsTo`/`RemoveAllPairs`/`DeleteWith`/`DeleteWithScript`/`RemoveAll` |
+| bulk | `BulkSpawn` + `BulkAdd`/`BulkRemove` переносят строки одного архетипа одним проходом |
+| `EcsRef` | кеш `(arch,row,col)` + версия мира; переживает миграцию; геттер — копия, запись — `EcsRefSet` |
+| снапшот | реестр пар едет в снапшоте, `ecs_restore` пересобирает `entity_lookup` и индексы пар |
+| `Prefab`/`IsA` | `Instantiate` копирует цепочку, attach'ит скрипты по хэшу, пересоздаёт детей; `OnInstantiate` copy/dont_inherit/inherit |
+| цели-типы | `TypeEntity(type<T>)`, `[Relationship(oneof)]` |
 
 Ограничения и следующие шаги:
 
@@ -1456,16 +1580,24 @@ OK gen 0x1 -> 0x2
 * **Поля скрипта должны иметь явный тип.** В `apply` неявное поле (`x := 0`) неотличимо от
   метода (`baseType = autoinfer`), поэтому оно остаётся полем структуры; это будет
   перенесено в `patch`/отдельное правило.
-* **`attach` — N команд** для POD-полей: теперь они идут через очередь и применяются на
-  барьере, но это всё ещё N миграций. Нужен батч/один архетип на набор полей.
+* **`Attach` — N миграций** для POD-полей: они идут через очередь и применяются на
+  барьере, но это всё ещё N миграций. `BulkAdd`/`BulkRemove` дают батч для готового
+  набора сущностей; сам `Attach` пока не батчится.
 * **Отношения:** пара `(R, target)` — полноценный id архетипа, несколько целей на тип,
-  индексы `pair -> archetypes`, `rel -> archetypes`, `target -> pairs`. Ограничения: цель
-  должна быть живой, данные пары — только POD, цель не может быть типом/компонентом,
-  транзитивный запрос — BFS без кеша, порядок детей не сохраняется, снапшот/сеть пары пока
-  не восстанавливают, пары не входят в `[reads]`/`[writes]`; нет `up`/`cascade`-обхода в
-  запросах, `IsA`-наследования и целей-компонентов; добавление/удаление пары структурно,
-  как у компонента, и во время pass паникует — очереди `ecs_queue_*` для пар нет; реестр
-  пар и пустые архетипы не компактятся (удаление цели оставляет записи индекса).
+  индексы `pair -> archetypes`, `rel -> archetypes`, `target -> pairs`. Встроены `ChildOf`
+  (порядок детей в значении пары) и `IsA`; цели-типы — через `TypeEntity`/`oneof`.
+  Ограничения: данные пары — только POD, транзитивный запрос — BFS без кеша, пары не входят
+  в `[reads]`/`[writes]`, несколько pair-термов в `query()` не поддержаны, `inherit` не
+  виден в обычном `query()`, реестр пар и пустые архетипы не компактятся (удаление цели
+  оставляет записи индекса).
+* **`EcsRef` возвращает копию.** daslang не даёт связать `var &` с результатом функции,
+  поэтому `EcsRefGet` — копия через кеш строки, а не `T&`; запись идёт через `EcsRefSet`.
+  Для горячих циклов это всё равно убирает поиск колонки, но не даёт писать «через поле».
+* **`Instantiate` не батчится:** каждый инстанс — отдельные `ecs_create` + миграции;
+  `InstantiateMany` — цикл. Bulk-спавн префаба — следующий шаг.
+* **`OnInstantiate`:** `inherit` не копирует компонент и не виден в `query()` — только
+  `GetTargetFor`/`TryGetInherited`; для не-POD полей политика не поддержана. `Final`
+  запрещает `Instantiate`/`InheritFrom`, но не запрещает `AddChild` к финальной сущности.
 * **`Destroy` не делает N миграций:** POD-поля не снимаются по одному, `ecs4_destroy`
   удаляет строку за один раз; `Cleanup<Script>` чистит только non-POD side tables.
 * **`ecs4::ecs_destroy` напрямую не чистит side tables**: используй `ecs4::Destroy`, он

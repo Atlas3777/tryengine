@@ -283,6 +283,7 @@ class RelationshipMacro : AstStructureAnnotation {
         var symmetric = false
         var reflexive = false
         var acyclic = false
+        var oneof = false
         var onDelete : uint8 = ecs4::ECS4_ON_DELETE_REMOVE
         for (arg in args) {
             let value = get_annotation_argument_value(arg)
@@ -316,6 +317,12 @@ class RelationshipMacro : AstStructureAnnotation {
                     return false
                 }
                 acyclic = value as tBool
+            } elif (arg.name == "oneof") {
+                if (!(value is tBool)) {
+                    errors := "ecs4: [Relationship] 'oneof' must be a flag"
+                    return false
+                }
+                oneof = value as tBool
             } elif (arg.name == "on_delete_target") {
                 if (!(value is tString)) {
                     errors := "ecs4: [Relationship] 'on_delete_target' must be \"remove\", \"delete\" or \"panic\""
@@ -384,7 +391,7 @@ class RelationshipMacro : AstStructureAnnotation {
 
         var reg = qmacro_function("__ecs4_reg_rel_{tname}") $() : void {
             ecs4::RegisterRelationship(ecs4::ecs4_hash(type<$t(st)>), $v(tname), $v(exclusive), $v(transitive),
-                $v(symmetric), $v(reflexive), $v(acyclic), $v(onDelete))
+                $v(symmetric), $v(reflexive), $v(acyclic), $v(oneof), $v(onDelete))
         }
         reg.flags.generated = true
         reg.flags.init = true
@@ -555,6 +562,29 @@ class RelationshipMacro : AstStructureAnnotation {
 class ComponentMacro : AstStructureAnnotation {
     def override apply(var st : StructurePtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
         let needsGc = StructNeedsGc(st)
+        var instantiate : uint8 = ecs4::ECS4_ON_INSTANTIATE_COPY
+        for (arg in args) {
+            if (arg.name != "on_instantiate") {
+                errors := "ecs4: [Component] unknown argument '{arg.name}'"
+                return false
+            }
+            let value = get_annotation_argument_value(arg)
+            if (!(value is tString)) {
+                errors := "ecs4: [Component] 'on_instantiate' must be \"copy\", \"inherit\" or \"dont_inherit\""
+                return false
+            }
+            let policy = string(value as tString)
+            if (policy == "copy") {
+                instantiate = ecs4::ECS4_ON_INSTANTIATE_COPY
+            } elif (policy == "inherit") {
+                instantiate = ecs4::ECS4_ON_INSTANTIATE_INHERIT
+            } elif (policy == "dont_inherit") {
+                instantiate = ecs4::ECS4_ON_INSTANTIATE_DONT_INHERIT
+            } else {
+                errors := "ecs4: [Component] unknown on_instantiate '{policy}'"
+                return false
+            }
+        }
         var tableName = ""
         if (needsGc) {
             tableName = AddTable(st, st, errors)
@@ -566,10 +596,35 @@ class ComponentMacro : AstStructureAnnotation {
             fnDel.flags.generated = true
             fnDel.body |> force_at(st.at)
             if (!AddGenerated(st._module, fnDel, errors)) return false
+            let hasFn = "__ecs4_hasnp_{st.name}"
+            var fnHas = qmacro_function(hasFn) $(eid : ecs4::Entity) : bool {
+                return key_exists($i(tableName), eid)
+            }
+            fnHas.flags.generated = true
+            fnHas.moreFlags.mustInline = true
+            fnHas.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnHas, errors)) return false
+            let copyFn = "__ecs4_copynp_{st.name}"
+            var fnCopy = qmacro_function(copyFn) $(from : ecs4::Entity; to : ecs4::Entity) : bool {
+                if (!key_exists($i(tableName), from)) return false
+                unsafe {
+                    var src & = $i(tableName)[from]
+                    $i(tableName)[to] := src
+                }
+                return true
+            }
+            fnCopy.flags.generated = true
+            fnCopy.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnCopy, errors)) return false
             var fnReg = qmacro_function("__ecs4_reg_np_{st.name}") $() : void {
-                ecs4::RegisterNonPod(ecs4::ecs4_hash(type<$t(st)>), @(eid : ecs4::Entity) {
-                    $c(delFn)(eid)
-                })
+                ecs4::RegisterNonPod(ecs4::ecs4_hash(type<$t(st)>),
+                    @(eid : ecs4::Entity) {
+                        return $c(hasFn)(eid)
+                    }, @(eid : ecs4::Entity) {
+                        $c(delFn)(eid)
+                    }, @(from : ecs4::Entity; to : ecs4::Entity) {
+                        return $c(copyFn)(from, to)
+                    })
             }
             fnReg.flags.generated = true
             fnReg.flags.init = true
@@ -594,6 +649,13 @@ class ComponentMacro : AstStructureAnnotation {
         fnEnsure.flags.generated = true
         fnEnsure.body |> force_at(st.at)
         if (!AddGenerated(st._module, fnEnsure, errors)) return false
+        var fnReg = qmacro_function("__ecs4_reg_instantiate_{st.name}") $() : void {
+            ecs4::RegisterOnInstantiate(ecs4::ecs4_hash(type<$t(st)>), $v(instantiate))
+        }
+        fnReg.flags.generated = true
+        fnReg.flags.init = true
+        fnReg.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnReg, errors)) return false
         return AddSharedComponentAccessors(st, tableName, needsGc, errors)
     }
 }
@@ -937,7 +999,9 @@ class ScriptMacro : AstStructureAnnotation {
                 attachStmts |> push(setIfMissing)
             } else {
                 var addIfMissing = qmacro_block() {
-                    if (!unsafe(ecs4::ecs4_has_any(type<$t(comp)>, eid))) {
+                    if (!unsafe(ecs4::ecs4_has_any(type<$t(comp)>, eid))
+                        && ecs4::OnInstantiatePolicy(ecs4::ecs4_hash(type<$t(comp)>))
+                            != ecs4::ECS4_ON_INSTANTIATE_INHERIT) {
                         unsafe {
                             var c <- default<$t(comp)>
                             c.value := $e(init)
@@ -1003,12 +1067,34 @@ class ScriptMacro : AstStructureAnnotation {
         fnCleanup.body |> force_at(st.at)
         if (!AddGenerated(st._module, fnCleanup, errors)) return false
 
+        var copyStmts : array<ExpressionPtr>
+        for (comp, tableName, needsGc in comps, tables, gcFlags) {
+            if (!needsGc) continue
+            copyStmts |> push(qmacro_block() {
+                if (key_exists($i(tableName), from)) {
+                    unsafe {
+                        var src & = $i(tableName)[from]
+                        $i(tableName)[to] := src
+                    }
+                }
+            })
+        }
+        var fnCopy = qmacro_function("Copy{st.name}") $(from : ecs4::Entity; to : ecs4::Entity) : void {
+            $b(copyStmts)
+        }
+        fnCopy.flags.generated = true
+        fnCopy.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnCopy, errors)) return false
         var fnReg = qmacro_function("__ecs4_reg_{st.name}") $() : void {
             ecs4::RegisterScript(ecs4::ecs4_hash(type<$t(st)>),
                 ecs4::ecs4_hash(type<$t(marker)>), @(eid : ecs4::Entity) {
+                    $c("Attach{st.name}")(eid)
+                }, @(eid : ecs4::Entity) {
                     $c("Detach{st.name}")(eid)
                 }, @(eid : ecs4::Entity) {
                     $c("Cleanup{st.name}")(eid)
+                }, @(from : ecs4::Entity; to : ecs4::Entity) {
+                    $c("Copy{st.name}")(from, to)
                 })
         }
         fnReg.flags.generated = true
