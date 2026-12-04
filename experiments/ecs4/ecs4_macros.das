@@ -649,8 +649,65 @@ class ComponentMacro : AstStructureAnnotation {
         fnEnsure.flags.generated = true
         fnEnsure.body |> force_at(st.at)
         if (!AddGenerated(st._module, fnEnsure, errors)) return false
+
+        // Template helpers: `[Component]` owns both directions, so a spawn plan needs no
+        // separate template macro. `Add` captures the value, `Capture` reads it back.
+        if (needsGc) {
+            var fnAddTpl = qmacro_function("Add{st.name}ToTemplate") $(var t : ecs4::EcsTemplate; idx : int; value : $t(st)) : void {
+                unsafe {
+                    var captured <- default<$t(st)>
+                    captured := value
+                    (*t.nodes[idx]).components |> push(@(eid : ecs4::Entity) : void {
+                        $i(tableName)[eid] := captured
+                    })
+                }
+            }
+            fnAddTpl.flags.generated = true
+            fnAddTpl.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnAddTpl, errors)) return false
+
+            var fnCap = qmacro_function("Capture{st.name}ToTemplate") $(var t : ecs4::EcsTemplate; idx : int; eid : ecs4::Entity) : void {
+                if (!key_exists($i(tableName), eid)) return
+                var value <- default<$t(st)>
+                value := $i(tableName)[eid]
+                $c("Add{st.name}ToTemplate")(t, idx, value)
+            }
+            fnCap.flags.generated = true
+            fnCap.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnCap, errors)) return false
+        } else {
+            var fnAddTpl = qmacro_function("Add{st.name}ToTemplate") $(var t : ecs4::EcsTemplate; idx : int; value : $t(st)) : void {
+                unsafe {
+                    (*t.nodes[idx]).components |> push(@(eid : ecs4::Entity) : void {
+                        unsafe {
+                            var v = value
+                            ecs4::ecs4_add_any(eid, type<$t(st)>, addr(v))
+                        }
+                    })
+                }
+            }
+            fnAddTpl.flags.generated = true
+            fnAddTpl.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnAddTpl, errors)) return false
+
+            var fnCap = qmacro_function("Capture{st.name}ToTemplate") $(var t : ecs4::EcsTemplate; idx : int; eid : ecs4::Entity) : void {
+                var value : $t(st)
+                unsafe {
+                    ecs4::ecs4_get_into(type<$t(st)>, eid, value)
+                }
+                $c("Add{st.name}ToTemplate")(t, idx, value)
+            }
+            fnCap.flags.generated = true
+            fnCap.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnCap, errors)) return false
+        }
+
         var fnReg = qmacro_function("__ecs4_reg_instantiate_{st.name}") $() : void {
             ecs4::RegisterOnInstantiate(ecs4::ecs4_hash(type<$t(st)>), $v(instantiate))
+            ecs4::RegisterComponentCapture(ecs4::ecs4_hash(type<$t(st)>),
+                @(var t : ecs4::EcsTemplate; idx : int; eid : ecs4::Entity) {
+                    $c("Capture{st.name}ToTemplate")(t, idx, eid)
+                })
         }
         fnReg.flags.generated = true
         fnReg.flags.init = true
@@ -1145,6 +1202,19 @@ class ScriptMacro : AstStructureAnnotation {
         fnLoad.body |> force_at(st.at)
         if (!AddGenerated(st._module, fnLoad, errors)) return false
 
+        var fnAddTpl = qmacro_function("Add{st.name}ToTemplate") $(var t : ecs4::EcsTemplate; idx : int; data : $t(dataSt)) : void {
+            var captured <- default<$t(dataSt)>
+            captured := data
+            unsafe {
+                (*t.nodes[idx]).scripts |> push(@(eid : ecs4::Entity) : void {
+                    $c("Load{st.name}")(eid, captured)
+                })
+            }
+        }
+        fnAddTpl.flags.generated = true
+        fnAddTpl.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnAddTpl, errors)) return false
+
         // Destroy path: erase side tables only; ecs4_destroy removes the whole row in one
         // operation, so POD fields must not be removed one by one here.
         var cleanupStmts : array<ExpressionPtr>
@@ -1188,6 +1258,9 @@ class ScriptMacro : AstStructureAnnotation {
                     $c("Cleanup{st.name}")(eid)
                 }, @(from : ecs4::Entity; to : ecs4::Entity) {
                     $c("Copy{st.name}")(from, to)
+                }, @(var t : ecs4::EcsTemplate; idx : int; eid : ecs4::Entity) {
+                    var payload <- $c("Save{st.name}")(eid)
+                    $c("Add{st.name}ToTemplate")(t, idx, payload)
                 }, $v(string(st.name)), ecs4::ecs4_hash(type<$t(dataSt)>))
         }
         fnReg.flags.generated = true

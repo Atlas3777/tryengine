@@ -814,8 +814,25 @@ LoadDoor(eid, block)            // AttachDoor + запись полей
 `WorldTransform` считает система после спавна. `Relationship` с `first_child/prev/next` не
 нужен: родитель и порядок — в паре `ChildOf` и её значении `index`.
 
-Это план следующего шага; в `experiments/ecs4` пока есть только runtime-половина —
-`ChildOf`/`IsA`/`Instantiate` и блок скрипта.
+Шаблон — это план спавна, а не документ и не макрос: `EcsTemplate`/`EcsTemplateNode` —
+обычные структуры с массивами замыканий. `[Component]` генерирует
+`Add<T>ToTemplate`/`Capture<T>ToTemplate`, `[Script]` — `Add<S>ToTemplate` и захват блока
+через `Save<S>`. Поэтому отдельный `EcsTemplate`-макрос не нужен.
+
+```das
+var tpl <- EcsTemplate()
+let parent = AddTemplateNode(tpl)
+AddTransformToTemplate(tpl, parent, Transform(...))
+let child = AddTemplateNode(tpl, parent)
+AddDoorToTemplate(tpl, child, doorData)
+var ids <- SpawnTemplate(tpl)          // BulkSpawn-подобный проход + ChildOf
+var copy <- CaptureTemplate(ids[0])    // обратно в план: компоненты + блоки скриптов
+```
+
+`SpawnTemplate` создаёт все сущности, пишет компоненты и скрипты, затем связывает
+`ChildOf`; pair-колбэки подавлены. `CaptureTemplate` обходит `ChildrenOf`, пишет
+`parent` индексом, компоненты — в порядке архетипа, non-POD — через `g_nonpod`,
+скрипты — в порядке attach. Пары, кроме `ChildOf`, в план не попадают.
 
 ---
 
@@ -1638,6 +1655,7 @@ OK gen 0x1 -> 0x2
 | колбэки отношений | `[on_pair(ChildOf, added/removed)]`, `PairEvent` обеим сторонам, на барьере; каскадный destroy подавляет |
 | изменение компонента | `[on_change(Health)]`, dirty-очередь, coalescing, `memcmp`-отсев, на барьере; первый `add` не уведомляет |
 | блок скрипта | `Save<S>`/`Load<S>` и `<S>__Data`; маркеры/поля-компоненты в документ не попадают, порядок attach сохраняется |
+| шаблон | `EcsTemplate` без макроса; `[Component]`/`[Script]` дают `Add*ToTemplate`/`Capture*ToTemplate`; `SpawnTemplate`/`CaptureTemplate` проверены на компонентах, non-POD и блоке скрипта |
 | встроенный `ChildOf` | `AddChild`/`ChildrenOf` (index в значении пары), `MoveChild`, `RootOf`/`DepthOf`, BFS `ForEachDescendant`, `GetTargetFor` |
 | масса отношений | `RemoveAllOn`/`RemoveAllPairsTo`/`RemoveAllPairs`/`DeleteWith`/`DeleteWithScript`/`RemoveAll` |
 | bulk | `BulkSpawn` + `BulkAdd`/`BulkRemove` переносят строки одного архетипа одним проходом |

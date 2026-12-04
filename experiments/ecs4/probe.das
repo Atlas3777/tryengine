@@ -265,6 +265,54 @@ def main() : int {
         return 1
     }
 
+    // ---- template: component closures + script blocks + ChildOf ----
+    var tpl <- ecs4::EcsTemplate()
+    let tplParent = ecs4::AddTemplateNode(tpl)
+    var tplTransform = Transform(position = float3(7.0, 0.0, 0.0), rotation = float3(0.0, 0.0, 0.0))
+    AddTransformToTemplate(tpl, tplParent, tplTransform)
+    let tplChild = ecs4::AddTemplateNode(tpl, tplParent)
+    var tplHealth = Health(hp = 12, max_hp = 12)
+    AddHealthToTemplate(tpl, tplChild, tplHealth)
+    var tplDoor <- default<Door__Data>
+    tplDoor.open = true
+    tplDoor.locked = false
+    tplDoor.title = "tpl door"
+    tplDoor.tags := ["x"]
+    AddDoorToTemplate(tpl, tplChild, tplDoor)
+    var tplIds <- ecs4::SpawnTemplate(tpl)
+    if (length(tplIds) != 2 || ParentOf(tplIds[1]) != tplIds[0]) {
+        print("FAIL: template hierarchy\n")
+        return 1
+    }
+    var tplT : Transform
+    unsafe {
+        ecs4::ecs4_get_into(type<Transform>, tplIds[0], tplT)
+    }
+    var tplH : Health
+    unsafe {
+        ecs4::ecs4_get_into(type<Health>, tplIds[1], tplH)
+    }
+    var tplD = MakeRef(tplIds[1], type<Door>)
+    if (tplT.position.x != 7.0 || tplH.hp != 12 || !tplD.open || tplD.locked
+        || tplD.title != "tpl door" || length(tplD.tags) != 1) {
+        print("FAIL: template components/script block\n")
+        return 1
+    }
+    tplD.inv.note := "tpl inv"
+    var capturedTpl <- ecs4::CaptureTemplate(tplIds[0])
+    var capturedIds <- ecs4::SpawnTemplate(capturedTpl)
+    if (length(capturedIds) != 2 || ParentOf(capturedIds[1]) != capturedIds[0]) {
+        print("FAIL: captured template hierarchy\n")
+        return 1
+    }
+    var capturedD = MakeRef(capturedIds[1], type<Door>)
+    if (!capturedD.open || capturedD.locked || capturedD.title != "tpl door"
+        || length(capturedD.tags) != 1 || capturedD.tags[0] != "x"
+        || capturedD.inv.note != "tpl inv") {
+        print("FAIL: captured template script block\n")
+        return 1
+    }
+
     // ---- relationships: pairs `(Relationship, target)`, flecs style ----
     let bob = Spawn()
     let apples = Spawn()

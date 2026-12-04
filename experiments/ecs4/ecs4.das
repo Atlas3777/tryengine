@@ -1504,6 +1504,7 @@ struct ScriptRecord {
     detach    : lambda<(eid : Entity) : void>
     cleanup   : lambda<(eid : Entity) : void>
     copy      : lambda<(from : Entity; to : Entity) : void>
+    capture_node : lambda<(var t : EcsTemplate; idx : int; eid : Entity) : void>
     data_name : string
     data_hash : uint64
 }
@@ -1542,11 +1543,13 @@ var g_events : array<EventRecord>
 
 def RegisterScript(script : uint64; marker : uint64; attach : lambda<(eid : Entity) : void>;
                    detach : lambda<(eid : Entity) : void>; cleanup : lambda<(eid : Entity) : void>;
-                   copy : lambda<(from : Entity; to : Entity) : void>; data_name : string;
+                   copy : lambda<(from : Entity; to : Entity) : void>;
+                   capture_node : lambda<(var t : EcsTemplate; idx : int; eid : Entity) : void>; data_name : string;
                    data_hash : uint64) {
     //! Called from a generated [init] of every [Script].
     g_scripts |> push(ScriptRecord(script = script, marker = marker, attach = attach,
-        detach = detach, cleanup = cleanup, copy = copy, data_name = data_name, data_hash = data_hash))
+        detach = detach, cleanup = cleanup, copy = copy, capture_node = capture_node,
+        data_name = data_name, data_hash = data_hash))
     g_script_markers[script] = marker
 }
 
@@ -3025,6 +3028,115 @@ def public InheritFrom(e : Entity; base : Entity) {
         AddPairValue(e, g_isa, base, int(typeinfo sizeof(type<IsA>)), addr(v))
     }
     g_suppress_pair_changes = saved
+}
+
+// ---------------------------------------------------------------- templates
+//
+// A template is a spawn plan, not a document: every component and every script block is a
+// closure that writes one entity. `[Component]` and `[Script]` generate the helpers, so the
+// template itself has no annotation of its own. Nodes are heap objects because a node owns
+// arrays of closures and is not copyable.
+
+struct public EcsTemplateNode {
+    parent     : int = -1
+    components : array<lambda<(eid : Entity) : void>>
+    scripts    : array<lambda<(eid : Entity) : void>>
+}
+
+struct public EcsTemplate {
+    nodes : array<EcsTemplateNode?>
+}
+
+var g_component_capture : table<uint64; lambda<(var t : EcsTemplate; idx : int; eid : Entity) : void>>
+
+def public RegisterComponentCapture(hash : uint64;
+                                    fn : lambda<(var t : EcsTemplate; idx : int; eid : Entity) : void>) {
+    //! Called from the generated [init] of every [Component].
+    g_component_capture[hash] = fn
+}
+
+def public AddTemplateNode(var t : EcsTemplate; parent : int = -1) : int {
+    var node <- new EcsTemplateNode(parent = parent)
+    t.nodes |> push(node)
+    return length(t.nodes) - 1
+}
+
+def public SetTemplateParent(var t : EcsTemplate; idx : int; parent : int) {
+    unsafe {
+        (*t.nodes[idx]).parent = parent
+    }
+}
+
+def public SpawnTemplate(var t : EcsTemplate) : array<Entity> {
+    //! Creates every entity first, then writes components/scripts and finally links
+    //! `ChildOf`, so a parent may come after its child in the plan. Pair callbacks are
+    //! suppressed, like prefab instantiation.
+    if (g_ecs4.in_pass != 0) panic("ecs4: SpawnTemplate inside a pass")
+    var ids : array<Entity>
+    for (n in t.nodes) {
+        ids |> push(ecs_create())
+    }
+    for (i in range(length(t.nodes))) {
+        var n & = unsafe(*(t.nodes[i]))
+        for (c in n.components) {
+            c(ids[i])
+        }
+        for (sc in n.scripts) {
+            sc(ids[i])
+        }
+    }
+    let saved = g_suppress_pair_changes
+    g_suppress_pair_changes += 1
+    for (i in range(length(t.nodes))) {
+        let p = unsafe((*t.nodes[i]).parent)
+        if (p >= 0 && p < length(ids)) {
+            AddChild(ids[p], ids[i])
+        }
+    }
+    g_suppress_pair_changes = saved
+    return <- ids
+}
+
+def private CaptureNode(var t : EcsTemplate; eid : Entity; parent : int) : int {
+    let idx = AddTemplateNode(t, parent)
+    let ai = ecs4_entity_archetype(eid)
+    if (ai >= 0) {
+        var arch & = ecs4_archetype(ai)
+        for (h in arch.types) {
+            if (IsPairHash(h)) continue
+            if (key_exists(g_component_capture, h)) {
+                g_component_capture[h] |> invoke(t, idx, eid)
+            }
+        }
+    }
+    // Non-POD components live in side tables, so they are not archetype columns.
+    for (r in g_nonpod) {
+        if (key_exists(g_component_capture, r.hash) && (r.has |> invoke(eid))) {
+            g_component_capture[r.hash] |> invoke(t, idx, eid)
+        }
+    }
+    for (s in ScriptsOn(eid)) {
+        for (r in g_scripts) {
+            if (r.script == s) {
+                r.capture_node |> invoke(t, idx, eid)
+                break
+            }
+        }
+    }
+    for (c in ChildrenOf(eid)) {
+        CaptureNode(t, c, idx)
+    }
+    return idx
+}
+
+def public CaptureTemplate(root : Entity) : EcsTemplate {
+    //! Snapshot of a subtree as a spawn plan: components in archetype order, scripts in
+    //! attach order, children in sibling order. Pairs other than `ChildOf` are skipped.
+    var t : EcsTemplate
+    if (ecs_is_alive(root)) {
+        CaptureNode(t, root, -1)
+    }
+    return <- t
 }
 
 [init]
