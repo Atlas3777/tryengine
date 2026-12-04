@@ -141,22 +141,14 @@ struct Aim {
 
 * `[Component]` регистрирует тип: стабильный id, имя для редактора, writer для сцен, схему
   для Inspector, hash для сети.
-* Трекинг включается **сам**: если на компонент есть `[on_set(T)]`, `changed<T>` или
-  рантайм-подписка, колонка получает штампы; иначе не платит ничего. Отдельного флага нет.
+* **`OnSet`/`changed` нет.** Реакция — только событие (`[on(Event)]`). Компонент — данные;
+  кто и когда их меняет, решает система и явно шлёт событие, если это нужно другим.
 * **POD и не-POD.** Разрешены `string`, `array<T>`, вложенные структуры. POD хранится
   байтами и мигрирует `memcpy`; не-POD — через хуки типа (move/copy/destroy/serialize),
   см. §9. Компонент с массивом — это нормально для инвентаря, имени, лога квеста; для
   горячих компонентов (Transform, Velocity) — только POD.
-* Хук компонента — инвариант, один на тип:
-
-```das
-[Component(on_set = @@ClampHealth)]
-struct Health { hp : int; max : int }
-
-def private ClampHealth(var h : Health) {
-    h.hp = clamp(h.hp, 0, h.max)
-}
-```
+* Хука компонента нет. Инвариант пишется в системе/методе, который меняет данные, или
+  проверяется при чтении.
 
 ### 2.2 Отношения
 
@@ -240,6 +232,30 @@ ForEachRelation(type<ChildOf>, parent) $(eid, target) { ... }
 let kids = relations_of(type<ChildOf>, parent)
 ```
 
+Обычный запрос с парой — `query()`, а не отдельная `ForEach`-функция. Компоненты
+копируются в локальные значения и пишутся обратно после тела; пара даёт `target` и `value`:
+
+```das
+// все сущности с Transform и любым ChildOf
+query() $(eid : Entity; t : Transform; childOf : Pair(type<ChildOf>)) {
+    ...
+}
+
+// только (ChildOf, parent)
+query(parent) $(eid : Entity; t : Transform; childOf : Pair(type<ChildOf>)) {
+    ...
+}
+
+// пара с данными
+query(item) $(eid : Entity; owns : Pair(type<Owns>)) {
+    if (owns.value.count > 0) { ... }
+}
+```
+
+Запрос поддерживает до четырёх компонентов и один pair-терм; не-POD компоненты в запрос
+не входят (они в side table). `query()` сам открывает pass, поэтому `Destroy`/`AddPair`/
+`add` внутри тела попадают в очередь и применяются на барьере.
+
 Черты отношения:
 
 | Черта | Поведение |
@@ -278,6 +294,8 @@ let kids = relations_of(type<ChildOf>, parent)
 * порядок целей/детей не сохраняется (порядок — порядок hash'ей в архетипе);
 * пары не входят в `[reads]`/`[writes]` планировщика: типы отношений валидируются, но
   конфликты пар пока не выводятся;
+* `query()` — один pair-терм и до четырёх компонентов; несколько pair-термов и join по
+  двум целям — следующий шаг;
 * `ChildOf` не встроен в ядро: это обычное объявление `[Relationship(exclusive, acyclic,
   on_delete_target = "delete")]`, чтобы ядро не зависело от макросов.
 
@@ -399,8 +417,8 @@ def MakeRef(eid : Entity; t : type<auto(TT)>) : Ref(type<TT -const>) {
 }
 ```
 
-* `entity.trans.position` — чтение; `entity.trans.position := p` — запись, которая идёт
-  через `modify` и попадает в трекинг/события, если на компонент есть наблюдатель.
+* `entity.trans.position` — чтение; `entity.trans.position := p` — запись через `modify`.
+  Событий из записи нет: если изменение важно, его шлёт тот, кто пишет.
 * **Один `Ref` на все компоненты**, а не по структуре на компонент; операторы — по одному
   на поле компонента, их генерирует `[Component]`. Тип в сигнатурах явный:
   `Ref(type<Transform>)`, без «появится после компиляции».
@@ -421,8 +439,6 @@ def MakeRef(eid : Entity; t : type<auto(TT)>) : Ref(type<TT -const>) {
 * Почему не `def GetTrans() : Transform&`: возврат ссылки требует `unsafe`, запись через
   неё не порождает событий, а сама ссылка инвалидируется, когда архетип мигрирует
   (`add`/`remove` компонента переносит строку). Прокси хранит `Entity`, а он стабилен.
-* Если на компонент никто не подписан, сеттер — это запись + одна ветка, без штампа и события.
-  Визуальные компоненты можно писать каждый кадр, не порождая событий.
 * Но прокси — для игровой логики, не для горячего тикера: каждое поле — отдельный `get` или
   `modify` (чтение-изменение-запись). В системе, которая гонит 100k сущностей, бери
   `var`-вью запроса, а не прокси.
@@ -489,9 +505,8 @@ class CollectComponents : AstPassMacro {
 Каждое поле скрипта — **отдельный компонент** `Type__field` с одним полем `value`.
 Для `Door` это `Door__open`, `Door__locked`. Поэтому:
 
-* реактивность по полю: `[on_set(Door__open)]` — точная, без «поменялось что-то в скрипте»;
-* сериализация/редактор/сеть видят каждое поле как обычный компонент;
-* чужой скрипт может прочитать `get(entity, type<Door__open>)` и подписаться;
+* поле видно запросам, сериализации, редактору и сети как обычный компонент;
+* чужой скрипт может прочитать `get(entity, type<Door__open>)`;
 * `AttachDoor` добавляет все поля сразу — один набор компонентов на скрипт;
 * у каждого поля свои флаги компонента (`transient` и т.п.).
 * поле с `string`/`array`/`table` — не-POD: его `Door__field` живёт в типизированной
@@ -561,7 +576,7 @@ entity.health.hp := 50
 Приватные поля — **компоненты в том же мире**, а не словарь `id -> union` сбоку:
 
 * у поля есть тип, имя и стабильный id; его видит реестр, Inspector, сериализация, сеть;
-* его можно запросить и наблюдать (`[on_set(Door__open)]`) без специального API скрипта;
+* его можно запросить обычным компонентным запросом;
 * оно мигрирует/снапшотится вместе с остальными компонентами;
 * «приватность» — конвенция «пишет владелец», а не физическая изоляция.
 
@@ -575,7 +590,6 @@ Overwatch-овский `StateScriptVarBag` — наоборот: невидим 
 | `[on_attach]` | поля и маркер скрипта уже добавлены, обработчики зарегистрированы |
 | `[on_detach]` | до снятия полей; уборка (остановить задачи, снять подписки) |
 | `[on(Event)]` | событие пришло на сущность, пока скрипт навешен |
-| `[on_set(Comp)]` | компонент записан через `set`/`modify`/сеттер |
 
 `attach` не перезаписывает поля, которые уже есть (значения из префаба/сцены сохраняются),
 и добавляет только отсутствующие. `detach` снимает поля, маркер и подписки; задачи скрипта
@@ -614,8 +628,8 @@ add(turret, Health(hp = 200))
 1. **Общий компонент.** Данные, которые нужны нескольким скриптам, выносятся в shared
    (`Threat`, `Health`, `Mode`) — тогда все читают одно.
 2. **Событие.** Скрипт не читает чужое поле, а получает событие (`emit(door, OpenRequest(...))`).
-3. **Прямое чтение поля.** `get(other, type<Door__open>)` + `[on_set(Door__open)]`. Это
-   разрешено, но это связность: поле становится частью контракта. Использовать точечно.
+3. **Прямое чтение поля.** `get(other, type<Door__open>)`. Это разрешено, но это
+   связность: поле становится частью контракта. Использовать точечно.
 
 ---
 
@@ -638,12 +652,22 @@ emit(door, Interact(actor = player))
 * В v3 реализована простая очередь: `[Event]` генерирует `array<Packet>`, `emit` и flusher;
   `FlushEvents()` доставляет FIFO. Порядок `(frame, seq)`, двойной буфер и лимит — дальше.
 
-Значение-реактивность:
+Реакция — событие, а не подписка на изменение компонента:
 
 ```das
+[Event]
+struct ThreatDetected {
+    nearest  : Entity = ECS_NULL_ENTITY
+    distance : float  = 0.0
+}
+
 [system(phase = .fixed)]
 def SenseThreats(eid : Entity; t : Transform) {
-    set_if_changed(eid, Threat(nearest = NearestEnemy(t.position), distance = ...))
+    let d = NearestEnemy(t.position)
+    if (d.distance < 6.0) {
+        set(eid, Threat(nearest = d.eid, distance = d.distance))
+        emit(eid, ThreatDetected(nearest = d.eid, distance = d.distance))
+    }
 }
 
 [Script]
@@ -651,11 +675,11 @@ struct Weapon {
     range    : float = 6.0
     cooldown : bool  = false
 
-    [on_set(Threat)]
-    def OnThreat(th : Threat) {
-        if (th.distance > entity.range || entity.cooldown) { return }
+    [on(ThreatDetected)]
+    def OnThreat(ev : ThreatDetected) {
+        if (ev.distance > entity.range || entity.cooldown) { return }
         entity.cooldown := true
-        emit(entity.eid, Fire(at = th.nearest))
+        emit(entity.eid, Fire(at = ev.nearest))
         Reload()                             // task
     }
 
@@ -667,19 +691,10 @@ struct Weapon {
 }
 ```
 
-`OnSet` — только на явную запись; сырой `var`-вью в запросе требует `mark(eid, type<T>)`.
-`set_if_changed` сравнивает значение и пишет только при различии. Записи одного
-компонента/сущности за барьер схлопываются: обработчик видит финальное значение (для точной
-дельты — событие).
-
-Стоимость трекинга. Трекинг включается сам: есть наблюдатель/`changed` — колонка получает
-8 байт штампа на строку, `write_seq` и событие на барьере (схлопывается). Нет подписчика —
-`set`/`modify` это запись плюс одна ветка, без штампа и события. Поэтому визуальные
-компоненты (`Transform`, tween-прогресс, цвет), на которые никто не подписан, пишутся
-каждый кадр почти даром; игровые (`Health`, `Door`, `SquadAlert`) имеют подписчиков и
-события приходят только когда значение реально меняется (или `set_if_changed`). «Мы точно
-знаем, что меняется каждый кадр» — аргумент за то, чтобы не подписываться, а не за отказ
-от `set`.
+Почему так: `OnSet`/`changed` — это скрытый per-field колбэк, который платят все записи,
+даже когда никто не слушает; событие шлёт только тот, кому оно действительно нужно.
+Сенсор — система, она видит `Transform` и пишет `Threat`; «увидел» — это событие, а не
+магическая подписка. Если событие нужно и на запись из другого места, его шлёт это место.
 
 ---
 
@@ -718,9 +733,11 @@ struct Weapon {
 Аргументы функции — это и есть запрос; отдельного `ecs_query` нет (как `[decs(stage = ...)]`):
 
 ```das
-[system(phase = .fixed)]
-def SenseThreats(eid : Entity; t : Transform) {
-    set_if_changed(eid, Threat(nearest = NearestEnemy(t.position), distance = ...))
+[system(phase = .fixed, reads = "Transform")]
+def FollowParents() {
+    query() $(eid : Entity; t : Transform; childOf : Pair(type<ChildOf>)) {
+        // t.position := ParentPosition(childOf.target)
+    }
 }
 
 [system(phase = .fixed)]
@@ -734,9 +751,10 @@ def InputInteract() {
 ```
 
 * `var`-аргумент — запись, без `var` — чтение; `eid` — сущность.
-* В текущей базе (v3) `[system]` — заглушка: доступ задаётся явно
-  `[system(phase = "fixed", reads = "Transform", writes = "Velocity")]`; вывод из
-  `var`-аргументов — следующий шаг (в `apply` флаг `var` ещё не проставлен).
+* В текущей базе `[system]` — заглушка: доступ задаётся явно
+  `[system(phase = "fixed", reads = "Transform", writes = "Velocity")]`; тело системы
+  пишет запрос явно через `query()`. Автовывод запроса из аргументов функции — следующий шаг
+  (в `apply` флаг `var` ещё не проставлен).
 * Параметр-скрипт (`door : Door`) фильтрует по маркеру скрипта.
 * Система без аргументов — обычная функция (ввод, физика, глобальная логика).
 * Система, которой нужны два запроса или нестандартная фильтрация, — обычная функция с
@@ -764,6 +782,12 @@ def GuardPatrol(g : Guard; t : Transform) {
   `.update` (переменный dt, визуал), `.present`.
 * Барьер в конце каждой системы: применить структурные команды, доставить события.
   Следующая система видит созданное; итератор текущей не инвалидируется.
+* `query()` сам делает `ecs_begin_pass()` / `ecs_end_pass()` / `ecs_barrier()`; внутри
+  pass `add`/`remove`/`Destroy`/`AddPair`/`RemovePair` не выполняются сразу, а кладутся в
+  `pending` и применяются в порядке вызовов на внешнем барьере. Вложенный `query()` оставляет
+  очередь внешнему. `ecs_queue_add`/`ecs_queue_remove`/`ecs_queue_destroy` доступны и явно.
+* Спавн сущности во время pass разрешён (пустая строка не ломает итератор); изменения её
+  компонентов/пар — через очередь.
 * Доступ (read/write) выводится из аргументов и хранится в дескрипторе: сейчас для
   барьеров/инструментов, позже — для DAG и параллелизма.
 * Дремлющая система: нет ни одного архетипа под запрос — пропускается.
@@ -800,7 +824,7 @@ read/write — для sync points и `multi_threaded`). Авто-DAG — Bevy/Un
 | анимация открытия двери | задача с `await` по фазам или anim-система по state-компоненту |
 | движение, физика, транспорт | система (Transform/Velocity/Input), не скрипт |
 | ввод | одна система; скрипты получают события |
-| сенсор «видит/не видит» | система с `every` пишет `Threat`; скрипт — `[on_set(Threat)]` |
+| сенсор «видит/не видит» | система с `every` пишет `Threat` и шлёт `ThreatDetected`; скрипт — `[on(ThreatDetected)]` |
 | AI/BT/GOAP | узлы-задачи; завершение — событие; сенсоры — системы |
 | наведение турели | система читает `Aim`/`Target`; скрипт ставит `Target` |
 | патруль, блуждание | задача: `for (p in path) { move_to(p); await arrived }` |
@@ -964,11 +988,11 @@ struct Weapon {
     range    : float = 6.0
     cooldown : bool  = false
 
-    [on_set(Threat)]
-    def OnThreat(th : Threat) {
-        if (th.distance > entity.range || entity.cooldown) { return }
+    [on(ThreatDetected)]
+    def OnThreat(ev : ThreatDetected) {
+        if (ev.distance > entity.range || entity.cooldown) { return }
         entity.cooldown := true
-        emit(entity.eid, Fire(at = th.nearest))
+        emit(entity.eid, Fire(at = ev.nearest))
         Reload()
     }
 
@@ -992,9 +1016,11 @@ def InputInteract() {
 }
 
 // Сенсор: аргументы функции — запрос; никакой обёртки-вызова.
-[system(phase = .fixed)]
-def SenseThreats(eid : Entity; t : Transform) {
-    set_if_changed(eid, Threat(nearest = NearestEnemy(t.position), distance = ...))
+[system(phase = .fixed, reads = "Transform")]
+def FollowParents() {
+    query() $(eid : Entity; t : Transform; childOf : Pair(type<ChildOf>)) {
+        // t.position := ParentPosition(childOf.target)
+    }
 }
 
 // ---------------------------------------------------------------- wiring
@@ -1043,12 +1069,15 @@ struct SeenPlayer { target : Entity = ECS_NULL_ENTITY }
 [Event]
 struct GroupAlert { target : Entity = ECS_NULL_ENTITY }
 
+[Event]
+struct SquadAlertRaised { target : Entity = ECS_NULL_ENTITY }
+
 [Script]
 struct Squad {
-    [on_set(SquadAlert)]
-    def OnAlert(a : SquadAlert) {
+    [on(SquadAlertRaised)]
+    def OnAlert(ev : SquadAlertRaised) {
         for (g in relations_of(type<MemberOf>, entity.eid)) {
-            emit(g, GroupAlert(target = a.target))
+            emit(g, GroupAlert(target = ev.target))
         }
     }
 }
@@ -1227,8 +1256,10 @@ GC-типов.
 2. **Отношения**: пары, данные, черты, `children/targets`, каскад, `ChildIndex`.
 3. **Скрипты**: `[Script]`, поля-компоненты, `uses`-аксессоры, `attach/detach`, маркер,
    обработчики.
-4. **Реактивность**: автотрекинг, `OnSet/OnAdd/OnRemove`, `set_if_changed`, события, барьеры.
-5. **Системы**: `[system]` с аргументами-запросом, фазы, дремлющие, sync points.
+4. **Реактивность**: события `[on(Event)]`, барьеры и deferred structural queue. Никаких
+   `OnSet`/`changed`: изменение — это запись, реакция — явное событие.
+5. **Системы и запросы**: `query()` с компонентами и pair-термами, pass/барьер,
+   deferred structural queue; фазы и дремлющие — дальше.
 6. **Задачи**: `[task]`/`await`, поднятие локальных, фиксированный тик, отмена.
 7. **BT/GOAP**: примитивы + пример; редактор позже.
 
@@ -1263,7 +1294,6 @@ GC-типов.
   должен идти батчем/через структурную очередь, а не по одному в кадре.
 * Не-POD в архетипах: хуки миграции, снапшот, сеть — больше кода и медленнее; мерить.
 * `[task]` + hot reload задач.
-* `OnSet` на каждом кадре: цена штампа и схлопывания; мерить.
 * Приватность не enforced: дисциплина + хуки, а не `private`; зато `self.field` закрыт
   моделью (поля удалены из структуры).
 * Нет update у скриптов: надо проверить на реальных механиках, что задачи+системы
@@ -1280,9 +1310,10 @@ GC-типов.
   `Entity = index + generation`, `Ref(type<T>)`, `MakeRef`, `IsAlive`, реестры скриптов и
   событий, пары `(Relationship, target)` и их индексы. `Ref` хранит только `Entity`
   (8 байт) и не является компонентом. Верхний бит хеша (`ECS4_SYNTHETIC_BIT`) зарезервирован
-  под пары.
+  под пары; там же `Query`/`QueryRow`, `Pair(type<R>)` и структурная очередь
+  (`pending`, `ecs_begin_pass`/`ecs_end_pass`/`ecs_barrier`).
 * `ecs4_macros.das` — `[Component]`, `[Script]`, `[Event]`, `[Relationship]`, `[uses]`,
-  `[on]`, `[reads]`, `[writes]`, `[system]`.
+  `[on]`, `[reads]`, `[writes]`, `[system]` и `query()` с pair-термом.
 * `probe.das` — сценарий.
 * `self_negative.das` — негативный тест для `self.field`.
 
@@ -1323,6 +1354,9 @@ OK gen 0x1 -> 0x2
 | `emit`/`FlushEvents` | очередь на тип события, FIFO, ручной flush |
 | `Spawn`/`Destroy` | `Destroy` сначала детачит все зарегистрированные скрипты |
 | `[Relationship]` | пары `(R, target)`: `AddPair`/`RemovePair`/`HasPair`/`TargetOf`/`TargetsOf`/`GetPair`; `ForEach{R}`/`ForEach{R}Any`/`ForEachPairTo`; черты `exclusive`/`symmetric`/`transitive`/`reflexive`/`acyclic` и `on_delete_target` |
+| deferred structural changes | `ecs_begin_pass`/`ecs_end_pass`/`ecs_barrier`; `add`/`remove`/`Destroy`/`AddPair`/`RemovePair` внутри pass кладутся в очередь и применяются на барьере; вложенные запросы оставляют очередь внешнему |
+| pair-терм в обычном запросе | `query() $(eid; t : Transform; p : Pair(type<ChildOf>))` — компоненты + пара, `query(target)` — точная цель, `p.target`/`p.value`; запись компонента возвращается после тела |
+| запрос внутри запроса | да, вложенный `query()` не коммитит очередь сам |
 
 Ограничения и следующие шаги:
 
@@ -1334,6 +1368,9 @@ OK gen 0x1 -> 0x2
   (не-POD события потребуют клонирования в пакет).
 * **`attach`/`detach` — сгенерированные `Attach<Script>`/`Detach<Script>`.** Общий
   `attach(eid, type<Door>)` как макрос — следующий шаг; сейчас имя скрипта вшито в вызов.
+* **`query()` — один pair-терм.** Несколько pair-термов, join по двум целям и `where`-фильтры —
+  дальше. `return` внутри тела `query()` возвращает из внешней функции и пропускает барьер:
+  используй флаг/`continue`, пока запрос не станет отдельной функцией.
 * **`[reads]`/`[writes]` — заглушки.** Списки имён генерируются, но планировщик их не
   читает; для распараллеливания нужны hashes компонентов, конфликты и фазы.
 * **Не-POD** живёт в side table вне архетипов: запросы систем его не видят, снапшот/сеть
@@ -1341,8 +1378,8 @@ OK gen 0x1 -> 0x2
 * **Поля скрипта должны иметь явный тип.** В `apply` неявное поле (`x := 0`) неотличимо от
   метода (`baseType = autoinfer`), поэтому оно остаётся полем структуры; это будет
   перенесено в `patch`/отдельное правило.
-* **`attach` — N миграций** для POD-полей, по одной на поле; не-POD пишутся в таблицу.
-  Нужен батч/структурная очередь.
+* **`attach` — N команд** для POD-полей: теперь они идут через очередь и применяются на
+  барьере, но это всё ещё N миграций. Нужен батч/один архетип на набор полей.
 * **Отношения:** пара `(R, target)` — полноценный id архетипа, несколько целей на тип,
   индексы `pair -> archetypes`, `rel -> archetypes`, `target -> pairs`. Ограничения: цель
   должна быть живой, данные пары — только POD, цель не может быть типом/компонентом,

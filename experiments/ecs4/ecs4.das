@@ -11,7 +11,7 @@ module ecs4 shared public
 //! *storage model*. ecs4 keeps the data model and goes back to archetypes:
 //!
 //!     EcsArchetype { types : array<uint64>; columns : array<EcsColumn>; entities : array<uint>; size }
-//!     EcsColumn    { hash; stride; data : array<uint8>; version }   // rows 0..size, no holes
+//!     EcsColumn    { hash; stride; data : array<uint8> }             // rows 0..size, no holes
 //!
 //! Entities with the same component set share an archetype and are stored densely in it.
 //! A component is addressed by *type hash* (never by name), and a query resolves the column
@@ -57,18 +57,9 @@ def private make_entity(index : uint; generation : uint) : Entity {
 
 struct public EcsColumn {
     //! One component of one archetype: rows 0..size, `stride` bytes each.
-    hash    : uint64
-    stride  : int
-    data    : array<uint8>
-    version : uint64
-    //! Per-row write sequence, allocated only once something subscribes to this component:
-    //! an unwatched world pays one predictable branch per write and no extra stores. A
-    //! subscriber compares the stamp of *its* row with its own cursor, so a change is reported
-    //! once and exactly for the entity it happened to.
-    watched    : bool
-    stamps     : array<uint64>
-    //! Highest stamp in the column, for coarse ("something changed") subscriptions.
-    last_write : uint64
+    hash   : uint64
+    stride : int
+    data   : array<uint8>
 }
 
 struct public EcsArchetype {
@@ -95,15 +86,20 @@ struct public EcsQueryEntry {
 
 struct public EcsPending {
     //! One queued structural change, applied by `ecs_commit` at the frame's barrier.
-    kind   : uint8    //! 0 = add component, 1 = remove component, 2 = destroy entity
+    kind   : uint8    //! 0 = add component, 1 = remove component, 2 = destroy, 3 = add pair, 4 = remove pair
     entity : uint64
     hash   : uint64
+    rel    : uint64
+    target : uint64
     stride : int
     data_at : int     //! byte offset in `pending_data` for an added value
 }
 
 let public ECS_CMD_ADD = 0
 let public ECS_CMD_REMOVE = 1
+let public ECS_CMD_DESTROY = 2
+let public ECS_CMD_PAIR_ADD = 3
+let public ECS_CMD_PAIR_REMOVE = 4
 
 struct public EcsWorld {
     generations      : array<uint>
@@ -121,7 +117,6 @@ struct public EcsWorld {
     pending          : array<EcsPending>      //! structural queue, see `ecs_commit`
     pending_data     : array<uint8>
     in_pass          : int                    //! >0 while a pass iterates; immediate changes are refused
-    write_seq        : uint64                 //! monotonic write counter, see `EcsColumn.stamps`
     generation       : uint64
     version          : uint64
 }
@@ -270,19 +265,6 @@ def private archetype_register(var arch : EcsArchetype?) : int {
     return idx
 }
 
-def private column_watched(hash : uint64) : bool {
-    //! True when any existing archetype tracks changes of this component.
-    for (a in g_ecs4.archetypes) {
-        if (a == null) continue
-        unsafe {
-            var arch & = *a
-            let ci = ecs4_column_index(arch, hash)
-            if (ci >= 0 && arch.columns[ci].watched) return true
-        }
-    }
-    return false
-}
-
 def private archetype_make(var hashes : array<uint64>; var strides : array<int>) : int {
     //! Finds or creates the archetype for a sorted component set.
     let key = key_hash(hashes)
@@ -294,7 +276,7 @@ def private archetype_make(var hashes : array<uint64>; var strides : array<int>)
     for (h, s in hashes, strides) {
         arch.types |> push(h)
         // a component that already has subscribers keeps tracking in the new archetype
-        arch.columns |> emplace(EcsColumn(hash = h, stride = s, watched = column_watched(h)))
+        arch.columns |> emplace(EcsColumn(hash = h, stride = s))
     }
     return archetype_register(arch)
 }
@@ -322,13 +304,6 @@ def private arch_append_row(var arch : EcsArchetype; slot : uint) : int {
         // `resize` alone reallocates on every row; capacity must be raised first
         c.data |> ensure_capacity((arch.size + 1) * c.stride)
         c.data |> resize((arch.size + 1) * c.stride)
-        if (c.watched) {
-            g_ecs4.write_seq += 1ul
-            c.stamps |> ensure_capacity(arch.size + 1)
-            c.stamps |> resize(arch.size + 1)
-            c.stamps[row] = g_ecs4.write_seq
-            c.last_write = g_ecs4.write_seq
-        }
     }
     arch.entities |> push(slot)
     arch.size += 1
@@ -343,9 +318,6 @@ def private arch_remove_row(var arch : EcsArchetype; row : int) {
             unsafe {
                 memcpy(addr(c.data[row * c.stride]), addr(c.data[last * c.stride]), c.stride)
             }
-            if (c.watched) {
-                c.stamps[row] = c.stamps[last]
-            }
         }
         let moved = arch.entities[last]
         arch.entities[row] = moved
@@ -355,9 +327,6 @@ def private arch_remove_row(var arch : EcsArchetype; row : int) {
     arch.entities |> resize(arch.size)
     for (c in arch.columns) {
         c.data |> resize(arch.size * c.stride)
-        if (c.watched) {
-            c.stamps |> resize(arch.size)
-        }
     }
 }
 
@@ -397,10 +366,50 @@ def public ecs_is_alive(e : Entity) : bool {
     return g_ecs4.generations[index] == ecs_entity_generation(e) && ecs_entity_generation(e) != 0u
 }
 
+// ---------------------------------------------------------------- structural queue helpers
+//
+// A pass iterates archetype rows, so a structural change cannot run immediately: a migration
+// would move the row under the iterator. During a pass these helpers append to `pending`;
+// `ecs_commit` applies them in call order after the outermost pass ends.
+
+def private QueueComponentAdd(e : Entity; hash : uint64; stride : int; value : void?) {
+    var p = EcsPending(kind = uint8(ECS_CMD_ADD), entity = uint64(*e), hash = hash,
+        stride = stride, data_at = length(g_ecs4.pending_data))
+    g_ecs4.pending_data |> resize(p.data_at + p.stride)
+    unsafe {
+        memcpy(addr(g_ecs4.pending_data[p.data_at]), value, p.stride)
+    }
+    g_ecs4.pending |> push(p)
+}
+
+def private QueueComponentRemove(e : Entity; hash : uint64) {
+    g_ecs4.pending |> push(EcsPending(kind = uint8(ECS_CMD_REMOVE), entity = uint64(*e), hash = hash))
+}
+
+def private QueueDestroy(e : Entity) {
+    g_ecs4.pending |> push(EcsPending(kind = uint8(ECS_CMD_DESTROY), entity = uint64(*e)))
+}
+
+def private QueuePairAdd(e : Entity; rel : uint64; target : Entity; stride : int; value : void?) {
+    var p = EcsPending(kind = uint8(ECS_CMD_PAIR_ADD), entity = uint64(*e), rel = rel,
+        target = uint64(*target), stride = stride, data_at = length(g_ecs4.pending_data))
+    g_ecs4.pending_data |> resize(p.data_at + p.stride)
+    unsafe {
+        memcpy(addr(g_ecs4.pending_data[p.data_at]), value, p.stride)
+    }
+    g_ecs4.pending |> push(p)
+}
+
+def private QueuePairRemove(e : Entity; rel : uint64; target : Entity) {
+    g_ecs4.pending |> push(EcsPending(kind = uint8(ECS_CMD_PAIR_REMOVE), entity = uint64(*e),
+        rel = rel, target = uint64(*target)))
+}
+
 def public ecs_destroy(e : Entity) {
-    //! Removes the entity from its archetype and recycles the slot.
+    //! Removes the entity from its archetype and recycles the slot. During a pass it is queued.
     if (g_ecs4.in_pass != 0) {
-        panic("ecs4: destroy during a script pass; queue it with ecs_queue_destroy (see R-2.4)")
+        QueueDestroy(e)
+        return
     }
     if (!ecs_is_alive(e)) return
     let slot = ecs_entity_index(e)
@@ -423,7 +432,8 @@ def public ecs_entity_of_slot(slot : uint) : Entity {
 def private add_impl(var e : Entity; hash : uint64; stride : int; value : void?) {
     //! Adds a component or overwrites it. Migrates to another archetype when it is new.
     //! Overwriting an existing component is a value write (allowed during a pass); adding a new
-    //! one is structural and must be queued (R-2.4).
+    //! one during a pass is queued for the barrier.
+    if (!ecs_is_alive(e)) return
     let slot = ecs_entity_index(e)
     let info = g_ecs4.entity_lookup[slot]
     var old_arch & = ecs4_archetype(info.archetype)
@@ -432,17 +442,12 @@ def private add_impl(var e : Entity; hash : uint64; stride : int; value : void?)
         unsafe {
             memcpy(addr(old_arch.columns[ci].data[info.row * old_arch.columns[ci].stride]), value, stride)
         }
-        if (old_arch.columns[ci].watched) {
-            g_ecs4.write_seq += 1ul
-            old_arch.columns[ci].stamps[info.row] = g_ecs4.write_seq
-            old_arch.columns[ci].last_write = g_ecs4.write_seq
-        }
-        old_arch.columns[ci].version += 1ul
         g_ecs4.version += 1ul
         return
     }
     if (g_ecs4.in_pass != 0) {
-        panic("ecs4: adding a new component during a script pass; queue it with ecs_queue_add (R-2.4)")
+        QueueComponentAdd(e, hash, stride, value)
+        return
     }
     // Build the target set: old types + the new one, still sorted. The scratch arrays are
     // reused: a local `array` is not finalized at scope exit and would leak per migration.
@@ -491,9 +496,11 @@ def public ecs4_add_any(e : Entity; t : type<auto(TT)>; value : void?) {
 }
 
 def private remove_impl(var e : Entity; hash : uint64) {
-    //! Removes a component; the entity migrates to the archetype without it.
+    //! Removes a component; the entity migrates to the archetype without it. During a pass it
+    //! is queued.
     if (g_ecs4.in_pass != 0) {
-        panic("ecs4: remove during a script pass; queue it with ecs_queue_remove (see R-2.4)")
+        QueueComponentRemove(e, hash)
+        return
     }
     if (!ecs_is_alive(e)) return
     let slot = ecs_entity_index(e)
@@ -598,55 +605,6 @@ def public ecs4_get_raw_into(e : Entity; hash : uint64; out : void?) : bool {
 
 // ---------------------------------------------------------------- change tracking
 
-def public ecs4_write_seq() : uint64 {
-    //! Current write sequence. A subscriber stores the value it has already seen.
-    return g_ecs4.write_seq
-}
-
-def public ecs4_watch_column(hash : uint64) {
-    //! Turns change tracking on for a component. Rows that already exist are stamped with the
-    //! current sequence, so a subscription starts from "nothing has changed yet". Idempotent;
-    //! an unwatched column costs one branch per write and keeps no stamps at all.
-    for (ai in range(length(g_ecs4.archetypes))) {
-        var arch & = ecs4_archetype(ai)
-        let ci = ecs4_column_index(arch, hash)
-        if (ci < 0) continue
-        if (arch.columns[ci].watched) continue
-        arch.columns[ci].watched = true
-        arch.columns[ci].stamps |> resize(arch.size)
-        for (r in range(arch.size)) {
-            arch.columns[ci].stamps[r] = g_ecs4.write_seq
-        }
-        arch.columns[ci].last_write = g_ecs4.write_seq
-    }
-}
-
-def public ecs4_last_write(hash : uint64; e : Entity) : uint64 {
-    //! Stamp of the last write to `hash` on `e`; 0 when the entity does not have the component
-    //! or nothing subscribes to it (`ecs4_watch_column`).
-    if (!ecs_is_alive(e)) return 0ul
-    let info = g_ecs4.entity_lookup[ecs_entity_index(e)]
-    var arch & = ecs4_archetype(info.archetype)
-    let ci = ecs4_column_index(arch, hash)
-    if (ci < 0) return 0ul
-    if (info.row >= length(arch.columns[ci].stamps)) return 0ul
-    return arch.columns[ci].stamps[info.row]
-}
-
-def public ecs4_column_last_write(hash : uint64) : uint64 {
-    //! Highest stamp over every archetype that has the component: coarse "something changed".
-    var last = 0ul
-    for (ai in range(length(g_ecs4.archetypes))) {
-        var arch & = ecs4_archetype(ai)
-        let ci = ecs4_column_index(arch, hash)
-        if (ci < 0) continue
-        if (arch.columns[ci].last_write > last) {
-            last = arch.columns[ci].last_write
-        }
-    }
-    return last
-}
-
 // ---------------------------------------------------------------- structural queue
 
 def public ecs_begin_pass() {
@@ -665,24 +623,29 @@ def public ecs_end_pass() {
 [unsafe_operation]
 def public ecs4_queue_add(e : Entity; t : type<auto(TT)>; value : void?) {
     //! Queues a component add; applied by `ecs_commit` at the barrier, in call order.
-    var p = EcsPending(kind = uint8(ECS_CMD_ADD), entity = uint64(*e), hash = ecs4_hash(type<TT>),
-        stride = int(typeinfo sizeof(type<TT -const>)), data_at = length(g_ecs4.pending_data))
-    g_ecs4.pending_data |> resize(p.data_at + p.stride)
-    unsafe {
-        memcpy(addr(g_ecs4.pending_data[p.data_at]), value, p.stride)
-    }
-    g_ecs4.pending |> push(p)
+    QueueComponentAdd(e, ecs4_hash(type<TT>), int(typeinfo sizeof(type<TT -const>)), value)
 }
 
 [unsafe_operation]
 def public ecs4_queue_remove(e : Entity; t : type<auto(TT)>) {
     //! Queues a component remove.
-    g_ecs4.pending |> push(EcsPending(kind = uint8(ECS_CMD_REMOVE), entity = uint64(*e), hash = ecs4_hash(type<TT>)))
+    QueueComponentRemove(e, ecs4_hash(type<TT>))
 }
 
 def public ecs_queue_destroy(e : Entity) {
     //! Queues an entity destroy.
-    g_ecs4.pending |> push(EcsPending(kind = uint8(2), entity = uint64(*e)))
+    QueueDestroy(e)
+}
+
+[unsafe_operation]
+def public ecs4_queue_pair_add(e : Entity; rel : uint64; target : Entity; stride : int; value : void?) {
+    //! Queues a pair add; the generated `AddPair` queues automatically during a pass.
+    QueuePairAdd(e, rel, target, stride, value)
+}
+
+def public ecs4_queue_pair_remove(e : Entity; rel : uint64; target : Entity) {
+    //! Queues a pair remove.
+    QueuePairRemove(e, rel, target)
 }
 
 def public ecs_queue_depth() : int {
@@ -700,16 +663,34 @@ def public ecs_commit() {
     for (p in queue) {
         let e = Entity(p.entity)
         if (p.kind == uint8(ECS_CMD_ADD)) {
-            add_impl(e, p.hash, p.stride, unsafe(addr(data[p.data_at])))
+            if (ecs_is_alive(e)) {
+                add_impl(e, p.hash, p.stride, unsafe(addr(data[p.data_at])))
+            }
         } elif (p.kind == uint8(ECS_CMD_REMOVE)) {
-            remove_impl(e, p.hash)
+            if (ecs_is_alive(e)) {
+                remove_impl(e, p.hash)
+            }
+        } elif (p.kind == uint8(ECS_CMD_DESTROY)) {
+            Destroy(e)
+        } elif (p.kind == uint8(ECS_CMD_PAIR_ADD)) {
+            let target = Entity(p.target)
+            if (ecs_is_alive(e) && ecs_is_alive(target)) {
+                AddPairValue(e, p.rel, target, p.stride, unsafe(addr(data[p.data_at])))
+            }
         } else {
-            ecs_destroy(e)
+            RemovePairValue(e, p.rel, Entity(p.target))
         }
     }
     g_ecs4.pending_data |> clear
     delete queue
     delete data
+}
+
+def public ecs_barrier() {
+    //! Commits the queue at the outermost pass boundary; a nested pass leaves it for the outer.
+    if (g_ecs4.in_pass == 0) {
+        ecs_commit()
+    }
 }
 
 // ---------------------------------------------------------------- queries
@@ -748,6 +729,147 @@ def public ecs4_query_archetypes(key : uint64; h0, h1, h2, h3 : uint64) : array<
     unsafe {
         return <- q.archetypes
     }
+}
+
+// ---------------------------------------------------------------- pair-aware query
+
+struct public QueryRow {
+    //! One result row: entity, its archetype row, and the matched pair column (0 = no pair).
+    eid    : Entity
+    arch   : int
+    row    : int
+    pair   : uint64
+    target : Entity
+}
+
+struct public Query {
+    //! A small runtime query: components plus at most one pair term.
+    components : array<uint64>
+    rel        : uint64
+    target     : Entity
+    has_pair   : bool
+}
+
+def public QueryKey(components : array<uint64>) : uint64 {
+    var h = 0xcbf2_9ce4_8422_2325ul
+    for (c in components) {
+        h = (h ^ c) * 0x0000_0100_0000_01b3ul
+    }
+    return h ^ uint64(length(components))
+}
+
+def public QueryWith(var q : Query; t : type<auto(TT)>) {
+    //! Adds a required component. More than four components is rejected by `QueryRows`.
+    q.components |> push(ecs4_hash(type<TT>))
+}
+
+def public QueryPair(var q : Query; t : type<auto(RR)>; target : Entity = ECS_NULL_ENTITY) {
+    //! Adds a pair term: `(R, target)` when `target` is alive, `(R, *)` otherwise.
+    q.rel = ecs4_hash(type<RR>)
+    q.target = target
+    q.has_pair = true
+}
+
+def private QueryHasComponents(var arch : EcsArchetype; var components : array<uint64>) : bool {
+    for (c in components) {
+        if (ecs4_column_index(arch, c) < 0) return false
+    }
+    return true
+}
+
+def private QueryPushRows(var rows : array<QueryRow>; var arch : EcsArchetype; ai : int; pair : uint64; target : Entity) {
+    for (r in range(arch.size)) {
+        rows |> push(QueryRow(eid = ecs_entity_of_slot(arch.entities[r]), arch = ai, row = r,
+            pair = pair, target = target))
+    }
+}
+
+def public QueryRows(var q : Query) : array<QueryRow> {
+    //! Matching rows. Components are filtered by the archetype cache; a pair term uses the
+    //! pair/rel indexes, so `(R, target)` and `(R, *)` do not scan unrelated rows.
+    var rows : array<QueryRow>
+    q.components |> sort
+    if (!q.has_pair) {
+        if (length(q.components) > 4) {
+            panic("ecs4: QueryRows supports at most four component terms")
+        }
+        let key = QueryKey(q.components)
+        let h0 = length(q.components) > 0 ? q.components[0] : 0ul
+        let h1 = length(q.components) > 1 ? q.components[1] : 0ul
+        let h2 = length(q.components) > 2 ? q.components[2] : 0ul
+        let h3 = length(q.components) > 3 ? q.components[3] : 0ul
+        for (ai in ecs4_query_archetypes(key, h0, h1, h2, h3)) {
+            var arch & = ecs4_archetype(ai)
+            QueryPushRows(rows, arch, ai, 0ul, ECS_NULL_ENTITY)
+        }
+        return <- rows
+    }
+    if (q.target != ECS_NULL_ENTITY) {
+        let pair = PairHash(q.rel, q.target)
+        for (ai in PairArchetypes(pair)) {
+            var arch & = ecs4_archetype(ai)
+            if (!QueryHasComponents(arch, q.components)) continue
+            QueryPushRows(rows, arch, ai, pair, q.target)
+        }
+        return <- rows
+    }
+    for (ai in RelArchetypes(q.rel)) {
+        var arch & = ecs4_archetype(ai)
+        if (!QueryHasComponents(arch, q.components)) continue
+        for (id in arch.types) {
+            if (!IsPairHash(id) || PairRelationship(id) != q.rel) continue
+            QueryPushRows(rows, arch, ai, id, PairTarget(id))
+        }
+    }
+    return <- rows
+}
+
+def public QueryRowGet(var row : QueryRow; t : type<auto(TT)>; var out : TT) : bool {
+    //! Copies a component of this row into `out`.
+    if (!ecs_is_alive(row.eid)) return false
+    var arch & = ecs4_archetype(row.arch)
+    let ci = ecs4_column_index(arch, ecs4_hash(type<TT>))
+    if (ci < 0) return false
+    unsafe {
+        memcpy(addr(out), addr(arch.columns[ci].data[row.row * arch.columns[ci].stride]), arch.columns[ci].stride)
+    }
+    return true
+}
+
+def public QueryRowSet(var row : QueryRow; t : type<auto(TT)>; var value : TT) : bool {
+    //! Writes a component back to this row.
+    if (!ecs_is_alive(row.eid)) return false
+    var arch & = ecs4_archetype(row.arch)
+    let ci = ecs4_column_index(arch, ecs4_hash(type<TT>))
+    if (ci < 0) return false
+    unsafe {
+        memcpy(addr(arch.columns[ci].data[row.row * arch.columns[ci].stride]), addr(value), arch.columns[ci].stride)
+    }
+    return true
+}
+
+def public QueryRowGetPair(var row : QueryRow; t : type<auto(RR)>; var out : RR) : bool {
+    //! Copies the matched pair's value into `out`.
+    if (row.pair == 0ul) return false
+    var arch & = ecs4_archetype(row.arch)
+    let ci = ecs4_column_index(arch, row.pair)
+    if (ci < 0) return false
+    unsafe {
+        memcpy(addr(out), addr(arch.columns[ci].data[row.row * arch.columns[ci].stride]), arch.columns[ci].stride)
+    }
+    return true
+}
+
+def public QueryRowSetPair(var row : QueryRow; t : type<auto(RR)>; var value : RR) : bool {
+    //! Writes the matched pair's value back.
+    if (row.pair == 0ul) return false
+    var arch & = ecs4_archetype(row.arch)
+    let ci = ecs4_column_index(arch, row.pair)
+    if (ci < 0) return false
+    unsafe {
+        memcpy(addr(arch.columns[ci].data[row.row * arch.columns[ci].stride]), addr(value), arch.columns[ci].stride)
+    }
+    return true
 }
 
 [unsafe_operation]
@@ -836,7 +958,6 @@ def public ecs_restore(var snap : EcsSnapshot) {
         arch.entities := snap.entities[i]
         for (ci in range(length(arch.columns))) {
             arch.columns[ci].data := snap.data[i][ci]
-            arch.columns[ci].version += 1ul
         }
     }
     g_ecs4.generations := snap.generations
@@ -872,6 +993,13 @@ struct template Ref {
     //! Typed entity handle: an ecs4 entity handle plus a phantom script/component type.
     //! It is not a component and is not stored in the world; it lives on the stack.
     eid : Entity
+}
+
+[template_structure(T), safe_when_uninitialized]
+struct template Pair {
+    //! One relationship row in a query: the target and the pair's POD value (pad for a tag).
+    target : Entity
+    value  : T = default<T>
 }
 
 def MakeRef(eid : Entity; t : type<auto(TT)>) : Ref(type<TT -const>) {
@@ -1230,6 +1358,10 @@ def public AddPairValue(eid : Entity; rel : uint64; target : Entity; stride : in
     if (target == ECS_NULL_ENTITY || !ecs_is_alive(target)) {
         panic("ecs4: AddPair with a dead target")
     }
+    if (g_ecs4.in_pass != 0) {
+        QueuePairAdd(eid, rel, target, stride, value)
+        return
+    }
     let info = RelationshipOf(rel)
     if (info.exclusive) {
         let old <- TargetsOfHash(eid, rel)
@@ -1266,6 +1398,10 @@ def public AddPairValue(eid : Entity; rel : uint64; target : Entity; stride : in
 
 def public RemovePairValue(eid : Entity; rel : uint64; target : Entity) {
     //! Removes one `(rel, target)` pair; a symmetric relationship also drops the reverse.
+    if (g_ecs4.in_pass != 0) {
+        QueuePairRemove(eid, rel, target)
+        return
+    }
     let info = RelationshipOf(rel)
     ecs4_remove_raw(eid, PairHash(rel, target))
     if (info.symmetric && ecs_is_alive(target) && target != eid) {
@@ -1392,8 +1528,12 @@ def ecs4_relationship_index_init() {
 
 def Destroy(eid : Entity) {
     //! Detaches every registered script (including side tables), applies relationship cleanup
-    //! and destroys the row in one archetype removal.
+    //! and destroys the row in one archetype removal. During a pass it is queued.
     if (!ecs_is_alive(eid)) return
+    if (g_ecs4.in_pass != 0) {
+        QueueDestroy(eid)
+        return
+    }
     let key = uint64(*eid)
     if (g_destroying?[key] ?? false) return
     g_destroying[key] = true

@@ -366,6 +366,86 @@ def main() : int {
         return 1
     }
 
+    // ---- deferred structural changes: a pass queues, the barrier applies ----
+    let doomed = Spawn()
+    let stageParent = Spawn()
+    let stageChild = Spawn()
+    let stageNewParent = Spawn()
+    AddPair(stageChild, ChildOf(), stageParent)
+    ecs4::ecs_begin_pass()
+    Destroy(doomed)
+    AddPair(stageChild, ChildOf(), stageNewParent)
+    unsafe {
+        var h = Health(hp = 3, max_hp = 9)
+        ecs4::ecs4_add_any(stageChild, type<Health>, addr(h))
+    }
+    if (!IsAlive(doomed)) {
+        print("FAIL: destroy was immediate during a pass\n")
+        return 1
+    }
+    if (TargetOf(stageChild, type<ChildOf>) != stageParent) {
+        print("FAIL: pair add was immediate during a pass\n")
+        return 1
+    }
+    if (unsafe(ecs4::ecs4_has_any(type<Health>, stageChild))) {
+        print("FAIL: component add was immediate during a pass\n")
+        return 1
+    }
+    ecs4::ecs_end_pass()
+    ecs4::ecs_barrier()
+    if (IsAlive(doomed)) {
+        print("FAIL: queued destroy was not applied\n")
+        return 1
+    }
+    if (TargetOf(stageChild, type<ChildOf>) != stageNewParent) {
+        print("FAIL: queued pair was not applied\n")
+        return 1
+    }
+    if (!unsafe(ecs4::ecs4_has_any(type<Health>, stageChild))) {
+        print("FAIL: queued component was not applied\n")
+        return 1
+    }
+
+    // ---- pair terms in an ordinary query ----
+    let qParent = Spawn()
+    let qChild = Spawn()
+    let qOther = Spawn()
+    unsafe {
+        var qh = Health(hp = 11, max_hp = 11)
+        ecs4::ecs4_add_any(qChild, type<Health>, addr(qh))
+    }
+    AddPair(qChild, ChildOf(), qParent)
+    AddPair(qChild, Owns(count = 4), qOther)
+    var queryRows = 0
+    query() $(eid : ecs4::Entity; h : Health; childOf : Pair(type<ChildOf>)) {
+        if (eid == qChild && childOf.target == qParent && h.hp == 11) {
+            queryRows += 1
+            h.hp := 12
+        }
+    }
+    if (queryRows != 1) {
+        print("FAIL: pair query rows {queryRows}\n")
+        return 1
+    }
+    var qh2 : Health
+    unsafe {
+        ecs4::ecs4_get_into(type<Health>, qChild, qh2)
+    }
+    if (qh2.hp != 12) {
+        print("FAIL: query writeback {qh2.hp}\n")
+        return 1
+    }
+    var exactRows = 0
+    query(qOther) $(eid : ecs4::Entity; owns : Pair(type<Owns>)) {
+        if (eid == qChild && owns.value.count == 4) {
+            exactRows += 1
+        }
+    }
+    if (exactRows != 1) {
+        print("FAIL: exact pair query rows {exactRows}\n")
+        return 1
+    }
+
     print("fields={DoorFields()} reads={DoorReads()} writes={DoorWrites()}\n")
     print("sys reads={SenseReads()} writes={SenseWrites()}\n")
 
