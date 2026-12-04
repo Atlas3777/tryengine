@@ -186,7 +186,7 @@ void EditorApp::Run() {
         if (script_system.IsFailed() && input.GetState().Pressed(Key::F5)) {
             TRY_PROFILE_SCOPE("Script.Retry");
             if (script_system.RetryMainScriptAsync())
-                LogInfo(LogCategory::Script, "Повторная компиляция скриптов запрошена клавишей F5");
+                LogInfo(LogCategory::Script, "Script recompilation requested with F5");
         }
 
         if (!scripts_started_ && script_system.IsReady()) {
@@ -196,7 +196,7 @@ void EditorApp::Run() {
             scripts_started_ = true;
             const double startup_ms =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - startup_begin_).count();
-            LogInfo(LogCategory::Script, "Редактор готов за {:.1f} мс; скрипты готовы за {:.1f} мс", startup_ms,
+            LogInfo(LogCategory::Script, "Editor ready in {:.1f} ms; scripts ready in {:.1f} ms", startup_ms,
                     script_system.LastCompileMs());
         }
 

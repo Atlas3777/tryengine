@@ -75,19 +75,19 @@ eastl::vector<uint8_t> SerializeScriptPak(const ScriptPak& pak) {
 Result<ScriptPak> DeserializeScriptPak(eastl::span<const uint8_t> b) {
     ScriptPakHeader h;
     if (!ReadAt(b, 0, h))
-        return LogAndMakeError("ScriptPak: файл слишком мал");
+        return LogAndMakeError("ScriptPak: file is too small");
     if (h.magic != kScriptPakMagic)
-        return LogAndMakeError("ScriptPak: неверный magic");
+        return LogAndMakeError("ScriptPak: invalid magic");
     if (h.version != kScriptPakVersion)
-        return LogAndMakeError("ScriptPak: неподдерживаемая версия {}", h.version);
+        return LogAndMakeError("ScriptPak: unsupported version {}", h.version);
     if (h.total_size != b.size())
-        return LogAndMakeError("ScriptPak: размер не совпадает, файл повреждён");
+        return LogAndMakeError("ScriptPak: size mismatch, the file is corrupted");
 
     const uint64_t table_end = uint64_t(h.table_off) + uint64_t(h.file_count) * sizeof(ScriptPakFileEntry);
     if (h.table_off < sizeof(ScriptPakHeader) || table_end > h.blob_off || h.blob_off > b.size())
-        return LogAndMakeError("ScriptPak: таблица файлов выходит за границы");
+        return LogAndMakeError("ScriptPak: the file table is out of bounds");
     if (h.file_count == 0 || h.entry_index >= h.file_count)
-        return LogAndMakeError("ScriptPak: неверный entry_index");
+        return LogAndMakeError("ScriptPak: invalid entry_index");
 
     const uint64_t blob_size = b.size() - h.blob_off;
     const uint8_t* blob = b.data() + h.blob_off;
@@ -99,13 +99,13 @@ Result<ScriptPak> DeserializeScriptPak(eastl::span<const uint8_t> b) {
     for (uint32_t i = 0; i < h.file_count; ++i) {
         ScriptPakFileEntry e;
         if (!ReadAt(b, uint64_t(h.table_off) + uint64_t(i) * sizeof(e), e))
-            return LogAndMakeError("ScriptPak: чтение таблицы");
+            return LogAndMakeError("ScriptPak: failed to read the file table");
         if (uint64_t(e.name_off) + e.name_size > blob_size || uint64_t(e.data_off) + e.data_size > blob_size)
-            return LogAndMakeError("ScriptPak: запись {} выходит за blob", i);
+            return LogAndMakeError("ScriptPak: entry {} is out of the blob bounds", i);
 
         const uint8_t* data = blob + e.data_off;
         if (Fnv1a32({data, e.data_size}) != e.data_hash)
-            return LogAndMakeError("ScriptPak: хеш не совпал для записи {}", i);
+            return LogAndMakeError("ScriptPak: hash mismatch for entry {}", i);
 
         ScriptPakFile f;
         f.name.assign(reinterpret_cast<const char*>(blob + e.name_off), e.name_size);

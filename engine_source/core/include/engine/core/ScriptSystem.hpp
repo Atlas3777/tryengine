@@ -44,7 +44,7 @@ ScriptFunctionName(const char (&)[N]) -> ScriptFunctionName<N>;
 
 //! Состояние поколения скриптов. `Compiling` — идёт фоновая компиляция/симуляция; в это
 //! время вызовы скриптов запрещены, потому что daScript не потокобезопасен. `Failed` —
-//! первая загрузка не удалась, движок заперт и скриптовой части больше нет.
+//! первая загрузка не удалась; выйти из него можно только RetryMainScriptAsync.
 enum class ScriptStatus : uint8_t {
     Unloaded,
     Compiling,
@@ -54,6 +54,8 @@ enum class ScriptStatus : uint8_t {
 
 //! Расширение жизненного цикла скриптов, которое ставит хост. Горячая перезагрузка —
 //! именно расширение: редактор подключает её, игра не подключает и о перезагрузке не знает.
+//! Подмена поколения остаётся в ScriptSystem: Program/Context/ModuleGroup принадлежат ему,
+//! а первая загрузка, retry и reload идут одним путём компиляции и установки.
 class IScriptReloadExtension {
 public:
     virtual ~IScriptReloadExtension() = default;
@@ -123,26 +125,20 @@ public:
     Result<void> ReloadMainScript();
 
     //! Контекст установлен и в нём не идёт компиляция: можно вызывать скриптовые функции.
+    //! Проверка идёт по async_: во время установки поколения (PollAsync) компиляция уже
+    //! забрана, но status_ ещё Compiling, а ReinitializeContext обязан звать EngineStart.
     [[nodiscard]] bool IsReady() const {
-        return das_ctx_ != nullptr && !compiling_;
-    }
-
-    [[nodiscard]] ScriptStatus GetStatus() const {
-        return status_;
+        return das_ctx_ != nullptr && async_ == nullptr;
     }
 
     [[nodiscard]] bool IsCompiling() const {
         return status_ == ScriptStatus::Compiling;
     }
 
-    //! Первая загрузка провалилась: контекста нет, движок заперт. Хост не должен вызывать
-    //! скрипты и не пытается восстановиться сам — только новый процесс.
+    //! Первая загрузка провалилась: контекста нет, скриптовые точки входа запрещены.
+    //! Хост не восстанавливается сам: единственный путь назад — RetryMainScriptAsync.
     [[nodiscard]] bool IsFailed() const {
         return status_ == ScriptStatus::Failed;
-    }
-
-    [[nodiscard]] bool HasContext() const {
-        return das_ctx_ != nullptr;
     }
 
     //! Последняя попытка компиляции закончилась ошибкой. При успешной перезагрузке
@@ -165,10 +161,7 @@ public:
     //! контексте daScript в этот момент работает фоновый компилятор, а он не потокобезопасен.
     template <ScriptFunctionName Name, typename... Args>
     bool InvokeFunctionFast(Args&&... args) {
-        if (!IsReady())
-            return false;
-
-        auto* function = FindFunction<Name>();
+        auto* function = ReadyFunction<Name>();
         if (!function)
             return false;
 
@@ -180,10 +173,7 @@ public:
     //! Вызов с проверкой исключения: ошибка скрипта попадает в лог, а не роняет хост.
     template <ScriptFunctionName Name, typename... Args>
     bool InvokeFunctionSafe(Args&&... args) {
-        if (!IsReady())
-            return false;
-
-        auto* function = FindFunction<Name>();
+        auto* function = ReadyFunction<Name>();
         if (!function)
             return false;
 
@@ -197,15 +187,10 @@ public:
         // Callers of the render paths check only has_value(); the error is already reported
         // (loading is expected, a missing export is logged by FindFunction), so mark it
         // checked instead of tripping the debug "unchecked Error" assert on every frame.
-        if (!IsReady()) {
-            Error error(ErrorCode::EngineInternalError, eastl::string("scripts are not ready"));
-            error.Discard();
-            return std::unexpected(eastl::move(error));
-        }
-
-        auto* function = FindFunction<Name>();
+        const bool ready = IsReady();
+        auto* function = ready ? FindFunction<Name>() : nullptr;
         if (!function) {
-            Error error(ErrorCode::EngineInternalError, eastl::string(Name.c_str()));
+            Error error(ErrorCode::EngineInternalError, eastl::string(ready ? Name.c_str() : "scripts are not ready"));
             error.Discard();
             return std::unexpected(eastl::move(error));
         }
@@ -235,16 +220,27 @@ private:
         double wall_ms = 0.0;
     };
 
+    //! Откуда взялось поколение. Режим решает, откуда брать FileAccess, переживает ли
+    //! ошибка старое поколение и участвует ли хост-расширение в подмене контекста.
+    enum class CompileMode : uint8_t {
+        FirstLoad,
+        Retry,
+        Reload,
+    };
+
     //! Состояние одной фоновой компиляции. Живёт в shared_ptr: поток пула может закончить
     //! работу уже после того, как хост закрыл окно; деструктор ScriptSystem ждёт флаг done.
     struct AsyncCompileState;
 
     Result<CompiledScript> CompileMainScript(eastl::string_view path, bool use_module_cache,
                                              das::smart_ptr<das::FileAccess> file_access, CompileTiming& timing) const;
-    void StartCompile(bool hot_reload, bool fresh_file_access);
-    void InstallFirstLoad(CompiledScript&& compiled, eastl::string_view path, const CompileTiming& timing);
-    void InstallReload(CompiledScript&& compiled, const CompileTiming& timing);
-    void FailCompile(bool hot_reload, eastl::string_view message, const CompileTiming& timing);
+    void StartCompile(CompileMode mode, eastl::string before_hook_errors);
+    Result<void> CompileAndInstall(CompileMode mode, eastl::string before_hook_errors);
+    void InstallGeneration(CompiledScript&& compiled, CompileMode mode, const CompileTiming& timing,
+                           eastl::string before_hook_errors);
+    void FailCompile(CompileMode mode, eastl::string_view message, const CompileTiming& timing);
+    void MarkReady(const CompileTiming& timing);
+    eastl::string RunBeforeHooks();
     //! Вызывает все функции контекста с префиксом имени (их создают аннотации
     //! before_reload/after_reload). Исключение одной функции гасится, чтобы следующая
     //! выполнялась в чистом контексте; итог пишется в errors.
@@ -271,6 +267,11 @@ private:
         return cache.function;
     }
 
+    template <ScriptFunctionName Name>
+    das::SimFunction* ReadyFunction() {
+        return IsReady() ? FindFunction<Name>() : nullptr;
+    }
+
     template <typename... Args>
     bool InvokeSimFunctionSafe(das::SimFunction* function, const char* f_name, Args&&... args) {
         if constexpr (sizeof...(Args) == 0) {
@@ -281,7 +282,7 @@ private:
         }
 
         if (auto ex = das_ctx_->getException()) {
-            LogError(LogCategory::Script, "Скрипт упал в функции '{}': {}", f_name, ex);
+            LogError(LogCategory::Script, "Script failed in function '{}': {}", f_name, ex);
             return false;
         }
 
@@ -303,11 +304,9 @@ private:
     IScriptReloadExtension* reload_extension_ = nullptr;
 
     ScriptStatus status_ = ScriptStatus::Unloaded;
-    bool compiling_ = false;
     bool compile_error_ = false;
     eastl::string last_error_;
     double last_compile_ms_ = 0.0;
-    eastl::string pending_hook_errors_;
     std::shared_ptr<AsyncCompileState> async_;
 };
 

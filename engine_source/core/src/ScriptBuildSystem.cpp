@@ -9,7 +9,7 @@
 namespace tryengine::core {
 
 ScriptBuildSystem::ScriptBuildSystem(ScriptBuildConfig config) : config_(eastl::move(config)) {
-    TRY_ASSERT(config_.create_context, "Фабрика контекста должна быть задана!");
+    TRY_ASSERT(config_.create_context, "The context factory must be set");
 }
 
 ScriptBuildSystem::~ScriptBuildSystem() {
@@ -24,7 +24,7 @@ Result<void> ScriptBuildSystem::TestCompile(eastl::span<const uint8_t> data) {
 
     auto pak = DeserializeScriptPak(data);
     if (!pak.has_value())
-        return LogAndMakeError("Битый или несовместимый скрипт-пак");
+        return LogAndMakeError("Corrupted or incompatible script pak");
 
     auto access = das::make_smart<PackedFileAccess>(eastl::move(*pak));
     pak_entry_ = access->EntryPath();
@@ -35,25 +35,25 @@ Result<void> ScriptBuildSystem::TestCompile(eastl::span<const uint8_t> data) {
     const auto program = das::compileDaScript(pak_entry_.c_str(), access, tout, dummy_group, policies);
 
     if (!program)
-        return LogAndMakeError("Ошибка компиляции скрипта: {}", pak_entry_.c_str());
+        return LogAndMakeError("Script compilation failed: {}", pak_entry_.c_str());
     if (program->failed()) {
         for (const auto& error : program->errors)
             LogError(das::reportError(error.at, error.what, error.extra, error.fixme, error.cerr).c_str());
-        return LogAndMakeError("Ошибка компиляции скрипта: {}", pak_entry_.c_str());
+        return LogAndMakeError("Script compilation failed: {}", pak_entry_.c_str());
     }
 
     auto* new_ctx = config_.create_context(program->getContextStackSize());
 
     if (!program->simulate(*new_ctx, tout)) {
         delete new_ctx;
-        return LogAndMakeError("Ошибка симуляции контекста! {}", tout.c_str());
+        return LogAndMakeError("Context simulation failed: {}", tout.c_str());
     }
 
     if (das_ctx_)
         delete das_ctx_;
     das_ctx_ = new_ctx;
 
-    LogInfo(LogCategory::Script, "TestCompile {} успешно скомпилирован", pak_entry_.c_str());
+    LogInfo(LogCategory::Script, "TestCompile compiled {} successfully", pak_entry_.c_str());
 
     auto* function = das_ctx_->findFunction("TestTestTest");
     if (!function) {
@@ -78,11 +78,11 @@ Result<eastl::vector<uint8_t>> ScriptBuildSystem::BuildPak(eastl::string_view pa
     const auto program = das::compileDaScript(entry, build_file_access, tout, group, cop);
 
     if (!program)
-        return LogAndMakeError("BuildPak: ошибка компиляции {}", entry.c_str());
+        return LogAndMakeError("BuildPak: compilation failed: {}", entry.c_str());
     if (program->failed()) {
         for (const auto& error : program->errors)
             LogError(das::reportError(error.at, error.what, error.extra, error.fixme, error.cerr).c_str());
-        return LogAndMakeError("BuildPak: ошибка компиляции {}", entry.c_str());
+        return LogAndMakeError("BuildPak: compilation failed: {}", entry.c_str());
     }
 
     for (auto* mod : program->thisModuleGroup->getModules())
@@ -96,7 +96,7 @@ Result<eastl::vector<uint8_t>> ScriptBuildSystem::BuildPak(eastl::string_view pa
         if (!emitter_prog || emitter_prog->failed()) {
             for (const auto& error : emitter_prog->errors)
                 LogError(das::reportError(error.at, error.what, error.extra, error.fixme, error.cerr).c_str());
-            return LogAndMakeError("BuildPak: не удалось скомпилировать llvm_macro");
+            return LogAndMakeError("BuildPak: failed to compile llvm_macro");
         }
         extra_files.push_back(emitter);
         for (auto* mod : emitter_group.getModules())
@@ -106,7 +106,7 @@ Result<eastl::vector<uint8_t>> ScriptBuildSystem::BuildPak(eastl::string_view pa
 
     auto pak = CollectScriptPak(*build_file_access, *program->thisModuleGroup, entry, extra_files);
     if (!pak.has_value())
-        return LogAndMakeError("BuildPak: не удалось собрать файлы");
+        return LogAndMakeError("BuildPak: failed to collect files");
 
     return SerializeScriptPak(*pak);
 }

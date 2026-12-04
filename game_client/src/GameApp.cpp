@@ -36,7 +36,7 @@ namespace {
 Task<eastl::vector<uint8_t>> LoadScriptPak(AsyncFileManager& fm) {
     tryengine::Result<eastl::vector<uint8_t>> r = co_await ReadFullFileNonCopy(fm, "script_pak");
     if (!r.has_value())
-        co_return LogAndMakeError("Не удалось прочитать script_pak");
+        co_return LogAndMakeError("Failed to read script_pak");
 
     co_return eastl::move(*r);
 }
@@ -158,7 +158,7 @@ void GameApp::Run() {
             scripts_started_ = true;
             const double startup_ms =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - startup_begin_).count();
-            LogInfo(LogCategory::Script, "Игра готова за {:.1f} мс; скрипты готовы за {:.1f} мс", startup_ms,
+            LogInfo(LogCategory::Script, "Game ready in {:.1f} ms; scripts ready in {:.1f} ms", startup_ms,
                     script_system.LastCompileMs());
         }
 

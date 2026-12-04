@@ -74,7 +74,7 @@ ScriptReload* FindScriptReload(das::Context* ctx) {
 bool BindRequestReload(das::Context* ctx) {
     auto* reload = FindScriptReload(ctx);
     if (!reload) {
-        LogError(tryengine::core::LogCategory::Script, "RequestScriptReload: ScriptReload не зарегистрирован");
+        LogError(tryengine::core::LogCategory::Script, "RequestScriptReload: ScriptReload is not registered");
         return false;
     }
     reload->RequestReload();

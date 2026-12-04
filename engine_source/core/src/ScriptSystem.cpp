@@ -50,17 +50,18 @@ struct ScriptSystem::AsyncCompileState {
     std::mutex mutex;
     std::condition_variable cv;
     bool done = false;
-    bool hot_reload = false;
+    CompileMode mode = CompileMode::FirstLoad;
     eastl::string path;
+    eastl::string before_hook_errors;
     CompileTiming timing;
     std::optional<Result<CompiledScript>> result;
     std::chrono::steady_clock::time_point requested_at;
 };
 
 ScriptSystem::ScriptSystem(ScriptSystemConfig config) : config_(eastl::move(config)) {
-    TRY_ASSERT(config_.create_context, "Фабрика контекста должна быть задана!");
-    TRY_ASSERT(config_.register_modules, "Регистрация модулей должна быть задана!");
-    TRY_ASSERT(config_.create_file_access, "Фабрика FileAccess должна быть задана!");
+    TRY_ASSERT(config_.create_context, "The context factory must be set");
+    TRY_ASSERT(config_.register_modules, "Module registration must be set");
+    TRY_ASSERT(config_.create_file_access, "The FileAccess factory must be set");
 
     das::setDasRoot("./");
 
@@ -71,7 +72,7 @@ ScriptSystem::ScriptSystem(ScriptSystemConfig config) : config_(eastl::move(conf
     // для require_dynamic_modules: каждое поколение компилируется через свой FileAccess,
     // иначе кеш прочитанных файлов вернул бы старую версию скрипта.
     file_access_ = config_.create_file_access();
-    TRY_ASSERT(file_access_, "FileAccess не создан (битый пак?)");
+    TRY_ASSERT(file_access_, "FileAccess is not created (corrupted pak?)");
 
     // 3. Загрузка динамических модулей. dasLiveHost приложение регистрирует статически
     // (DAS::LiveHost): иначе в процессе оказались бы две копии live-хоста с разными
@@ -90,7 +91,7 @@ ScriptSystem::~ScriptSystem() {
     // Фоновая компиляция не должна пережить систему: она читает config_ и пишет в своё
     // состояние, но закрываться посреди неё процесс не имеет права.
     if (async_) {
-        LogInfo(LogCategory::Script, "Ожидание фоновой компиляции скриптов перед выходом");
+        LogInfo(LogCategory::Script, "Waiting for the background script compilation before shutdown");
         auto state = async_;
         std::unique_lock lock(state->mutex);
         state->cv.wait(lock, [&state] { return state->done; });
@@ -119,7 +120,7 @@ Result<ScriptSystem::CompiledScript> ScriptSystem::CompileMainScript(eastl::stri
     result.module_group = std::make_unique<das::ModuleGroup>();
 
     if (!file_access)
-        return LogAndMakeError("FileAccess не создан (битый пак?)");
+        return LogAndMakeError("FileAccess is not created (corrupted pak?)");
 
     if (config_.prepare_file_access)
         config_.prepare_file_access(*file_access);
@@ -154,7 +155,7 @@ Result<ScriptSystem::CompiledScript> ScriptSystem::CompileMainScript(eastl::stri
 
     if (!program) {
         finish_module_cache();
-        return LogAndMakeError("Ошибка компиляции скрипта (program == nullptr): {}", path.data());
+        return LogAndMakeError("Script compilation failed (program == nullptr): {}", path.data());
     }
 
     if (program->failed()) {
@@ -168,7 +169,7 @@ Result<ScriptSystem::CompiledScript> ScriptSystem::CompileMainScript(eastl::stri
             error_text.append(report.c_str(), report.size());
         }
         if (error_text.empty())
-            error_text = "Неизвестная ошибка компиляции";
+            error_text = "Unknown compilation error";
         return Error(ErrorCode::Unknown, eastl::move(error_text));
     }
 
@@ -183,12 +184,12 @@ Result<ScriptSystem::CompiledScript> ScriptSystem::CompileMainScript(eastl::stri
     const auto simulate_begin = std::chrono::steady_clock::now();
     auto* new_ctx = config_.create_context(program->getContextStackSize());
     if (!new_ctx)
-        return LogAndMakeError("Фабрика контекста вернула nullptr: {}", path.data());
+        return LogAndMakeError("The context factory returned nullptr: {}", path.data());
 
     if (!program->simulate(*new_ctx, tout)) {
         delete new_ctx;
         finish_module_cache();
-        return LogAndMakeError("Ошибка симуляции контекста! {}", tout.c_str());
+        return LogAndMakeError("Context simulation failed: {}", tout.c_str());
     }
     timing.simulate_ms = ElapsedMs(simulate_begin, std::chrono::steady_clock::now());
 
@@ -197,17 +198,16 @@ Result<ScriptSystem::CompiledScript> ScriptSystem::CompileMainScript(eastl::stri
     return result;
 }
 
-void ScriptSystem::StartCompile(bool hot_reload, bool fresh_file_access) {
-    TRY_ASSERT(!async_, "Фоновая компиляция уже идёт");
-    TRY_ASSERT(!compiling_, "Фоновая компиляция уже идёт");
+void ScriptSystem::StartCompile(CompileMode mode, eastl::string before_hook_errors) {
+    TRY_ASSERT(!async_, "A script compile is already running");
 
     auto state = std::make_shared<AsyncCompileState>();
-    state->hot_reload = hot_reload;
+    state->mode = mode;
     state->path = main_script_path_;
+    state->before_hook_errors = eastl::move(before_hook_errors);
     state->requested_at = std::chrono::steady_clock::now();
 
     async_ = state;
-    compiling_ = true;
     status_ = ScriptStatus::Compiling;
 
     // use_module_cache тот же, что у синхронного пути: у редактора он есть всегда (у него
@@ -217,14 +217,14 @@ void ScriptSystem::StartCompile(bool hot_reload, bool fresh_file_access) {
     // динамические модули; у игры его фабрика одноразовая — пак отдаётся по move).
     // Перезагрузке и повторной первой загрузке нужен свежий доступ, иначе кеш текста
     // вернул бы старую (сломанную) версию скрипта.
-    auto file_access = (das_ctx_ || fresh_file_access) ? config_.create_file_access() : file_access_;
+    auto file_access = (das_ctx_ || mode == CompileMode::Retry) ? config_.create_file_access() : file_access_;
     // daScriptEnvironment is TLS: the worker cannot see the module registry the main thread
     // initialized. Capture it here and bind it inside the job; without this the compiler
     // crashes in AstSerializer before the first module is parsed.
     auto* environment = das::daScriptEnvironment::getBound();
     const bool background = config_.post_background && environment != nullptr;
     if (config_.post_background && environment == nullptr)
-        LogError(LogCategory::Script, "daScriptEnvironment не привязан к главному потоку; компиляция пойдёт на нём");
+        LogError(LogCategory::Script, "daScriptEnvironment is not bound to the main thread; compiling on it");
 
     eastl::function<void()> work = [this, state, use_module_cache, file_access, environment, background]() {
         auto compile = [&]() {
@@ -246,7 +246,8 @@ void ScriptSystem::StartCompile(bool hot_reload, bool fresh_file_access) {
         }
     };
 
-    LogInfo(LogCategory::Script, "Скрипт {}: {}", state->path.c_str(), background ? "компиляция в фоне" : "компиляция");
+    LogInfo(LogCategory::Script, "Script '{}': {}", state->path.c_str(),
+            background ? "compiling in background" : "compiling on the main thread");
     if (background) {
         config_.post_background(eastl::move(work));
     } else {
@@ -258,43 +259,36 @@ void ScriptSystem::StartCompile(bool hot_reload, bool fresh_file_access) {
 }
 
 void ScriptSystem::LoadMainScriptAsync(eastl::string_view path) {
-    if (async_ || compiling_)
-        return LogError(LogCategory::Script, "Загрузка скрипта уже идёт");
+    if (async_ || status_ == ScriptStatus::Compiling)
+        return LogError(LogCategory::Script, "Script load is already running");
     if (das_ctx_)
-        return LogError(LogCategory::Script, "Главный скрипт уже загружен");
+        return LogError(LogCategory::Script, "The main script is already loaded");
     if (status_ == ScriptStatus::Failed)
-        return LogError(LogCategory::Script, "Движок заперт после ошибки загрузки скриптов");
+        return LogError(LogCategory::Script, "The engine is locked after a failed script load");
 
     main_script_path_.assign(path.data(), path.size());
-    StartCompile(/*hot_reload=*/false, /*fresh_file_access=*/false);
+    StartCompile(CompileMode::FirstLoad, {});
 }
 
 void ScriptSystem::ReloadMainScriptAsync() {
     if (!reload_extension_)
-        return LogError(LogCategory::Script, "Горячая перезагрузка не подключена");
+        return LogError(LogCategory::Script, "Hot reload is not connected");
     if (main_script_path_.empty() || !das_ctx_)
-        return LogError(LogCategory::Script, "Главный скрипт ещё не загружен");
-    if (async_ || compiling_)
-        return LogError(LogCategory::Script, "Горячая перезагрузка уже идёт");
+        return LogError(LogCategory::Script, "The main script is not loaded yet");
+    if (async_ || status_ == ScriptStatus::Compiling)
+        return LogError(LogCategory::Script, "Script reload is already running");
 
     // Снимок состояния делает старый контекст, пока он ещё цел. Хуки идут до компиляции,
     // чтобы ошибка разбора нового поколения не мешала сохранению состояния.
-    eastl::string hook_errors;
-    {
-        TRY_PROFILE_SCOPE("Script.Reload.BeforeHooks");
-        InvokeReloadHooks(das_ctx_, "__before_reload_", hook_errors);
-    }
-    pending_hook_errors_ = eastl::move(hook_errors);
-
-    StartCompile(/*hot_reload=*/true, /*fresh_file_access=*/false);
+    StartCompile(CompileMode::Reload, RunBeforeHooks());
 }
 
 bool ScriptSystem::RetryMainScriptAsync() {
-    if (status_ != ScriptStatus::Failed || async_ || compiling_)
+    if (status_ != ScriptStatus::Failed || async_)
         return false;
 
-    LogInfo(LogCategory::Script, "Скрипт {}: повторная компиляция", main_script_path_.c_str());
-    StartCompile(/*hot_reload=*/false, /*fresh_file_access=*/true);
+    LogInfo(LogCategory::Script, "Script '{}': retrying compilation", main_script_path_.c_str());
+    StartCompile(CompileMode::Retry, {});
     return true;
 }
 
@@ -310,12 +304,11 @@ void ScriptSystem::PollAsync() {
 
     auto state = eastl::move(async_);
     async_.reset();
-    compiling_ = false;
 
     auto result = eastl::move(*state->result);
     if (!result.has_value()) {
         eastl::string message(result.error().Message().data(), result.error().Message().size());
-        FailCompile(state->hot_reload, message, state->timing);
+        FailCompile(state->mode, message, state->timing);
         return;
     }
 
@@ -328,64 +321,51 @@ void ScriptSystem::PollAsync() {
 
     {
         TRY_PROFILE_SCOPE("Script.Install");
-        if (state->hot_reload)
-            InstallReload(eastl::move(*result), state->timing);
-        else
-            InstallFirstLoad(eastl::move(*result), state->path, state->timing);
+        InstallGeneration(eastl::move(*result), state->mode, state->timing, eastl::move(state->before_hook_errors));
     }
-    status_ = ScriptStatus::Ready;
-    compile_error_ = false;
-    last_error_.clear();
-    last_compile_ms_ = state->timing.wall_ms;
+    MarkReady(state->timing);
 }
 
-void ScriptSystem::FailCompile(bool hot_reload, eastl::string_view message, const CompileTiming& timing) {
+void ScriptSystem::FailCompile(CompileMode mode, eastl::string_view message, const CompileTiming& timing) {
     last_error_.assign(message.data(), message.size());
     compile_error_ = true;
     last_compile_ms_ = timing.wall_ms;
-    // Снимок, снятый [before_reload] перед неудачной попыткой, к следующей уже не относится.
-    pending_hook_errors_.clear();
 
-    if (hot_reload) {
+    if (mode == CompileMode::Reload) {
         // Старое поколение остаётся рабочим: ошибка перезагрузки не имеет права отнимать
         // у редактора уже работающий движок. Play при этом запрещён до успешной попытки.
         status_ = ScriptStatus::Ready;
         if (reload_extension_)
             reload_extension_->OnReloadFinished(false, last_error_);
-        LogError(LogCategory::Script, "Перезагрузка скриптов не удалась за {:.1f} мс: {}", timing.wall_ms, last_error_);
+        LogError(LogCategory::Script, "Script reload failed in {:.1f} ms: {}", timing.wall_ms, last_error_);
         return;
     }
 
     // Первая загрузка провалилась: контекста нет, движок заперт до перезапуска процесса.
     status_ = ScriptStatus::Failed;
-    LogError(LogCategory::Script, "Загрузка скриптов не удалась за {:.1f} мс: {}", timing.wall_ms, last_error_);
+    LogError(LogCategory::Script, "Script load failed in {:.1f} ms: {}", timing.wall_ms, last_error_);
 }
 
-void ScriptSystem::InstallFirstLoad(CompiledScript&& compiled, eastl::string_view path, const CompileTiming& timing) {
-    // Предыдущее поколение (если LoadMainScript зовут повторно) живёт до установки нового.
-    // Кеш объявлен первым: он переживает контекст, программу и группу модулей.
-    std::unique_ptr<das::ModuleFileCache> old_cache = eastl::move(module_cache_);
-    std::unique_ptr<das::Context> old_context(das_ctx_);
-    das::ProgramPtr old_program = eastl::move(program_);
-    std::unique_ptr<das::ModuleGroup> old_group = eastl::move(module_group_);
-
-    das_ctx_ = compiled.context.release();
-    revision_ = NextScriptRevision();
-    module_cache_ = eastl::move(compiled.module_cache);
-    program_ = eastl::move(compiled.program);
-    module_group_ = eastl::move(compiled.module_group);
-    main_script_path_.assign(path.data(), path.size());
-
-    old_context.reset();
-    old_program = nullptr;
-    old_group.reset();
-    old_cache.reset();
-
-    LogInfo(LogCategory::Script, "Скрипт {} загружен за {:.1f} мс (компиляция {:.1f}, симуляция {:.1f})", path.data(),
-            timing.wall_ms, timing.compile_ms, timing.simulate_ms);
+void ScriptSystem::MarkReady(const CompileTiming& timing) {
+    status_ = ScriptStatus::Ready;
+    compile_error_ = false;
+    last_error_.clear();
+    last_compile_ms_ = timing.wall_ms;
 }
 
-void ScriptSystem::InstallReload(CompiledScript&& compiled, const CompileTiming& timing) {
+eastl::string ScriptSystem::RunBeforeHooks() {
+    eastl::string errors;
+    {
+        TRY_PROFILE_SCOPE("Script.Reload.BeforeHooks");
+        InvokeReloadHooks(das_ctx_, "__before_reload_", errors);
+    }
+    return errors;
+}
+
+void ScriptSystem::InstallGeneration(CompiledScript&& compiled, CompileMode mode, const CompileTiming& timing,
+                                     eastl::string before_hook_errors) {
+    // Предыдущее поколение живёт до установки нового. Кеш объявлен первым: он переживает
+    // контекст, программу и группу модулей.
     std::unique_ptr<das::ModuleFileCache> old_cache = eastl::move(module_cache_);
     std::unique_ptr<das::Context> old_context(das_ctx_);
     das::ProgramPtr old_program = eastl::move(program_);
@@ -399,19 +379,19 @@ void ScriptSystem::InstallReload(CompiledScript&& compiled, const CompileTiming&
     program_ = eastl::move(compiled.program);
     module_group_ = eastl::move(compiled.module_group);
 
-    // Точки входа хоста повторяются на новом контексте: TimeInit/SetInputSource,
-    // подписки редактора, начальная сцена. [after_reload] затем возвращает состояние.
-    if (reload_extension_) {
-        TRY_PROFILE_SCOPE("Script.Reload.Reinit");
-        reload_extension_->ReinitializeContext(*this);
-    }
-    das_ctx_->restart();
+    if (mode == CompileMode::Reload) {
+        // Точки входа хоста повторяются на новом контексте: TimeInit/SetInputSource,
+        // подписки редактора, начальная сцена. [after_reload] затем возвращает состояние.
+        if (reload_extension_) {
+            TRY_PROFILE_SCOPE("Script.Reload.Reinit");
+            reload_extension_->ReinitializeContext(*this);
+        }
+        das_ctx_->restart();
 
-    eastl::string hook_errors = eastl::move(pending_hook_errors_);
-    pending_hook_errors_.clear();
-    {
-        TRY_PROFILE_SCOPE("Script.Reload.AfterHooks");
-        InvokeReloadHooks(das_ctx_, "__after_reload_", hook_errors);
+        {
+            TRY_PROFILE_SCOPE("Script.Reload.AfterHooks");
+            InvokeReloadHooks(das_ctx_, "__after_reload_", before_hook_errors);
+        }
     }
 
     // Старое поколение уходит последним: его контекст ссылается на программу и модули,
@@ -421,14 +401,19 @@ void ScriptSystem::InstallReload(CompiledScript&& compiled, const CompileTiming&
     old_group.reset();
     old_cache.reset();
 
+    if (mode != CompileMode::Reload) {
+        LogInfo(LogCategory::Script, "Script '{}' loaded in {:.1f} ms (compile {:.1f}, simulate {:.1f})",
+                main_script_path_.c_str(), timing.wall_ms, timing.compile_ms, timing.simulate_ms);
+        return;
+    }
+
     if (reload_extension_)
-        reload_extension_->OnReloadFinished(true, hook_errors);
+        reload_extension_->OnReloadFinished(true, before_hook_errors);
 
-    LogInfo(LogCategory::Script, "Скрипты перезагружены за {:.1f} мс (компиляция {:.1f}, симуляция {:.1f})",
-            timing.wall_ms, timing.compile_ms, timing.simulate_ms);
-
-    if (!hook_errors.empty())
-        LogError(LogCategory::Script, "Перезагрузка скриптов завершилась с ошибками: {}", hook_errors);
+    LogInfo(LogCategory::Script, "Script reloaded in {:.1f} ms (compile {:.1f}, simulate {:.1f})", timing.wall_ms,
+            timing.compile_ms, timing.simulate_ms);
+    if (!before_hook_errors.empty())
+        LogError(LogCategory::Script, "Script reloaded with errors: {}", before_hook_errors);
 }
 
 bool ScriptSystem::InvokeReloadHooks(das::Context* ctx, const char* prefix, eastl::string& errors) {
@@ -452,7 +437,7 @@ bool ScriptSystem::InvokeReloadHooks(das::Context* ctx, const char* prefix, east
 
         ctx->evalWithCatch(function, nullptr);
         if (const char* ex = ctx->getException()) {
-            LogError(LogCategory::Script, "Хук перезагрузки '{}' упал: {}", function->name, ex);
+            LogError(LogCategory::Script, "Reload hook '{}' failed: {}", function->name, ex);
             if (!errors.empty())
                 errors += "\n";
             errors += function->name;
@@ -466,63 +451,43 @@ bool ScriptSystem::InvokeReloadHooks(das::Context* ctx, const char* prefix, east
 }
 
 Result<void> ScriptSystem::LoadMainScript(eastl::string_view path) {
-    if (async_ || compiling_)
-        return LogAndMakeError("Загрузка скрипта уже идёт");
+    if (async_ || status_ == ScriptStatus::Compiling)
+        return LogAndMakeError("Script load is already running");
 
-    CompileTiming timing;
-    const auto begin = std::chrono::steady_clock::now();
-    auto compiled = CompileMainScript(path, /*use_module_cache=*/reload_extension_ != nullptr, file_access_, timing);
-    if (!compiled.has_value()) {
-        timing.wall_ms = ElapsedMs(begin, std::chrono::steady_clock::now());
-        eastl::string message(compiled.error().Message().data(), compiled.error().Message().size());
-        FailCompile(/*hot_reload=*/false, message, timing);
-        return std::unexpected(std::move(compiled.error()));
-    }
-
-    timing.wall_ms = ElapsedMs(begin, std::chrono::steady_clock::now());
-    if (compile_error_)
-        LogHistory::instance().clear();
-    InstallFirstLoad(eastl::move(*compiled), path, timing);
-    status_ = ScriptStatus::Ready;
-    compile_error_ = false;
-    last_error_.clear();
-    last_compile_ms_ = timing.wall_ms;
-    return {};
+    main_script_path_.assign(path.data(), path.size());
+    return CompileAndInstall(CompileMode::FirstLoad, {});
 }
 
 Result<void> ScriptSystem::ReloadMainScript() {
     if (!reload_extension_)
-        return LogAndMakeError("Горячая перезагрузка не подключена");
+        return LogAndMakeError("Hot reload is not connected");
     if (main_script_path_.empty() || !das_ctx_)
-        return LogAndMakeError("Главный скрипт ещё не загружен");
-    if (async_ || compiling_)
-        return LogAndMakeError("Горячая перезагрузка уже идёт");
+        return LogAndMakeError("The main script is not loaded");
+    if (async_ || status_ == ScriptStatus::Compiling)
+        return LogAndMakeError("Script reload is already running");
 
-    eastl::string hook_errors;
-    {
-        TRY_PROFILE_SCOPE("Script.Reload.BeforeHooks");
-        InvokeReloadHooks(das_ctx_, "__before_reload_", hook_errors);
-    }
-    pending_hook_errors_ = eastl::move(hook_errors);
+    return CompileAndInstall(CompileMode::Reload, RunBeforeHooks());
+}
 
+Result<void> ScriptSystem::CompileAndInstall(CompileMode mode, eastl::string before_hook_errors) {
     CompileTiming timing;
     const auto begin = std::chrono::steady_clock::now();
+    auto file_access = mode == CompileMode::FirstLoad ? file_access_ : config_.create_file_access();
     auto compiled =
-        CompileMainScript(main_script_path_, /*use_module_cache=*/true, config_.create_file_access(), timing);
+        CompileMainScript(main_script_path_, /*use_module_cache=*/reload_extension_ != nullptr, file_access, timing);
     timing.wall_ms = ElapsedMs(begin, std::chrono::steady_clock::now());
+
     if (!compiled.has_value()) {
-        eastl::string message(compiled.error().Message().data(), compiled.error().Message().size());
-        FailCompile(/*hot_reload=*/true, message, timing);
-        return std::unexpected(std::move(compiled.error()));
+        Error error = eastl::move(compiled.error());
+        eastl::string message(error.Message().data(), error.Message().size());
+        FailCompile(mode, message, timing);
+        return std::unexpected(eastl::move(error));
     }
 
     if (compile_error_)
         LogHistory::instance().clear();
-    InstallReload(eastl::move(*compiled), timing);
-    status_ = ScriptStatus::Ready;
-    compile_error_ = false;
-    last_error_.clear();
-    last_compile_ms_ = timing.wall_ms;
+    InstallGeneration(eastl::move(*compiled), mode, timing, eastl::move(before_hook_errors));
+    MarkReady(timing);
     return {};
 }
 

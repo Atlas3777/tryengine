@@ -82,7 +82,7 @@ Result<ScriptPak> CollectScriptPak(das::FileAccess& access, das::ModuleGroup& gr
 
         das::FileInfo* info = access.getFileInfo(name);
         if (!info)
-            return LogAndMakeError("CollectScriptPak: не удалось прочитать '{}'", name.c_str());
+            return LogAndMakeError("CollectScriptPak: failed to read '{}'", name.c_str());
 
         const char* src = nullptr;
         uint32_t len = 0;
@@ -92,7 +92,6 @@ Result<ScriptPak> CollectScriptPak(das::FileAccess& access, das::ModuleGroup& gr
         f.name = eastl::move(pak_name);
         f.data.assign(reinterpret_cast<const uint8_t*>(src), reinterpret_cast<const uint8_t*>(src) + len);
 
-        LogInfo("Collect f.name: {}", f.name);
         pak.files.push_back(eastl::move(f));
     }
     return pak;
@@ -131,9 +130,6 @@ das::ModuleInfo PackedFileAccess::getModuleInfo(const das::string& req, const da
                 break;
             }
     }
-
-    // LogInfo("info.moduleName = {}", mod_name.c_str());
-    // LogInfo("info.fileName = {}", paths_[pick].c_str());
 
     info.moduleName = mod_name.c_str();
     info.fileName = paths_[pick].c_str();
