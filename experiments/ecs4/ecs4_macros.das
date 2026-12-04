@@ -915,6 +915,8 @@ class ScriptMacro : AstStructureAnnotation {
         var setFns : array<string>
         var delFns : array<string>
         var inits : array<ExpressionPtr>
+        var origNames : array<string>
+        var fieldTypes : array<TypeDeclPtr>
         for (idx in range(length(st.fields))) {
             let ft = st.fields[idx]._type.baseType
             if (st.fields[idx].name == "entity" || ft == Type.tFunction || ft == Type.tLambda || ft == Type.autoinfer) continue
@@ -957,8 +959,31 @@ class ScriptMacro : AstStructureAnnotation {
             setFns |> push(setFn)
             delFns |> push(delFn)
             inits |> push(initExpr)
+            origNames |> push(fieldName)
+            fieldTypes |> push(clone_type(ftype))
             fieldsToRemove |> push(idx)
         }
+        // The document payload: the original fields, not the generated components. A script
+        // block is saved as `script Door { open: true, locked: false }`, so the data struct
+        // must keep the authoring names.
+        var dataSt <- new Structure(name := "{st.name}__Data", at = st.at)
+        if (empty(origNames)) {
+            dataSt.fields |> resize(1)
+            dataSt.fields[0].name := "pad"
+            dataSt.fields[0]._type = qmacro_type(type<uint8>)
+            dataSt.fields[0].init = qmacro(uint8(0))
+            dataSt.fields[0].at = st.at
+        } else {
+            for (i in range(length(origNames))) {
+                let fi = length(dataSt.fields)
+                dataSt.fields |> resize(fi + 1)
+                dataSt.fields[fi].name := origNames[i]
+                dataSt.fields[fi]._type = clone_type(fieldTypes[i])
+                dataSt.fields[fi].at = st.at
+            }
+        }
+        st._module |> add_structure(dataSt)
+
         for (k in range(length(fieldsToRemove))) {
             let idx = fieldsToRemove[length(fieldsToRemove) - 1 - k]
             st.fields |> erase(idx)
@@ -1078,6 +1103,48 @@ class ScriptMacro : AstStructureAnnotation {
         fnHasTyped.body |> force_at(st.at)
         if (!AddGenerated(st._module, fnHasTyped, errors)) return false
 
+        // Script block: Save reads the fields into `<Script>__Data`, Load attaches the script
+        // and writes the block back. The document layer stores the data struct, not the
+        // generated `Script__field` components.
+        var saveStmts : array<ExpressionPtr>
+        var loadStmts : array<ExpressionPtr>
+        for (i in range(length(origNames))) {
+            let fieldName = origNames[i]
+            saveStmts |> push(qmacro_block() {
+                d.$f(fieldName) := s.$f(fieldName);
+            })
+            if (gcFlags[i]) {
+                // A non-POD getter returns a clone, so `s.field := value` would write into
+                // that temporary. The generated setter writes the side table directly.
+                loadStmts |> push(qmacro_block() {
+                    $c(setFns[i])(eid, clone(d.$f(fieldName)));
+                })
+            } else {
+                loadStmts |> push(qmacro_block() {
+                    s.$f(fieldName) := d.$f(fieldName);
+                })
+            }
+        }
+        var fnSave = qmacro_function("Save{st.name}") $(eid : ecs4::Entity) : int {
+            var d <- default<$t(dataSt)>
+            var s = ecs4::MakeRef(eid, type<$t(st)>)
+            $b(saveStmts)
+            return <- d
+        }
+        fnSave.result = qmacro_type(type<$t(dataSt)>)
+        fnSave.flags.generated = true
+        fnSave.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnSave, errors)) return false
+
+        var fnLoad = qmacro_function("Load{st.name}") $(eid : ecs4::Entity; d : $t(dataSt)) : void {
+            $c("Attach{st.name}")(eid)
+            var s = ecs4::MakeRef(eid, type<$t(st)>)
+            $b(loadStmts)
+        }
+        fnLoad.flags.generated = true
+        fnLoad.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnLoad, errors)) return false
+
         // Destroy path: erase side tables only; ecs4_destroy removes the whole row in one
         // operation, so POD fields must not be removed one by one here.
         var cleanupStmts : array<ExpressionPtr>
@@ -1121,7 +1188,7 @@ class ScriptMacro : AstStructureAnnotation {
                     $c("Cleanup{st.name}")(eid)
                 }, @(from : ecs4::Entity; to : ecs4::Entity) {
                     $c("Copy{st.name}")(from, to)
-                })
+                }, $v(string(st.name)), ecs4::ecs4_hash(type<$t(dataSt)>))
         }
         fnReg.flags.generated = true
         fnReg.flags.init = true

@@ -775,6 +775,48 @@ add(turret, Health(hp = 200))
 3. **Прямое чтение поля.** `get(other, type<Door__open>)`. Это разрешено, но это
    связность: поле становится частью контракта. Использовать точечно.
 
+### 3.6 Скрипт в документе: блок с полями
+
+Компонент — это структура, имени у него нет; `%ecs~("name", type<T>)` не используется.
+Скрипт в сцене/префабе — блок с полями, а не набор сгенерированных `S__field`:
+
+```text
+script Door {
+    open: true
+    locked: false
+    title: "front door"
+    tags: ["a", "b"]
+}
+```
+
+`[Script]` генерирует `Door__Data` (исходные поля, без `entity` и методов) и пару:
+
+```das
+var block <- SaveDoor(eid)      // Door__Data
+LoadDoor(eid, block)            // AttachDoor + запись полей
+```
+
+* `Save` читает поля в `Door__Data`; `Load` сначала `Attach<S>` (маркер, дефолты, `uses`),
+  затем пишет значения. Для non-POD полей используется сгенерированный setter: getter
+  возвращает копию, и `s.field := ...` писал бы в неё;
+* маркеры и `S__field`-компоненты в документ не попадают — это внутренности скрипта;
+* порядок скриптов в файле = порядок `Attach`, он важен для колбэков;
+* `ScriptRecord.data_name`/`data_hash` дают документу имя блока и тип данных;
+* `uses`-компоненты — обычные компоненты узла, не часть блока; `WorldTransform`/
+  `PhysicsBody` transient и не пишутся.
+
+### 3.7 Сцена и префаб — один формат
+
+Документ — дерево узлов в pre-order: `parent` (локальный индекс), компоненты по имени
+структуры, блоки скриптов. Сцена и префаб — один шаблон; разница только в том, что префаб
+помечается `Prefab` и может быть инстансирован через `IsA`, а сцена применяется к миру.
+Спавн — `BulkSpawn` + байты компонентов по хэшу типа + `ChildOf` + `Attach` скриптов;
+`WorldTransform` считает система после спавна. `Relationship` с `first_child/prev/next` не
+нужен: родитель и порядок — в паре `ChildOf` и её значении `index`.
+
+Это план следующего шага; в `experiments/ecs4` пока есть только runtime-половина —
+`ChildOf`/`IsA`/`Instantiate` и блок скрипта.
+
 ---
 
 ## 4. События и реактивность
@@ -1595,6 +1637,7 @@ OK gen 0x1 -> 0x2
 | порядок скриптов | `ScriptsOn` в порядке `attach`; обработчики события и pair/change-колбэки идут в этом порядке |
 | колбэки отношений | `[on_pair(ChildOf, added/removed)]`, `PairEvent` обеим сторонам, на барьере; каскадный destroy подавляет |
 | изменение компонента | `[on_change(Health)]`, dirty-очередь, coalescing, `memcmp`-отсев, на барьере; первый `add` не уведомляет |
+| блок скрипта | `Save<S>`/`Load<S>` и `<S>__Data`; маркеры/поля-компоненты в документ не попадают, порядок attach сохраняется |
 | встроенный `ChildOf` | `AddChild`/`ChildrenOf` (index в значении пары), `MoveChild`, `RootOf`/`DepthOf`, BFS `ForEachDescendant`, `GetTargetFor` |
 | масса отношений | `RemoveAllOn`/`RemoveAllPairsTo`/`RemoveAllPairs`/`DeleteWith`/`DeleteWithScript`/`RemoveAll` |
 | bulk | `BulkSpawn` + `BulkAdd`/`BulkRemove` переносят строки одного архетипа одним проходом |

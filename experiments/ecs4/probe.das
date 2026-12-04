@@ -249,6 +249,22 @@ def main() : int {
         return 1
     }
 
+    // ---- script block: `script Door { open, locked, title, tags }` ----
+    var doorBlock <- SaveDoor(eid)
+    let restored = Spawn()
+    LoadDoor(restored, doorBlock)
+    var restoredRef = MakeRef(restored, type<Door>)
+    if (!restoredRef.open || restoredRef.locked || restoredRef.title != "front door"
+        || length(restoredRef.tags) != 2 || restoredRef.tags[0] != "a") {
+        print("FAIL: script block round-trip open={restoredRef.open} locked={restoredRef.locked} title='{restoredRef.title}' tags={length(restoredRef.tags)} block='{doorBlock.title}' blockTags={length(doorBlock.tags)}\n")
+        return 1
+    }
+    if (ecs4::ScriptName(ecs4::ecs4_hash(type<Door>)) != "Door"
+        || ecs4::ScriptDataHash(ecs4::ecs4_hash(type<Door>)) == 0ul) {
+        print("FAIL: script block metadata\n")
+        return 1
+    }
+
     // ---- relationships: pairs `(Relationship, target)`, flecs style ----
     let bob = Spawn()
     let apples = Spawn()

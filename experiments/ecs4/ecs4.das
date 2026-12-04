@@ -1496,13 +1496,16 @@ def IsAlive(eid : Entity) : bool {
 
 struct ScriptRecord {
     //! One script type: its type hash, marker, attach (marker + default fields + uses),
-    //! full detach, fast cleanup and a copy of its non-POD field tables.
-    script  : uint64
-    marker  : uint64
-    attach  : lambda<(eid : Entity) : void>
-    detach  : lambda<(eid : Entity) : void>
-    cleanup : lambda<(eid : Entity) : void>
-    copy    : lambda<(from : Entity; to : Entity) : void>
+    //! full detach, fast cleanup, a copy of its non-POD field tables and the block payload
+    //! the document layer stores (`<Script>__Data`: the original fields, not the components).
+    script    : uint64
+    marker    : uint64
+    attach    : lambda<(eid : Entity) : void>
+    detach    : lambda<(eid : Entity) : void>
+    cleanup   : lambda<(eid : Entity) : void>
+    copy      : lambda<(from : Entity; to : Entity) : void>
+    data_name : string
+    data_hash : uint64
 }
 
 struct HandlerRecord {
@@ -1539,11 +1542,26 @@ var g_events : array<EventRecord>
 
 def RegisterScript(script : uint64; marker : uint64; attach : lambda<(eid : Entity) : void>;
                    detach : lambda<(eid : Entity) : void>; cleanup : lambda<(eid : Entity) : void>;
-                   copy : lambda<(from : Entity; to : Entity) : void>) {
+                   copy : lambda<(from : Entity; to : Entity) : void>; data_name : string;
+                   data_hash : uint64) {
     //! Called from a generated [init] of every [Script].
     g_scripts |> push(ScriptRecord(script = script, marker = marker, attach = attach,
-        detach = detach, cleanup = cleanup, copy = copy))
+        detach = detach, cleanup = cleanup, copy = copy, data_name = data_name, data_hash = data_hash))
     g_script_markers[script] = marker
+}
+
+def public ScriptName(script : uint64) : string {
+    for (r in g_scripts) {
+        if (r.script == script) return r.data_name
+    }
+    return ""
+}
+
+def public ScriptDataHash(script : uint64) : uint64 {
+    for (r in g_scripts) {
+        if (r.script == script) return r.data_hash
+    }
+    return 0ul
 }
 
 def public RegisterScriptUses(script : uint64; fn : lambda<(eid : Entity) : void>) {
