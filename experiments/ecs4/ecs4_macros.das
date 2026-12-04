@@ -1052,6 +1052,32 @@ class ScriptMacro : AstStructureAnnotation {
         fnDetach.body |> force_at(st.at)
         if (!AddGenerated(st._module, fnDetach, errors)) return false
 
+        // Typed composition: `Attach(eid, type<Door>)`, `Detach`, `HasScript` overloads let
+        // generic code attach scripts without knowing the generated `AttachDoor` name.
+        var fnAttachTyped = qmacro_function("Attach") $(eid : ecs4::Entity; t : type<$t(st)>) : void {
+            $c("Attach{st.name}")(eid)
+        }
+        fnAttachTyped.flags.generated = true
+        fnAttachTyped.moreFlags.mustInline = true
+        fnAttachTyped.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnAttachTyped, errors)) return false
+
+        var fnDetachTyped = qmacro_function("Detach") $(eid : ecs4::Entity; t : type<$t(st)>) : void {
+            $c("Detach{st.name}")(eid)
+        }
+        fnDetachTyped.flags.generated = true
+        fnDetachTyped.moreFlags.mustInline = true
+        fnDetachTyped.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnDetachTyped, errors)) return false
+
+        var fnHasTyped = qmacro_function("HasScript") $(eid : ecs4::Entity; t : type<$t(st)>) : bool {
+            return ecs4::HasScript(eid, ecs4::ecs4_hash(type<$t(st)>))
+        }
+        fnHasTyped.flags.generated = true
+        fnHasTyped.moreFlags.mustInline = true
+        fnHasTyped.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnHasTyped, errors)) return false
+
         // Destroy path: erase side tables only; ecs4_destroy removes the whole row in one
         // operation, so POD fields must not be removed one by one here.
         var cleanupStmts : array<ExpressionPtr>

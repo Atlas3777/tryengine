@@ -1596,6 +1596,15 @@ def ScriptsOn(eid : Entity) : array<uint64> {
     return <- res
 }
 
+def public DetachScriptByHash(e : Entity; script : uint64) {
+    for (r in g_scripts) {
+        if (r.script == script) {
+            r.detach |> invoke(e)
+            return
+        }
+    }
+}
+
 def private ClearScriptsOn(eid : Entity) {
     g_scripts_on |> erase(uint64(*eid))
 }
@@ -1796,7 +1805,7 @@ def public RunFrameSystems() {
     }
 }
 
-def HasHash(eid : Entity; hash : uint64) : bool {
+def public HasHash(eid : Entity; hash : uint64) : bool {
     //! True when the entity has the component type with this hash.
     if (!ecs_is_alive(eid)) return false
     let slot = ecs_entity_index(eid)
@@ -1805,7 +1814,7 @@ def HasHash(eid : Entity; hash : uint64) : bool {
     return ecs4_column_index(arch, hash) >= 0
 }
 
-def HasScript(eid : Entity; script : uint64) : bool {
+def public HasScript(eid : Entity; script : uint64) : bool {
     if (!key_exists(g_script_markers, script)) return false
     return HasHash(eid, g_script_markers[script])
 }

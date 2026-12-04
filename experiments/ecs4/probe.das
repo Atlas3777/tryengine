@@ -1006,6 +1006,19 @@ def main() : int {
         return 1
     }
 
+    // ---- typed script composition: Attach(eid, type<S>) ----
+    let typedScript = Spawn()
+    Attach(typedScript, type<PrefabTag>)
+    if (!HasScript(typedScript, type<PrefabTag>)) {
+        print("FAIL: typed Attach\n")
+        return 1
+    }
+    Detach(typedScript, type<PrefabTag>)
+    if (HasScript(typedScript, type<PrefabTag>)) {
+        print("FAIL: typed Detach\n")
+        return 1
+    }
+
     // ---- type-entity targets and oneof ----
     let door = Spawn()
     let healthType = ecs4::TypeEntity(type<Health>)
