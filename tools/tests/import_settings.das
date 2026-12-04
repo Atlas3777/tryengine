@@ -144,6 +144,7 @@ def main() : int {
     // The form itself: every type renders without a duplicate widget path, and a click on the
     // enum combo writes the value back (the regression this check exists for).
     CreateContext(null)
+    DisableIniPersistence()
     imgui_headless_init_fonts()
     imgui_headless_set_display_size(520.0f, 320.0f)
     RenderForm(g_texture, 3)

@@ -40,6 +40,8 @@ public:
         TextureSampler gpu_texture{};
         gpu_texture.allocator_cache = allocator;
         gpu_texture.device_cache = device;
+        gpu_texture.width = header.width;
+        gpu_texture.height = header.height;
 
         // 1. Создание Vulkan Image
         VkImageCreateInfo image_info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};

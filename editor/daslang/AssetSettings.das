@@ -18,6 +18,7 @@ module AssetSettings shared public
 
 require tryengine/Profiling
 require tryeditor/AssetBrowser
+require tryeditor/AssetPreview
 require tryeditor/ImportSettings
 require TryEditor
 require math
@@ -115,6 +116,12 @@ def public DrawAssetSettings() {
                 ReloadMeta(selection.path)
             }
 
+            // Every selected file gets a preview, not only the ones whose .meta expands into
+            // the form: a scene or a material answers here too.
+            DrawAssetPreview(selection.path, selection.ext, selection.guid, selection.serial,
+                             float2(max(1.0f, GetContentRegionAvail().x), 150.0f))
+            separator()
+
             if (!g_has_meta) {
                 text("No .meta: an authoritative file (content/data) has no import settings.")
             } elif (!empty(g_load_error)) {
@@ -160,6 +167,11 @@ def public DrawAssetSettings() {
 
                 if (dirty) {
                     text_disabled(ASSET_SETTINGS_DIRTY, (text = "unsaved changes"))
+                    let importer = g_meta.header.importer_type
+                    if (importer == "TextureImporter" || importer == "FontImporter") {
+                        text_disabled(ASSET_SETTINGS_PREVIEW_STALE,
+                                      (text = "the preview shows the last import: Save & Reimport to update it"))
+                    }
                 }
             }
 

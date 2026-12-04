@@ -254,6 +254,12 @@ struct TextureSampler {
     VkSampler sampler = VK_NULL_HANDLE;
     uint32_t heap_index = 0xFFFFFFFFu;
 
+    // Размер сэмплируемого mip-уровня: это результат импорта, а не исходника. Редактор
+    // вписывает превью ассета в свой бокс по этим числам, поэтому max_size виден в панели
+    // ровно таким, каким его видит рантайм.
+    uint32_t width = 0;
+    uint32_t height = 0;
+
     TextureSampler() = default;
 
     // Запрет копирования
@@ -277,6 +283,8 @@ struct TextureSampler {
             view = std::exchange(other.view, VK_NULL_HANDLE);
             sampler = std::exchange(other.sampler, VK_NULL_HANDLE);
             heap_index = std::exchange(other.heap_index, 0xFFFFFFFFu);
+            width = std::exchange(other.width, 0u);
+            height = std::exchange(other.height, 0u);
         }
         return *this;
     }

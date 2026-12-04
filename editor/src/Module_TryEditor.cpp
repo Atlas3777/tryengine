@@ -148,19 +148,19 @@ void WaitForFileHandle(tryengine::resources::AsyncFileManager& file_manager, try
 bool BuildScriptPak(const char* entry_path, const char* output_path, das::Context* ctx) {
     auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
     if (!try_ctx || !entry_path || !output_path) {
-        LogError("BuildScriptPak: некорректный контекст или путь");
+        LogError("BuildScriptPak: invalid context or path");
         return false;
     }
 
     auto* build_system = try_ctx->engine.TryGet<tryengine::core::ScriptBuildSystem>();
     if (!build_system) {
-        LogError("BuildScriptPak: ScriptBuildSystem не зарегистрирован");
+        LogError("BuildScriptPak: ScriptBuildSystem is not registered");
         return false;
     }
 
     auto bytes = build_system->BuildPak(entry_path);
     if (!bytes.has_value()) {
-        LogError("BuildScriptPak: не удалось собрать '{}'", entry_path);
+        LogError("BuildScriptPak: failed to build '{}'", entry_path);
         return false;
     }
 
@@ -168,17 +168,17 @@ bool BuildScriptPak(const char* entry_path, const char* output_path, das::Contex
     auto handle =
         file_manager.WriteChunkAsyncCopy(output_path, eastl::span<const uint8_t>(bytes->data(), bytes->size()));
     if (!handle.IsValid()) {
-        LogError("BuildScriptPak: не удалось начать запись '{}'", output_path);
+        LogError("BuildScriptPak: failed to start writing '{}'", output_path);
         return false;
     }
 
     WaitForFileHandle(file_manager, handle);
     if (handle.IsFailed()) {
-        LogError("BuildScriptPak: ошибка записи '{}'", output_path);
+        LogError("BuildScriptPak: write failed for '{}'", output_path);
         return false;
     }
 
-    LogInfo(LogCategory::Script, "script_pak собран: {}", output_path);
+    LogInfo(LogCategory::Script, "script_pak built: {}", output_path);
     return true;
 }
 
@@ -196,20 +196,20 @@ bool ScriptsHealthy(das::Context* ctx) {
 bool TestCompileScriptPak(const das::TArray<uint8_t>& data, das::Context* ctx) {
     auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
     if (!try_ctx) {
-        LogError("TestCompileScriptPak: некорректный контекст");
+        LogError("TestCompileScriptPak: invalid context");
         return false;
     }
 
     auto* build_system = try_ctx->engine.TryGet<tryengine::core::ScriptBuildSystem>();
     if (!build_system) {
-        LogError("TestCompileScriptPak: ScriptBuildSystem не зарегистрирован");
+        LogError("TestCompileScriptPak: ScriptBuildSystem is not registered");
         return false;
     }
 
     const auto* bytes = reinterpret_cast<const uint8_t*>(data.data);
     const auto result = build_system->TestCompile(eastl::span<const uint8_t>(bytes, data.size));
     if (!result.has_value()) {
-        LogError("TestCompileScriptPak: тест-компиляция не прошла");
+        LogError("TestCompileScriptPak: test compilation failed");
         return false;
     }
     return true;
@@ -410,9 +410,29 @@ char* GetAssetSourcePath(uint64_t guid, das::Context* ctx, das::LineInfoArg* at)
     return ctx->allocateString(path.c_str(), path.size(), at);
 }
 
+namespace {
+
+// Дескриптор ImGui для уже загруженной картинки: общий путь для превью текстуры и атласа
+// шрифта. Наборы выдаёт ImGuiPass из своего пула и держит не больше 16 превью, поэтому
+// панель рисует один ассет за кадр, а не список миниатюр.
+void* PreviewTextureDescriptor(tryeditor::TryEditorContext& try_ctx, uint64_t guid, VkImageView view,
+                               VkSampler sampler) {
+    if (view == VK_NULL_HANDLE)
+        return nullptr;
+    if (!try_ctx.engine.TryGet<tryeditor::EditorRender>())
+        return nullptr;
+    auto* pass = try_ctx.engine.Get<tryengine::graphics::RenderGraph>().Get<tryeditor::ImGuiPass>(
+        tryeditor::EditorRender::kEditorScope);
+    if (!pass)
+        return nullptr;
+    return reinterpret_cast<void*>(pass->GetAssetTexture(guid, view, sampler));
+}
+
+}  // namespace
+
 // Дескриптор ImGui для превью текстуры-ассета. 0 — текстура ещё не загружена (запрос
-// поставлен). Превью нужно панели материала: guid в поле textures — не то, что человек
-// может проверить глазами.
+// поставлен). Превью нужно панели материала и Import Settings: guid в поле textures или
+// в .meta — не то, что человек может проверить глазами.
 void* GetTexturePreview(uint64_t texture_guid, das::Context* ctx) {
     auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
     if (!try_ctx || texture_guid == 0)
@@ -429,15 +449,96 @@ void* GetTexturePreview(uint64_t texture_guid, das::Context* ctx) {
         }
         return 0;
     }
+    return PreviewTextureDescriptor(*try_ctx, texture_guid, texture->view, texture->sampler);
+}
 
-    auto* render = try_ctx->engine.TryGet<tryeditor::EditorRender>();
-    if (!render)
+// Превью атласа шрифта: FontLoader кладёт атлас в тот же TextureSampler, поэтому рисуется
+// он тем же путём, что и текстура. Атлас — результат настроек запекания (em size, padding,
+// размер полотна, диапазоны), так что Import Settings видит, что получилось у FontBaker.
+void* GetFontPreview(uint64_t font_guid, das::Context* ctx) {
+    auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    if (!try_ctx || font_guid == 0)
         return 0;
-    auto& rg = try_ctx->engine.Get<tryengine::graphics::RenderGraph>();
-    auto* pass = rg.Get<tryeditor::ImGuiPass>(tryeditor::EditorRender::kEditorScope);
-    if (!pass)
+    auto* res_manager = try_ctx->engine.TryGet<tryengine::resources::ResourceManager>();
+    if (!res_manager)
         return 0;
-    return reinterpret_cast<void*>(pass->GetAssetTexture(texture_guid, texture->view, texture->sampler));
+
+    auto* font = res_manager->GetPointerExplicit<tryengine::graphics::Font>(font_guid);
+    if (!font) {
+        if (!res_manager->IsLoading<tryengine::graphics::Font>(font_guid) &&
+            !res_manager->IsFailed<tryengine::graphics::Font>(font_guid)) {
+            res_manager->RequestLoad<tryengine::graphics::Font>(font_guid);
+        }
+        return 0;
+    }
+    return PreviewTextureDescriptor(*try_ctx, font_guid, font->atlas.view, font->atlas.sampler);
+}
+
+// Размер загруженного превью в пикселях: (0, 0), пока ресурс не готов. Панель вписывает
+// картинку в свой бокс с сохранением пропорций, поэтому берёт размер у ресурса, а не у
+// исходника: max_size меняет именно его.
+das::int2 GetPreviewSize(uint64_t guid, das::Context* ctx) {
+    auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    auto* res_manager = try_ctx ? try_ctx->engine.TryGet<tryengine::resources::ResourceManager>() : nullptr;
+    if (!res_manager || guid == 0)
+        return das::int2(0, 0);
+
+    if (auto* texture = res_manager->GetPointerExplicit<tryengine::graphics::TextureSampler>(guid))
+        return das::int2(static_cast<int32_t>(texture->width), static_cast<int32_t>(texture->height));
+    if (auto* font = res_manager->GetPointerExplicit<tryengine::graphics::Font>(guid))
+        return das::int2(static_cast<int32_t>(font->atlas.width), static_cast<int32_t>(font->atlas.height));
+    return das::int2(0, 0);
+}
+
+//! Состояние превью: 0 — ещё грузится, 1 — готово, 2 — импорт (или загрузка артефакта)
+//! провалился. Панель показывает это вместо вечной надписи «loading».
+int32_t GetPreviewState(uint64_t guid, das::Context* ctx) {
+    auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    auto* res_manager = try_ctx ? try_ctx->engine.TryGet<tryengine::resources::ResourceManager>() : nullptr;
+    if (!res_manager || guid == 0)
+        return 0;
+
+    if (auto* texture = res_manager->GetPointerExplicit<tryengine::graphics::TextureSampler>(guid))
+        return texture->view != VK_NULL_HANDLE ? 1 : 0;
+    if (auto* font = res_manager->GetPointerExplicit<tryengine::graphics::Font>(guid))
+        return font->atlas.view != VK_NULL_HANDLE ? 1 : 0;
+    if (res_manager->IsFailed<tryengine::graphics::TextureSampler>(guid) ||
+        res_manager->IsFailed<tryengine::graphics::Font>(guid))
+        return 2;
+    return 0;
+}
+
+//! Начало исходника как текст: превью шейдера, материала, сцены, префаба или бандла.
+//! Читается только при выборе файла (скрипт кеширует по паре путь+serial), поэтому диск не
+//! попадает в кадр. Обрезка идёт по байтам, но не разрезает символ UTF-8: превью показывает
+//! ровно то, что закончилось на границе символа.
+char* ReadAssetTextHead(const char* path, int32_t max_bytes, das::Context* ctx, das::LineInfoArg* at) {
+    if (!ctx || !path || !*path || max_bytes <= 0)
+        return nullptr;
+
+    eastl::vector<uint8_t> bytes;
+    if (!ReadWholeFile(eastl::string(path), bytes))
+        return nullptr;
+
+    size_t size = bytes.size();
+    if (const void* nul = std::memchr(bytes.data(), '\0', size))
+        size = static_cast<size_t>(static_cast<const uint8_t*>(nul) - bytes.data());
+    if (size > static_cast<size_t>(max_bytes)) {
+        size = static_cast<size_t>(max_bytes);
+        // Отступить к началу последнего символа: байты продолжения — 10xxxxxx, ведущий байт
+        // называет длину. Если символ не помещается целиком, он не попадает в превью.
+        size_t begin = size;
+        while (begin > 0 && (bytes[begin - 1] & 0xC0u) == 0x80u)
+            --begin;
+        if (begin > 0) {
+            const uint8_t lead = bytes[begin - 1];
+            const size_t length = (lead >= 0xF0u) ? 4u : (lead >= 0xE0u) ? 3u : (lead >= 0xC0u) ? 2u : 1u;
+            if (begin - 1 + length > size)
+                size = begin - 1;
+        }
+    }
+
+    return ctx->allocateString(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32_t>(size), at);
 }
 
 // Путь editor-артефакта с плоской композицией модели. Импортёр пишет его в формате
@@ -600,6 +701,18 @@ public:
 
         das::addExtern<DAS_BIND_FUN(GetTexturePreview)>(*this, lib, "GetTexturePreview", das::SideEffects::accessGlobal,
                                                         "GetTexturePreview");
+
+        das::addExtern<DAS_BIND_FUN(GetFontPreview)>(*this, lib, "GetFontPreview", das::SideEffects::accessGlobal,
+                                                     "GetFontPreview");
+
+        das::addExtern<DAS_BIND_FUN(GetPreviewSize)>(*this, lib, "GetPreviewSize", das::SideEffects::accessGlobal,
+                                                     "GetPreviewSize");
+
+        das::addExtern<DAS_BIND_FUN(GetPreviewState)>(*this, lib, "GetPreviewState", das::SideEffects::accessGlobal,
+                                                      "GetPreviewState");
+
+        das::addExtern<DAS_BIND_FUN(ReadAssetTextHead)>(*this, lib, "ReadAssetTextHead", das::SideEffects::accessGlobal,
+                                                        "ReadAssetTextHead");
 
         das::addExtern<DAS_BIND_FUN(GetModelPrefabArtifactPath)>(
             *this, lib, "GetModelPrefabArtifactPath", das::SideEffects::accessGlobal, "GetModelPrefabArtifactPath");
