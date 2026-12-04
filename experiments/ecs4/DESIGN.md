@@ -189,11 +189,11 @@ struct IsA {}                                    // IsA(Tree, Tree) истинн
 Основной API (генерируется для каждого `[Relationship]`):
 
 ```das
-AddPair(child, ChildOf(), parent)                // добавить/перезаписать пару
-RemovePair(child, ChildOf(), parent)
-HasPair(child, type<ChildOf>, parent)            // O(1) по колонке
-HasPairAny(child, type<Likes>)
-TargetOf(child, type<ChildOf>)                   // первая цель или ECS_NULL_ENTITY
+AddPair(bob, Likes(), apple)                     // добавить/перезаписать пару
+RemovePair(bob, Likes(), apple)
+HasPair(bob, type<Likes>, apple)                 // O(1) по колонке
+HasPairAny(bob, type<Likes>)
+TargetOf(bob, type<Likes>)                       // первая цель или ECS_NULL_ENTITY
 TargetsOf(bob, type<Likes>)                      // все цели одной сущности
 var owned : Owns
 if (GetPair(owner, type<Owns>, item, owned)) {   // данные пары
@@ -204,8 +204,8 @@ if (GetPair(owner, type<Owns>, item, owned)) {   // данные пары
 Обратные запросы — по конкретной цели, по любой цели и по любой паре в цель:
 
 ```das
-// все дети parent (это и есть (ChildOf, parent))
-ForEachChildOf(parent) $(child) {
+// все дети parent (встроенный ChildOf, 2.2.1)
+ForEachChild(parent) $(child) {
     // child
 }
 
@@ -226,7 +226,7 @@ ForEachPairTo(target) $(source, rel) {
 
 // generic-форма для конкретного типа, с учётом transitivity/reflexivity
 ForEachRelation(type<ChildOf>, parent) $(eid, target) { ... }
-let kids = relations_of(type<ChildOf>, parent)
+let fans = relations_of(type<Likes>, apple)
 ```
 
 Обычный запрос с парой — `query()`, а не отдельная `ForEach`-функция. Компоненты
