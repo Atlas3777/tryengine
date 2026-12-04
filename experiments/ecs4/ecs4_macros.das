@@ -26,14 +26,17 @@ require daslib/macro_boost
 require strings
 require ecs4 public
 
-def private add_query_let(var out : array<ExpressionPtr>; name : string; var typ : TypeDeclPtr;
-                          var init : ExpressionPtr; at : LineInfo) {
+def private add_query_let(var out : array<ExpressionPtr>; name : string; by_ref : bool;
+                          var typ : TypeDeclPtr; var init : ExpressionPtr; at : LineInfo) {
     //! Appends `var name : typ` (inferred when `typ == null`) to a generated block.
     var vlet <- new ExprLet(at = at, atInit = at)
     vlet.genFlags.alwaysSafe = true
     var vtype = typ
     if (vtype == null) {
         vtype = new TypeDecl(at = at, baseType = Type.autoinfer)
+    }
+    if (by_ref) {
+        vtype.flags.ref = true
     }
     var vvar <- new Variable(at = at, name := name, _type <- vtype, init <- init,
         flags = VariableFlags.can_shadow | VariableFlags.generated)
@@ -367,6 +370,18 @@ class RelationshipMacro : AstStructureAnnotation {
         }
 
         let tname = string(st.name)
+        var pairSt <- new Structure(name := "{tname}__Pair", at = st.at)
+        pairSt.fields |> resize(2)
+        pairSt.fields[0].name := "target"
+        pairSt.fields[0]._type = qmacro_type(type<ecs4::Entity>)
+        pairSt.fields[0].init = qmacro(ecs4::ECS_NULL_ENTITY)
+        pairSt.fields[0].at = st.at
+        pairSt.fields[1].name := "value"
+        pairSt.fields[1]._type = qmacro_type(type<$t(st)>)
+        pairSt.fields[1].init = qmacro(default<$t(st)>)
+        pairSt.fields[1].at = st.at
+        st._module |> add_structure(pairSt)
+
         var reg = qmacro_function("__ecs4_reg_rel_{tname}") $() : void {
             ecs4::RegisterRelationship(ecs4::ecs4_hash(type<$t(st)>), $v(tname), $v(exclusive), $v(transitive),
                 $v(symmetric), $v(reflexive), $v(acyclic), $v(onDelete))
@@ -1035,23 +1050,14 @@ class WritesMacro : AstStructureAnnotation {
 [function_macro(name="system")]
 class SystemMacro : AstFunctionAnnotation {
     def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
-        if (!empty(func.arguments)) {
-            errors := "ecs4: [system] '{func.name}' must have no arguments for now; call query() in the body"
-            return false
-        }
+        let name = string(func.name)
         let readsArg = find_arg(args, "reads")
         let writesArg = find_arg(args, "writes")
         let reads = readsArg is tString ? string(readsArg as tString) : ""
         let writes = writesArg is tString ? string(writesArg as tString) : ""
-        let phaseArg = find_arg(args, "phase")
-        let phase = phaseArg is tString ? string(phaseArg as tString) : "fixed"
-        let afterArg = find_arg(args, "after")
-        let after = afterArg is tString ? string(afterArg as tString) : ""
-        let beforeArg = find_arg(args, "before")
-        let before = beforeArg is tString ? string(beforeArg as tString) : ""
-        for (name in [reads, writes]) {
-            if (empty(name)) continue
-            for (part in split(name, ",")) {
+        for (spec in [reads, writes]) {
+            if (empty(spec)) continue
+            for (part in split(spec, ",")) {
                 var compSt <- compiling_program() |> find_unique_structure(part)
                 if (compSt == null) {
                     errors := "ecs4: [system] '{func.name}' refers to unknown component '{part}'"
@@ -1059,14 +1065,197 @@ class SystemMacro : AstFunctionAnnotation {
                 }
             }
         }
+        let phaseArg = find_arg(args, "phase")
+        let phase = phaseArg is tString ? string(phaseArg as tString) : "fixed"
+        let afterArg = find_arg(args, "after")
+        let after = afterArg is tString ? string(afterArg as tString) : ""
+        let beforeArg = find_arg(args, "before")
+        let before = beforeArg is tString ? string(beforeArg as tString) : ""
         let mod = compiling_module()
-        if (!AddAccessStringFunction(mod, func.at, "{func.name}Reads", reads, errors)) return false
-        if (!AddAccessStringFunction(mod, func.at, "{func.name}Writes", writes, errors)) return false
+        if (!AddAccessStringFunction(mod, func.at, "{name}Reads", reads, errors)) return false
+        if (!AddAccessStringFunction(mod, func.at, "{name}Writes", writes, errors)) return false
 
-        let name = string(func.name)
+        if (empty(func.arguments)) {
+            var fnReg = qmacro_function("__ecs4_reg_system_{name}") $() : void {
+                ecs4::RegisterSystem($v(name), $v(phase), $v(after), $v(before), $v(reads), $v(writes), @() {
+                    $c(name)()
+                })
+            }
+            fnReg.flags.generated = true
+            fnReg.flags.init = true
+            fnReg.body |> force_at(func.at)
+            return AddGenerated(mod, fnReg, errors)
+        }
+
+        // Typed system arguments are an implicit query. The original function stays the body;
+        // a generated no-arg wrapper builds the query and calls it per row.
+        var eidArg : VariablePtr
+        var comps : array<VariablePtr>
+        var scriptArgs : array<VariablePtr>
+        var scriptMarkers : array<StructurePtr>
+        var pairArg : VariablePtr
+        var pairSt : StructurePtr
+        for (a in func.arguments) {
+            let aname = string(a.name)
+            if (aname == "eid" || a._type.baseType == Type.tDistinct) {
+                if (eidArg != null) {
+                    errors := "ecs4: [system] '{name}' has more than one entity argument"
+                    return false
+                }
+                eidArg = a
+                continue
+            }
+            let st = a._type.structType
+            if (st == null) {
+                errors := "ecs4: [system] '{name}' argument '{aname}' must be a component, script or Pair(type<R>)"
+                return false
+            }
+            let sname = string(st.name)
+            if (starts_with(sname, "Pair<") || ends_with(sname, "__Pair")) {
+                if (pairArg != null) {
+                    errors := "ecs4: [system] '{name}' supports one Pair argument"
+                    return false
+                }
+                var inner = ""
+                if (starts_with(sname, "Pair<")) {
+                    inner = slice(sname, 5, length(sname) - 1)
+                } else {
+                    inner = slice(sname, 0, length(sname) - 6)
+                }
+                pairSt = FindStructure(inner)
+                if (pairSt == null) {
+                    errors := "ecs4: [system] '{name}' cannot resolve pair relationship '{inner}'"
+                    return false
+                }
+                pairArg = a
+            } else {
+                var markerSt <- FindStructure("{sname}__marker")
+                if (markerSt != null) {
+                    scriptArgs |> push(a)
+                    scriptMarkers |> push(markerSt)
+                } else {
+                    if (NeedsGc(a._type)) {
+                        errors := "ecs4: [system] '{name}' non-POD component '{aname}' is not queryable"
+                        return false
+                    }
+                    comps |> push(a)
+                }
+            }
+        }
+        if (length(comps) + length(scriptArgs) > 4) {
+            errors := "ecs4: [system] '{name}' has more than four component/marker terms"
+            return false
+        }
+
+        let suffix = "{func.at.line}_{func.at.column}"
+        let qname = "sys_q_{suffix}"
+        let rowsName = "sys_rows_{suffix}"
+        let rowName = "sys_row_{suffix}"
+        let scopeName = "sys_scope_{suffix}"
+
+        var all : array<ExpressionPtr>
+        add_query_let(all, qname, false, qmacro_type(type<ecs4::Query>), null, func.at)
+        for (a in comps) {
+            all |> push(qmacro(ecs4::QueryWith($i(qname), type<$t(a._type.structType)>)))
+        }
+        for (m in scriptMarkers) {
+            all |> push(qmacro(ecs4::QueryWithHash($i(qname), ecs4::ecs4_hash(type<$t(m)>))))
+        }
+        if (pairSt != null) {
+            all |> push(qmacro(ecs4::QueryPair($i(qname), type<$t(pairSt)>)))
+        }
+
+        var body : array<ExpressionPtr>
+        if (eidArg != null) {
+            var etype = clone_type(eidArg._type)
+            etype.flags.constant = false
+            etype.flags.ref = false
+            add_query_let(body, string(eidArg.name), false, etype, qmacro($i(rowName).eid), eidArg.at)
+        }
+        for (a in scriptArgs) {
+            var stype = clone_type(a._type)
+            stype.flags.constant = false
+            stype.flags.ref = false
+            let sname = string(a.name)
+            add_query_let(body, sname, false, stype, null, a.at)
+            var setEntity = qmacro_block() {
+                $i(sname).entity = MakeRef($i(rowName).eid, type<$t(a._type.structType)>)
+            }
+            push_query_block(body, setEntity)
+        }
+        for (a, ci in comps, count()) {
+            let aname = string(a.name)
+            let archName = "sys_arch_{suffix}_{ci}"
+            let colName = "sys_col_{suffix}_{ci}"
+            let viewName = "sys_view_{suffix}_{ci}"
+            let hashExpr = qmacro(ecs4::ecs4_hash(type<$t(a._type.structType)>))
+            var setupView = qmacro_block() {
+                var $i(archName) & = ecs4::ecs4_archetype($i(rowName).arch)
+                let $i(colName) = ecs4::ecs4_column_index($i(archName), $e(hashExpr))
+                var $i(viewName) <- unsafe(ecs4::ecs4_view(type<$t(a._type.structType)>,
+                    $i(archName).columns[$i(colName)], $i(archName).size))
+            }
+            push_query_block(body, setupView)
+            var ctype = clone_type(a._type)
+            ctype.flags.constant = false
+            ctype.flags.ref = false
+            add_query_let(body, aname, true, ctype, qmacro(unsafe($i(viewName)[$i(rowName).row])), a.at)
+
+            let watchName = "sys_watch_{suffix}_{ci}"
+            let oldName = "sys_old_{suffix}_{ci}"
+            add_query_let(body, watchName, false, qmacro_type(type<bool>),
+                qmacro(ecs4::HasComponentWatchers($e(hashExpr))), a.at)
+            add_query_let(body, oldName, false, clone_type(a._type), null, a.at)
+            let guardName = "sys_guard_{suffix}_{ci}"
+            var watchStmt = qmacro_block() {
+                var inscope $i(guardName) <- unsafe(ecs4::WatchComponent($i(rowName).eid,
+                    $e(hashExpr), unsafe(addr($i(oldName))), unsafe(addr($i(aname))),
+                    int(typeinfo sizeof(type<$t(a._type.structType)>)), $i(watchName)))
+            }
+            push_query_block(body, watchStmt)
+        }
+        if (pairArg != null) {
+            let pname = string(pairArg.name)
+            var ptype = clone_type(pairArg._type)
+            ptype.flags.constant = false
+            ptype.flags.ref = false
+            add_query_let(body, pname, false, ptype, null, pairArg.at)
+            var setTarget = qmacro_block() {
+                $i(pname).target = $i(rowName).target
+            }
+            push_query_block(body, setTarget)
+            body |> push(qmacro(ecs4::QueryRowGetPair($i(rowName), type<$t(pairSt)>, $i(pname).value)))
+        }
+
+        var bodyCall <- new ExprCall(at = func.at, name := name)
+        for (a in func.arguments) {
+            var argExpr = qmacro($i(string(a.name)))
+            bodyCall.arguments |> emplace_new <| argExpr
+        }
+        body |> push(bodyCall)
+        if (pairArg != null) {
+            let pname = string(pairArg.name)
+            body |> push(qmacro(ecs4::QueryRowSetPair($i(rowName), type<$t(pairSt)>, $i(pname).value)))
+        }
+
+        var loopBlk = qmacro_block() {
+            var inscope $i(scopeName) <- ecs4::BeginQueryScope()
+            var $i(rowsName) <- ecs4::QueryRows($i(qname))
+            for ($i(rowName) in $i(rowsName)) {
+                $b(body)
+            }
+        }
+        push_query_block(all, loopBlk)
+        var fnWrapper = qmacro_function("__ecs4_sys_{name}") $() : void {
+            $b(all)
+        }
+        fnWrapper.flags.generated = true
+        fnWrapper.body |> force_at(func.at)
+        if (!AddGenerated(mod, fnWrapper, errors)) return false
+
         var fnReg = qmacro_function("__ecs4_reg_system_{name}") $() : void {
             ecs4::RegisterSystem($v(name), $v(phase), $v(after), $v(before), $v(reads), $v(writes), @() {
-                $c(name)()
+                $c("__ecs4_sys_{name}")()
             })
         }
         fnReg.flags.generated = true
@@ -1075,14 +1264,6 @@ class SystemMacro : AstFunctionAnnotation {
         return AddGenerated(mod, fnReg, errors)
     }
 }
-
-
-// ---------------------------------------------------------------- query with pair terms
-//
-// `query() $(eid : Entity; t : Transform; p : Pair(type<ChildOf>)) { ... }` expands to a
-// component query plus one pair term. Components are copied into locals and written back after
-// the body; `p.target`/`p.value` expose the matched pair. The pass marks the block so structural
-// changes are queued and committed at the barrier.
 
 [call_macro(name="query")]
 class QueryMacro : AstCallMacro {
@@ -1111,6 +1292,8 @@ class QueryMacro : AstCallMacro {
 
         var eidArg : VariablePtr
         var comps : array<VariablePtr>
+        var scriptArgs : array<VariablePtr>
+        var scriptMarkers : array<StructurePtr>
         var pairArg : VariablePtr
         var pairSt : StructurePtr
         for (a in qblk.arguments) {
@@ -1142,23 +1325,32 @@ class QueryMacro : AstCallMacro {
                 }
                 pairArg = a
             } else {
-                if (NeedsGc(a._type)) {
-                    macro_error(prog, a.at, "query: non-POD component '{aname}' is not queryable")
-                    return null
+                var markerSt <- FindStructure("{sname}__marker")
+                if (markerSt != null) {
+                    scriptArgs |> push(a)
+                    scriptMarkers |> push(markerSt)
+                } else {
+                    if (NeedsGc(a._type)) {
+                        macro_error(prog, a.at, "query: non-POD component '{aname}' is not queryable")
+                        return null
+                    }
+                    comps |> push(a)
                 }
-                comps |> push(a)
             }
         }
 
-        if (length(comps) > 4) {
-            macro_error(prog, expr.at, "query: at most four component terms are supported")
+        if (length(comps) + length(scriptArgs) > 4) {
+            macro_error(prog, expr.at, "query: at most four component/marker terms are supported")
             return null
         }
 
         var all : array<ExpressionPtr>
-        add_query_let(all, qname, qmacro_type(type<ecs4::Query>), null, expr.at)
+        add_query_let(all, qname, false, qmacro_type(type<ecs4::Query>), null, expr.at)
         for (a in comps) {
             all |> push(qmacro(ecs4::QueryWith($i(qname), type<$t(a._type.structType)>)))
+        }
+        for (m in scriptMarkers) {
+            all |> push(qmacro(ecs4::QueryWithHash($i(qname), ecs4::ecs4_hash(type<$t(m)>))))
         }
         if (pairSt != null) {
             if (targetArg != null) {
@@ -1176,22 +1368,57 @@ class QueryMacro : AstCallMacro {
             var etype = clone_type(eidArg._type)
             etype.flags.constant = false
             etype.flags.ref = false
-            add_query_let(body, string(eidArg.name), etype, qmacro($i(rowName).eid), eidArg.at)
+            add_query_let(body, string(eidArg.name), false, etype, qmacro($i(rowName).eid), eidArg.at)
         }
-        for (a in comps) {
+        for (a, si in scriptArgs, count()) {
+            let sname = string(a.name)
+            var stype = clone_type(a._type)
+            stype.flags.constant = false
+            stype.flags.ref = false
+            add_query_let(body, sname, false, stype, null, a.at)
+            var setEntity = qmacro_block() {
+                $i(sname).entity = MakeRef($i(rowName).eid, type<$t(a._type.structType)>)
+            }
+            push_query_block(body, setEntity)
+        }
+        for (a, ci in comps, count()) {
             let aname = string(a.name)
+            let archName = "qs_arch_{suffix}_{ci}"
+            let colName = "qs_col_{suffix}_{ci}"
+            let viewName = "qs_view_{suffix}_{ci}"
+            let hashExpr = qmacro(ecs4::ecs4_hash(type<$t(a._type.structType)>))
+            var setupView = qmacro_block() {
+                var $i(archName) & = ecs4::ecs4_archetype($i(rowName).arch)
+                let $i(colName) = ecs4::ecs4_column_index($i(archName), $e(hashExpr))
+                var $i(viewName) <- unsafe(ecs4::ecs4_view(type<$t(a._type.structType)>,
+                    $i(archName).columns[$i(colName)], $i(archName).size))
+            }
+            push_query_block(body, setupView)
             var ctype = clone_type(a._type)
             ctype.flags.constant = false
             ctype.flags.ref = false
-            add_query_let(body, aname, ctype, null, a.at)
-            body |> push(qmacro(ecs4::QueryRowGet($i(rowName), type<$t(a._type.structType)>, $i(aname))))
+            add_query_let(body, aname, true, ctype,
+                qmacro(unsafe($i(viewName)[$i(rowName).row])), a.at)
+
+            let watchName = "qs_watch_{suffix}_{ci}"
+            let oldName = "qs_old_{suffix}_{ci}"
+            add_query_let(body, watchName, false, qmacro_type(type<bool>),
+                qmacro(ecs4::HasComponentWatchers($e(hashExpr))), a.at)
+            add_query_let(body, oldName, false, clone_type(a._type), null, a.at)
+            let guardName = "qs_guard_{suffix}_{ci}"
+            var watchStmt = qmacro_block() {
+                var inscope $i(guardName) <- unsafe(ecs4::WatchComponent($i(rowName).eid,
+                    $e(hashExpr), unsafe(addr($i(oldName))), unsafe(addr($i(aname))),
+                    int(typeinfo sizeof(type<$t(a._type.structType)>)), $i(watchName)))
+            }
+            push_query_block(body, watchStmt)
         }
         if (pairArg != null) {
             let pname = string(pairArg.name)
             var ptype = clone_type(pairArg._type)
             ptype.flags.constant = false
             ptype.flags.ref = false
-            add_query_let(body, pname, ptype, null, pairArg.at)
+            add_query_let(body, pname, false, ptype, null, pairArg.at)
             var setTarget = qmacro_block() {
                 $i(pname).target = $i(rowName).target
             }
@@ -1201,23 +1428,18 @@ class QueryMacro : AstCallMacro {
         for (l in qblk.list) {
             body |> push(clone_expression(l))
         }
-        for (a in comps) {
-            let aname = string(a.name)
-            body |> push(qmacro(ecs4::QueryRowSet($i(rowName), type<$t(a._type.structType)>, $i(aname))))
-        }
         if (pairArg != null) {
             let pname = string(pairArg.name)
             body |> push(qmacro(ecs4::QueryRowSetPair($i(rowName), type<$t(pairSt)>, $i(pname).value)))
         }
 
+        let scopeName = "qs_scope_{suffix}"
         var loopBlk = qmacro_block() {
-            ecs4::ecs_begin_pass()
+            var inscope $i(scopeName) <- ecs4::BeginQueryScope()
             var $i(rowsName) <- ecs4::QueryRows($i(qname))
             for ($i(rowName) in $i(rowsName)) {
                 $b(body)
             }
-            ecs4::ecs_end_pass()
-            ecs4::ecs_barrier()
         }
         push_query_block(all, loopBlk)
         var res = qmacro_block() {

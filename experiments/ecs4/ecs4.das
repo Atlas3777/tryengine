@@ -171,6 +171,37 @@ def private DirtyKey(eid : Entity; hash : uint64) : uint64 {
     return h
 }
 
+struct public ComponentWatch {
+    //! Scope guard: records the old value, compares on exit and marks a real change.
+    eid    : Entity
+    hash   : uint64
+    oldp   : void?
+    newp   : void?
+    stride : int
+    active : bool
+    def finalize {
+        if (!active || oldp == null || newp == null) return
+        var same = false
+        unsafe {
+            same = memcmp(oldp, newp, stride) == 0
+        }
+        if (!same) {
+            MarkChanged(eid, hash)
+        }
+    }
+}
+
+[unsafe_operation]
+def public WatchComponent(eid : Entity; hash : uint64; oldp : void?; newp : void?; stride : int;
+                          active : bool) : ComponentWatch {
+    if (active && oldp != null && newp != null) {
+        unsafe {
+            memcpy(oldp, newp, stride)
+        }
+    }
+    return <- ComponentWatch(eid = eid, hash = hash, oldp = oldp, newp = newp, stride = stride, active = active)
+}
+
 def public MarkChanged(eid : Entity; hash : uint64) {
     //! Called by every write path; a no-op when nothing subscribes to this component.
     if (!key_exists(g_component_handlers, hash)) return
@@ -747,7 +778,8 @@ def public ecs_commit() {
 
 def public ecs_barrier() {
     //! Commits the queue and runs notification hooks at the outermost pass boundary.
-    if (g_ecs4.in_pass == 0) {
+    //! Inside a system the barrier belongs to RunSystems, not to each query.
+    if (g_ecs4.in_pass == 0 && g_system_depth == 0) {
         ecs_commit()
         for (f in g_barrier_hooks) {
             f |> invoke()
@@ -795,6 +827,22 @@ def public ecs4_query_archetypes(key : uint64; h0, h1, h2, h3 : uint64) : array<
 
 // ---------------------------------------------------------------- pair-aware query
 
+struct public QueryScope {
+    //! Scope guard: ends the query pass and commits the barrier on normal exit and on `return`.
+    active : bool
+    def finalize {
+        if (active) {
+            ecs_end_pass()
+            ecs_barrier()
+        }
+    }
+}
+
+def public BeginQueryScope() : QueryScope {
+    ecs_begin_pass()
+    return <- QueryScope(active = true)
+}
+
 struct public QueryRow {
     //! One result row: entity, its archetype row, and the matched pair column (0 = no pair).
     eid    : Entity
@@ -823,6 +871,16 @@ def public QueryKey(components : array<uint64>) : uint64 {
 def public QueryWith(var q : Query; t : type<auto(TT)>) {
     //! Adds a required component. More than four components is rejected by `QueryRows`.
     q.components |> push(ecs4_hash(type<TT>))
+}
+
+def public QueryWithHash(var q : Query; hash : uint64) {
+    //! Adds a required component id directly (script markers, runtime terms).
+    q.components |> push(hash)
+}
+
+def public HasComponentWatchers(hash : uint64) : bool {
+    //! True when any script subscribes to this component with [on_change].
+    return key_exists(g_component_handlers, hash)
 }
 
 def public QueryPair(var q : Query; t : type<auto(RR)>; target : Entity = ECS_NULL_ENTITY) {
@@ -1264,6 +1322,19 @@ struct SystemRecord {
 }
 
 var g_systems : array<SystemRecord>
+var g_system_depth : int
+
+def public BeginSystem() {
+    g_system_depth += 1
+}
+
+def public EndSystem() {
+    g_system_depth -= 1
+    if (g_system_depth < 0) {
+        g_system_depth = 0
+        panic("ecs4: EndSystem without BeginSystem")
+    }
+}
 
 def public RegisterSystem(name : string; phase : string; after : string; before : string;
                           reads : string; writes : string; fn : lambda<() : void>) {
@@ -1347,7 +1418,9 @@ def public RunSystems(phase : string) {
         if (picked < 0) {
             panic("ecs4: system order cycle in phase '{phase}'")
         }
+        BeginSystem()
         g_systems[picked].fn |> invoke()
+        EndSystem()
         ecs_barrier()
         done[g_systems[picked].name] = true
         count += 1

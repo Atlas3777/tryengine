@@ -15,6 +15,10 @@ var g_event_order : array<string>
 var g_system_order : array<string>
 var g_pair_added = 0
 var g_change_calls = 0
+var g_auto_rows = 0
+var g_auto_pair = ecs4::ECS_NULL_ENTITY
+var g_barrier_eid = ecs4::ECS_NULL_ENTITY
+var g_barrier_seen = 0
 
 [Component]
 struct Transform {
@@ -151,6 +155,33 @@ def OrderSysB() {
 [system(phase = "order_test", before = "OrderSysA")]
 def OrderSysC() {
     g_system_order |> push("C")
+}
+
+[Script]
+struct AutoScript {}
+
+[system(phase = "barrier_test")]
+def BarrierSystem() {
+    query() $(eid : ecs4::Entity; h : Health) {
+        if (eid == g_barrier_eid) {
+            Destroy(eid)
+        }
+    }
+    query() $(eid : ecs4::Entity; h : Health) {
+        if (eid == g_barrier_eid) {
+            g_barrier_seen += 1
+        }
+    }
+}
+
+[system(phase = "auto_test", reads = "Health", writes = "Health")]
+def AutoSystem(eid : ecs4::Entity; var h : Health; g : AutoScript; p : ChildOf__Pair) {
+    g_auto_rows += 1
+    if (g.entity.eid != eid) {
+        print("FAIL: auto system script handle\n")
+    }
+    g_auto_pair = p.target
+    h.hp := h.hp + 1
 }
 
 [system(phase = "fixed", reads = "Transform", writes = "Health")]
@@ -594,6 +625,48 @@ def main() : int {
     ecs4::ecs_barrier()
     if (g_change_calls != 1) {
         print("FAIL: change coalescing {g_change_calls}\n")
+        return 1
+    }
+
+    // ---- one barrier per system: both queries see the pre-system structure ----
+    let barrierEid = Spawn()
+    unsafe {
+        var bh = Health(hp = 1, max_hp = 1)
+        ecs4::ecs4_add_any(barrierEid, type<Health>, addr(bh))
+    }
+    g_barrier_eid = barrierEid
+    ecs4::RunSystems("barrier_test")
+    if (g_barrier_seen != 1 || ecs4::IsAlive(barrierEid)) {
+        print("FAIL: per-system barrier seen={g_barrier_seen} alive={ecs4::IsAlive(barrierEid)}\n")
+        return 1
+    }
+
+    // ---- [system] typed args become an implicit query ----
+    let autoEid = Spawn()
+    let autoParent = Spawn()
+    AttachAutoScript(autoEid)
+    AttachChangeWatcher(autoEid)
+    unsafe {
+        var ah = Health(hp = 5, max_hp = 5)
+        ecs4::ecs4_add_any(autoEid, type<Health>, addr(ah))
+    }
+    AddPair(autoEid, ChildOf(), autoParent)
+    g_change_calls = 0
+    ecs4::RunSystems("auto_test")
+    if (g_auto_rows != 1 || g_auto_pair != autoParent) {
+        print("FAIL: auto system rows {g_auto_rows} pair {g_auto_pair}\n")
+        return 1
+    }
+    var autoHealth : Health
+    unsafe {
+        ecs4::ecs4_get_into(type<Health>, autoEid, autoHealth)
+    }
+    if (autoHealth.hp != 6) {
+        print("FAIL: auto system ref write {autoHealth.hp}\n")
+        return 1
+    }
+    if (g_change_calls != 1) {
+        print("FAIL: auto system on_change {g_change_calls}\n")
         return 1
     }
 
