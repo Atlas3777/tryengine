@@ -8,8 +8,8 @@
 
 `tryengine` — небольшой 3D-движок на C++23. Рендер — Vulkan 1.4 напрямую (volk,
 vk-bootstrap, VMA, dynamic rendering), окно и ввод — SDL3, интерфейс
-редактора — ImGui с Vulkan backend. ECS — DECS внутри daslang: сущности и компоненты живут
-в скриптах. Игровая и редакторская логика написана на daslang 0.6.5.
+редактора — ImGui с Vulkan backend. ECS — `tryengine/Ecs` внутри daslang: типизированные архетипы,
+сущности и компоненты живут в скриптах. Игровая и редакторская логика написана на daslang 0.6.5.
 Ассеты препроцессируются в собственные бинарные артефакты. Платформа разработки — Fedora
 Linux; сборка — CMake + Ninja с GCC 15, `ccache` и `mold`.
 Разделение и между C++ и Daslang такое же как в Unity с С++ и C#.
@@ -168,7 +168,7 @@ daslang -dry-run \
 transform pass, префабы, сцены, undo). Гейт компиляции проверяет, что исходники собираются;
 сюита — что поведение верно, поэтому она запускает программу, а не `-dry-run`.
 
-- Каждый тест — самостоятельный процесс: глобальное состояние DECS/Time/AssetCache не
+- Каждый тест — самостоятельный процесс: глобальное состояние ECS/Time/AssetCache не
   протекает между тестами, и файл можно запустить руками тем же гейтом.
 - Тест печатает `FAIL: <что>` и возвращает из `main` 0 при успехе и ненулевой код при
   провале; окончательное решение принимает раннер по коду возврата и выводу.
@@ -202,7 +202,7 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - Системы: объяви класс, зарегистрируй через `engine.RegisterSystem<T>(args...)`, доставай
   через `engine.Get<T>()`. Поля — `snake_case_`, методы и типы — `PascalCase`, свободные
   функции — `PascalCase`.
-- ECS в C++ нет: сущности и компоненты живут в daslang/DECS. `SlotMap` и `TypeRegistry` в
+- ECS в C++ нет: сущности и компоненты живут в daslang (`tryengine/Ecs`). `SlotMap` и `TypeRegistry` в
   `core` — утилиты, а не реестр сущностей.
 - Заголовки лежат в `<lib>/include/engine/<lib>/*.hpp`, исходники — в `<lib>/src/*.cpp`,
   include пишется как `"engine/core/Engine.hpp"`.
@@ -278,19 +278,20 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - Что помечено `@live`: массив `clocks` и `root_clock` в `Time` и **каждый** тег клока
   (`editor_clock`, `game_clock`/`game_world_clock`/`game_ui_clock`, `g_physics_clock`, клок
   `Ui`, `Physics::g_physics_attached`); `Scene::active_scene` и `scene_context`; снимок Play
-  (`g_saved_decs`/`g_saved_scene`/`g_saved_selected_eid` в `PlayMode.das`); `is_playing`,
+  (`g_saved_world`/`g_saved_chunks`/`g_saved_scene`/`g_saved_selected_eid` в `PlayMode.das`); `is_playing`,
   `is_paused`, `selected_eid`; `Game::g_ready`/`g_scene`; состояние прицела в `Player.das`
   и HUD-состояние `GameState.g_state`. Тег клока — индекс в массиве `clocks`, поэтому
   восстанавливать его без массива нельзя: слот укажет в чужой клок. `active_scene`
   специально НЕ перезахватывает ресурсы: держания прошлого поколения не освобождались, и
   `ApplyState` в reload-хуке больше не нужен.
-- Мир DECS (сущности, архетипы, байты компонентов) — это чужой глобал `decsState`, ему
-  `@live` не поставить. Его сохраняет `tryengine/LiveEcs` (`engine_source/daslang/LiveEcs.das`,
-  требуется из `editor/daslang/EntryPoint.das`; в игру не входит) в то же хранилище
-  live-хоста: `[before_reload]` кладёт
-  `mem_archive_save(decsState)`, `[after_reload]` делает `decs::restart`,
-  `mem_archive_load`, `EcsApplyRegistry` и `Model::ReapplyPointers` (архив обнуляет
-  указатели `mesh`/`material`). Игра об этом не знает.
+- Мир ECS (архетипы, байты компонентов и side-table строк/массивов) — это глобал
+  `Ecs::g_ecs` плюс таблицы объявляющих модулей, `@live` на них не поставить. Их сохраняет
+  `tryengine/LiveEcs` (`engine_source/daslang/LiveEcs.das`, требуется из
+  `editor/daslang/EntryPoint.das`; в игру не входит) в то же хранилище live-хоста:
+  `[before_reload]` кладёт `ecs_snapshot()` и чанки side-table
+  (`Ecs::SaveStateChunks`), `[after_reload]` делает `ecs_restore` + `LoadStateChunks` и
+  `Model::ClearRefs`/`Model::ReapplyPointers` (сырые указатели после снимка невалидны).
+  Игра об этом не знает. `PlayMode` использует те же чанки для Play/Stop.
 - `editor/daslang/ReloadSession.das` — только координатор того, что сериализовать нельзя:
   стек экранов игры (`ScreenRef` = указатель на функцию + хэндл `AssetMap`). До свапа он
   пишет в то же хранилище пару флагов (`is_playing`, `Game::IsReady()`), после свапа
@@ -300,30 +301,58 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - Мир физики — C++ (Jolt), он переживает перезагрузку, а `g_physics_attached` — скриптовый.
   Если `@live` не вернул привязку (хранилище от сборки без неё), координатор зовёт
   `Physics::Attach`: без этого сцена «жива» (камера вертится), но персонаж стоит.
-- ECS — только DECS (`daslib/decs`) и макросы движка (`create_entity`, `update_entity`,
-  `apply_decs_template`, `EcsRegister`), см. `engine_source/daslang/EcsMacro.das`,
-  компоненты в `engine_source/daslang/Types.das`, живой пример — `game/scripts/Game.das`.
-  Компонент объявляется **только** reader-макросами, у них две формы:
-  `%ecs~("transform", type<Transform>) %%` — одно значение с явным именем;
-  `%ecs_template~(type<Camera>) %%` — `[decs_template]`-компонент, у которого имя и есть
-  тип (поля уже называются `Camera_fov`). Флаги общие: `hidden = true` (Inspector не
-  рисует и «Add component» не предлагает), `transient = true` (сцена/префаб не пишут и не
-  читают). По умолчанию компонент сохраняется и показывается.
-  Возможность *типа* быть записанным — отдельная аннотация `[DecsSerializable]` на
-  структуре одного значения: она регистрирует ConfigFormat adder и writer. Без неё
-  компонент можно объявить только `transient = true`; `EcsValidateRegistry` в
-  `EngineStart` печатает `[ECS ERROR]`, если нет writer'а. Модулю, который помечает
-  структуру, нужны свои `require tryengine/Serializable` и
-  `require tryengine/ConfigFormatBoost` (require не транзитивен), а объявляющему
-  компонент — `require tryengine/EcsMacro`.
-  Объявленный тип попадает в `decsState.componentTypeCheck` при регистрации: компонент с
-  тем же именем, но другим типом паникует при создании сущности. Первый обновлённый
-  архетип проверяется `EcsValidateArchetypes` в начале `EngineUpdate` и печатает
-  `[ECS ERROR]`, если имя не объявлено; указатели `mesh`/`material` — исключение.
-  У не-шаблонного компонента имя аргумента `query` и есть имя компонента:
-  `query() $(transform : Transform)` читает `transform`, а `$(t : Transform)` ищет `t` и
-  молча не находит ничего (проверяются архетипы, не запросы). У `decs_template` имя
-  аргумента ничего не значит — поля берутся по префиксу типа.
+- ECS — `tryengine/Ecs` (`engine_source/daslang/Ecs.das`): типизированные архетипы, компонент
+  адресуется **хэшем типа**, а не именем. Идентичность компонента — структура: `[Component]`
+  делает структуру компонентом и генерирует всё, что нужно слоям выше (хелперы спавн-плана,
+  текст, строка каталога для Inspector). Имена `%ecs`/`DecsSerializable`/`EntitySet` удалены
+  вместе с DECS; `ecs4`-эксперимент влит в движок. Подробности дизайна — `engine_source/daslang/ECS.md`.
+  - `[Component]` (`tryengine/EcsMacros`): флаги `hidden` (Inspector не рисует, «Add component»
+    не предлагает) и `transient` (сцена/префаб не пишут и не читают), `on_instantiate`.
+    GC-владеющий компонент (string/array/table) живёт не в архетипе, а в типизированной
+    side-table модуля, который его объявил; `EcsHas/EcsGet/EcsSet/EcsAdd/EcsRemove/EcsEnsure`
+    сами маршрутизируют по виду хранения.
+  - `[Script]` — приватная логика на сущности: каждое поле данных становится отдельным
+    компонентом `<Script>__field`, `self.field` не компилируется; `Attach/Detach/HasScript/
+    Save/Load` и `MakeRef(eid, type<T>)` — сгенерированы. `[uses]`, `[on(Event)]`,
+    `[on_pair]`, `[on_change]` — рядом.
+  - `[Relationship]` — flecs-подобная пара `(Rel, target)`; встроенные `ChildOf` (иерархия:
+    `ParentOf/ChildrenOf/AddChild/MoveChild/ChildIndexIn/DepthOf/ForEachDescendant`), `IsA`,
+    `Prefab`. Иерархия — это связь, а не компонент `Relationship`.
+  - Системы: `[system(phase=..., reads=..., writes=...)] def F(eid : EntityId; h : Health;
+    g : Guard)` — аргументы и есть запрос (компоненты, скрипты по маркеру, один `Pair`);
+    `RunFrameSystems()`/`RunSystems(phase)`. `query()` — то же самое в теле функции;
+    `return` внутри тела — «пропустить строку», не выход из функции.
+  - Текст сцен и префабов — только `tryengine/EcsIO`: `ReadTemplate(text)` ->
+    `Ecs::EcsTemplate` (план спавна) -> `SpawnTemplate`; обратно `WriteTemplate(root, kind,
+    name)`/`WriteTemplateRoots`/`WriteNode`. ConfigFormat — транспорт, сцена/префаб его не
+    читают. Зависимости (меши/материалы) отдаёт тот же reader: `ReadTemplateDeps`.
+    Невалидный файл не паникует: `TakeReadError()`.
+  - Каталог компонентов для редактора — `g_ecs_catalog` (`EcsComponentInfo`: `name/hash/kind/
+    addable/hidden/transient/add/remove/has/copy/read/write/schema`). Inspector рисует по
+    `read`+`schema`, «Add component» — по `addable`. Схему полей даёт `tryengine/Inspect`
+    (`InspectField`, `CollectInspectFields`).
+  - Живой мир: `ecs_snapshot`/`ecs_restore` (самоописывающий: ключи, типы, страйды, байты) +
+    чанки GC side-table (`Ecs::SaveStateChunks`/`LoadStateChunks`, `EcsStateChunk`).
+    `tryengine/LiveEcs` использует их для hot reload, `PlayMode` — для Play/Stop.
+    Сырые указатели (`MeshRef`/`MaterialRef`) после восстановления сбрасываются и резолвятся
+    заново (`Model::ClearRefs` + `Model::ReapplyPointers`).
+  - Компоненты движка — `engine_source/daslang/Types.das`: `Transform` (авторский),
+    `WorldTransform` (**отдельный тип**, производный, hidden+transient), `Tag`,
+    `ModelRender`, `MeshScale`, `Camera`, `PointLight`, `EditorCameraTag`; физика — в
+    `Physics.das` (`RigidBody`, коллайдеры, `CharacterController`, `ConstantForce`,
+    `PlayerInput`, runtime `PhysicsBody`/`CharacterBody`).
+  - Проход преобразований — `tryengine/TransformSystem` обходит `ChildOf` от корней
+    (`ParentOf(eid) == ECS_NULL_ENTITY` или родитель без `Transform`), родитель всегда
+    компонируется раньше ребёнка. `UpdateWorldTransformsFor(eid)` — то же для поддерева.
+- Префабы: `tryengine/Prefab.das` — `Prefab::Spawn("props/sword.prefab", origin)`
+  синхронный cache-hit и `EntityId`; читает префаб только `Loader::Load`. Префаб — это
+  `Ecs::EcsTemplate`, сцена компилируется в ту же форму, отдельного формата нет.
+  `Prefab::BuildPrefabTextFromEntity` обнуляет позицию корня (спавн ставит его в `origin`).
+- Сцены: `tryengine/Scene.das` — `Scene::Load(path)` применяет готовый шаблон из `AssetCache`
+  (не читает диск и не ждёт), `Scene::SaveSceneAsync` пишет `WriteTemplateRoots` всех
+  корней, `UnloadActiveScene` делает `ecs_reset`. Активная сцена держит refcount'ы
+  мешей/материалов, которые собрал reader.
+
 - Игровой UI: `tryengine/Ui` (`engine_source/daslang/Ui.das` + `UiTypes.das`) и нативный
   `tryUi` (`engine_source/graphics/src/Module_Ui.cpp`). Дерево retained: живёт между кадрами в
   daslang, но объявляется каждый кадр, узлы находятся по 64-битному id. Layout, состояния и
@@ -393,31 +422,7 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   реестра видов и строкового диспетчера нет, загрузчик называет виды явно. Поэтому новый
   вид = таблица значений + compile-функция + три точки входа + явная ветка в Loader, и
   забытый вид — ошибка компиляции, а не молчаливый `kind is not registered`.
-- `tryengine/EntitySet.das` — скомпилированный набор сущностей, общая форма сцены и
-  префаба: готовые байты `ComponentValue` на узел, граф сиблингов, запечённый `_world`,
-  группы архетипов и `deps` документа. Создание сущностей (`CreateEntities`) копирует
-  подготовленные байты прямо в архетип, поэтому ни сцена, ни префаб не разбирают
-  ConfigFormat на применении. `Content::Document` живёт только до компиляции: вид сам
-  читает свои правила формата и отдаёт готовые узлы.
-- Префабы: `tryengine/Prefab.das` — формат, компиляция и спавн.
-  `Prefab::Spawn("props/sword.prefab", origin)` — синхронный cache-hit и `EntityId`;
-  читает префаб только `Loader::Load`.
-  Префаб адресуется путём относительно `content/` (`prefabl.prefab`,
-  `props/sword.prefab`) или полным путём; расширение обязательно. Компилированный
-  `PrefabTemplate` лежит в `AssetCache`, а не в C++ `ResourceManager`: данные нужны DECS а
-  не C++-типу, а сырой текст читается разово (`TextRequests`) и не кешируется. Шаблон
-  хранит готовые `ComponentValue` на узел: спавн не разбирает ConfigFormat, а
-  `PrefabTemplate.strings` держит строки, запечённые в байты компонентов. Спавн создаёт
-  сущности группами по набору компонентов (`create_entities_from_cmp`), а не по одной.
-  `CompilePrefab` компонует мировые `_world` и кладёт их в шаблон, поэтому спавн не
-  вызывает `UpdateWorldTransforms`: он только сдвигает мир на `origin`. Компилированный
-  префаб — это `EntitySet::EntitySetTemplate`; сцена компилируется в ту же форму
-  (`Scene::CompileScene`), потому что `parentLocalId` сцены — индекс в файле: он разрешается
-  после того, как созданы все узлы, и родитель может стоять в файле после ребёнка. Игра не
-  прогревает все префабы: `LoaderRequest::AddPrefab`/`AddBundle` читают только запрошенное
-  (пути `content/...` и `data/...`). Полного `RefreshContent` больше нет: чтение делает
-  только `Loader::Load`, а редакторская панель `Prefab Inspector` выключена и будет
-  переделана под готовые компоненты.
+- Префабы: см. пункт «Префабы» в разделе ECS выше; отдельного формата у префаба нет.
 - Ассет-бандлы: `tryengine/Bundle.das` — **манифест загрузки** (`version = 3`, `name`,
   `parent`, `prefabs`, `assets: {name, kind, ref}[]`), его видит только Loader. `ref` —
   `guid:<id>` (текстура, шрифт) или авторский путь (`.mat`). Один родитель; ребёнок
@@ -582,7 +587,7 @@ Conventional стиле на английском языке.
   `tools/agent/<имя>-probe.sh` по образцу `texture-probe.sh`: headless, проверяется код
   возврата **и** наличие `error[` в выводе. Новый probe регистрируется в §10.
 - Перед сдачей прогони `tools/agent/test.sh` и постоянные probe затронутых подсистем:
-  история/DECS → `undo-probe.sh`, импорт текстур → `texture-probe.sh`. В отчёте (§9) укажи,
+  история/ECS → `undo-probe.sh`, импорт текстур → `texture-probe.sh`. В отчёте (§9) укажи,
   какие тесты и probe запускались.
 
 ### Документация
