@@ -409,6 +409,30 @@ class RelationshipMacro : AstStructureAnnotation {
         fnAdd.body |> force_at(st.at)
         if (!AddGenerated(st._module, fnAdd, errors)) return false
 
+        if (isTag) {
+            var fnTpl = qmacro_function("Add{st.name}ToTemplate") $(var t : ecs4::EcsTemplate; source : int; target : int) : void {
+                unsafe {
+                    var v = default<$t(st)>
+                    ecs4::AddTemplateRelation(t, source, target, ecs4::ecs4_hash(type<$t(st)>),
+                        int(typeinfo sizeof(type<$t(st)>)), addr(v))
+                }
+            }
+            fnTpl.flags.generated = true
+            fnTpl.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnTpl, errors)) return false
+        } else {
+            var fnTpl = qmacro_function("Add{st.name}ToTemplate") $(var t : ecs4::EcsTemplate; source : int; target : int; value : $t(st)) : void {
+                unsafe {
+                    var v = value
+                    ecs4::AddTemplateRelation(t, source, target, ecs4::ecs4_hash(type<$t(st)>),
+                        int(typeinfo sizeof(type<$t(st)>)), addr(v))
+                }
+            }
+            fnTpl.flags.generated = true
+            fnTpl.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnTpl, errors)) return false
+        }
+
         var fnRemove = qmacro_function("RemovePair") $(eid : ecs4::Entity; r : $t(st); target : ecs4::Entity) : void {
             ecs4::RemovePairValue(eid, ecs4::ecs4_hash(type<$t(st)>), target)
         }

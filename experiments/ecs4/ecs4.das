@@ -3039,12 +3039,23 @@ def public InheritFrom(e : Entity; base : Entity) {
 
 struct public EcsTemplateNode {
     parent     : int = -1
+    eid        : Entity = ECS_NULL_ENTITY
     components : array<lambda<(eid : Entity) : void>>
     scripts    : array<lambda<(eid : Entity) : void>>
 }
 
+struct public EcsTemplateRelation {
+    //! One pair in a spawn plan: source/target are node indices; `data` is the POD pair value.
+    source : int
+    target : int
+    rel    : uint64
+    stride : int
+    data   : array<uint8>
+}
+
 struct public EcsTemplate {
-    nodes : array<EcsTemplateNode?>
+    nodes     : array<EcsTemplateNode?>
+    relations : array<EcsTemplateRelation?>
 }
 
 var g_component_capture : table<uint64; lambda<(var t : EcsTemplate; idx : int; eid : Entity) : void>>
@@ -3059,6 +3070,24 @@ def public AddTemplateNode(var t : EcsTemplate; parent : int = -1) : int {
     var node <- new EcsTemplateNode(parent = parent)
     t.nodes |> push(node)
     return length(t.nodes) - 1
+}
+
+def public AddTemplateRelation(var t : EcsTemplate; source : int; target : int; rel : uint64;
+                               stride : int; value : void?) {
+    var data : array<uint8>
+    if (stride > 0 && value != null) {
+        data |> resize(stride)
+        unsafe {
+            memcpy(addr(data[0]), value, stride)
+        }
+    }
+    var rec <- new EcsTemplateRelation()
+    rec.source = source
+    rec.target = target
+    rec.rel = rel
+    rec.stride = stride
+    rec.data <- data
+    t.relations |> push(rec)
 }
 
 def public SetTemplateParent(var t : EcsTemplate; idx : int; parent : int) {
@@ -3094,11 +3123,30 @@ def public SpawnTemplate(var t : EcsTemplate) : array<Entity> {
         }
     }
     g_suppress_pair_changes = saved
+    // Other relationships are a flat tail: all node entities exist, so an index is enough.
+    for (rp in t.relations) {
+        var r & = unsafe(*rp)
+        if (r.source < 0 || r.source >= length(ids)) continue
+        if (r.target < 0 || r.target >= length(ids)) continue
+        if (r.stride > 0) {
+            unsafe {
+                AddPairValue(ids[r.source], r.rel, ids[r.target], r.stride, addr(r.data[0]))
+            }
+        } else {
+            var dummy : uint8
+            unsafe {
+                AddPairValue(ids[r.source], r.rel, ids[r.target], 0, addr(dummy))
+            }
+        }
+    }
     return <- ids
 }
 
 def private CaptureNode(var t : EcsTemplate; eid : Entity; parent : int) : int {
     let idx = AddTemplateNode(t, parent)
+    unsafe {
+        (*t.nodes[idx]).eid = eid
+    }
     let ai = ecs4_entity_archetype(eid)
     if (ai >= 0) {
         var arch & = ecs4_archetype(ai)
@@ -3135,6 +3183,39 @@ def public CaptureTemplate(root : Entity) : EcsTemplate {
     var t : EcsTemplate
     if (ecs_is_alive(root)) {
         CaptureNode(t, root, -1)
+    }
+    var id_of : table<uint64; int>
+    for (i in range(length(t.nodes))) {
+        let eid = unsafe((*t.nodes[i]).eid)
+        id_of[uint64(*eid)] = i
+    }
+    for (i in range(length(t.nodes))) {
+        let eid = unsafe((*t.nodes[i]).eid)
+        let ai = ecs4_entity_archetype(eid)
+        if (ai < 0) continue
+        var arch & = ecs4_archetype(ai)
+        let row = g_ecs4.entity_lookup[ecs_entity_index(eid)].row
+        for (ci in range(length(arch.columns))) {
+            let h = arch.types[ci]
+            if (!IsPairHash(h) || !key_exists(g_pairs, h)) continue
+            let info = g_pairs[h]
+            if (info.rel == g_childof) continue
+            if (!key_exists(id_of, uint64(*info.target))) continue
+            var data : array<uint8>
+            if (info.stride > 0) {
+                data |> resize(info.stride)
+                unsafe {
+                    memcpy(addr(data[0]), addr(arch.columns[ci].data[row * info.stride]), info.stride)
+                }
+            }
+            var rec <- new EcsTemplateRelation()
+            rec.source = i
+            rec.target = id_of[uint64(*info.target)]
+            rec.rel = info.rel
+            rec.stride = info.stride
+            rec.data <- data
+            t.relations |> push(rec)
+        }
     }
     return <- t
 }

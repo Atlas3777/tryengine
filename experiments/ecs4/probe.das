@@ -279,9 +279,21 @@ def main() : int {
     tplDoor.title = "tpl door"
     tplDoor.tags := ["x"]
     AddDoorToTemplate(tpl, tplChild, tplDoor)
+    AddLikesToTemplate(tpl, tplParent, tplChild)
+    AddOwnsToTemplate(tpl, tplParent, tplChild, Owns(count = 3))
+    if (length(tpl.relations) != 2) {
+        print("FAIL: template relation records {length(tpl.relations)}\n")
+        return 1
+    }
     var tplIds <- ecs4::SpawnTemplate(tpl)
-    if (length(tplIds) != 2 || ParentOf(tplIds[1]) != tplIds[0]) {
-        print("FAIL: template hierarchy\n")
+    if (length(tplIds) != 2 || ParentOf(tplIds[1]) != tplIds[0]
+        || !HasPair(tplIds[0], type<Likes>, tplIds[1])) {
+        print("FAIL: template hierarchy/relation\n")
+        return 1
+    }
+    var tplOwned : Owns
+    if (!GetPair(tplIds[0], type<Owns>, tplIds[1], tplOwned) || tplOwned.count != 3) {
+        print("FAIL: template pair data\n")
         return 1
     }
     var tplT : Transform
@@ -302,8 +314,15 @@ def main() : int {
     tplD.inv.items := ["i1", "i2"]
     var capturedTpl <- ecs4::CaptureTemplate(tplIds[0])
     var capturedIds <- ecs4::SpawnTemplate(capturedTpl)
-    if (length(capturedIds) != 2 || ParentOf(capturedIds[1]) != capturedIds[0]) {
-        print("FAIL: captured template hierarchy\n")
+    if (length(capturedIds) != 2 || ParentOf(capturedIds[1]) != capturedIds[0]
+        || !HasPair(capturedIds[0], type<Likes>, capturedIds[1])) {
+        print("FAIL: captured template hierarchy/relation\n")
+        return 1
+    }
+    var capturedOwned : Owns
+    if (!GetPair(capturedIds[0], type<Owns>, capturedIds[1], capturedOwned)
+        || capturedOwned.count != 3) {
+        print("FAIL: captured template pair data\n")
         return 1
     }
     var capturedD = MakeRef(capturedIds[1], type<Door>)

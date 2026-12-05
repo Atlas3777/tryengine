@@ -832,7 +832,25 @@ var copy <- CaptureTemplate(ids[0])    // обратно в план: компо
 `SpawnTemplate` создаёт все сущности, пишет компоненты и скрипты, затем связывает
 `ChildOf`; pair-колбэки подавлены. `CaptureTemplate` обходит `ChildrenOf`, пишет
 `parent` индексом, компоненты — в порядке архетипа, non-POD — через `g_nonpod`,
-скрипты — в порядке attach. Пары, кроме `ChildOf`, в план не попадают.
+скрипты — в порядке attach.
+
+Остальные отношения — хвостовой массив плана:
+
+```das
+struct EcsTemplateRelation {
+    source : int      // индекс узла
+    target : int      // индекс узла; forward references разрешены
+    rel    : uint64   // хэш типа отношения
+    stride : int      // размер POD-значения пары
+    data   : array<uint8>
+}
+```
+
+`[Relationship]` генерирует `Add<R>ToTemplate(t, source, target[, value])`. В документе это
+секция `relations` после `nodes`; `parent` остаётся специальным полем, чтобы pre-order
+создавал `ChildOf` одним проходом, а отношения разрешались вторым линейным проходом по
+хвосту. `CaptureTemplate` собирает отношения, у которых цель внутри поддерева; внешние
+цели (asset/type) — следующий шаг.
 
 ---
 
