@@ -705,7 +705,11 @@ def public ReadTemplateDeps(text : string; var deps : EcsTemplateDeps) : Ecs::Ec
     var rootObj := root.value as _object
     let version = CfgInt(rootObj, "version", 0)
     if (version != TEMPLATE_VERSION) {
-        Fail("unsupported template version {version}, expected {TEMPLATE_VERSION}")
+        // The head of the document is part of the message: "version 0" alone cannot tell an
+        // empty file from a wrong one, and both reach this check.
+        let head = replace(slice(text, 0, min(32, length(text))), "\n", " ")
+        let what = "unsupported template version {version}, expected {TEMPLATE_VERSION}"
+        Fail("{what} ({length(text)} bytes, starts with '{head}')")
         return <- t
     }
     if (!key_exists(rootObj, "nodes")) {

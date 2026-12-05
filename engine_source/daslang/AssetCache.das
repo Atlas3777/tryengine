@@ -25,6 +25,7 @@ require daslib/async_boost
 require strings
 require tryengine/Assets
 require tryengine/Content
+require tryengine/Log
 
 //! State of one cached asset. `Loading` means the text is being read or the value is being
 //! compiled; `Ready` means the kind's table has the value; `Failed` is terminal until a new
@@ -111,12 +112,28 @@ def private TakeText(id : uint64; var text : string) : AssetState {
 
 //! One step for a typed template (a scene or a prefab): the compile function parses the text
 //! into a spawn plan and reports the resources it names.
+//!
+//! A record that is already `Ready` is a cache hit: its value is in the kind's table and there
+//! is no text to take (the request was consumed when it first compiled). Returning it as is is
+//! what makes a second Play instantaneous — compiling the empty text again would replace a good
+//! entry with a parse error.
 def public AdvanceText(var values : table<uint64; auto(TT)?>; id : uint64;
                        compile : function<(id : uint64; var text : string; var deps : Content::Dependencies) : TT?>) : AssetState {
+    if (key_exists(g_meta, id) && g_meta[id].state == AssetState.Ready) {
+        return AssetState.Ready
+    }
+
     var text : string
     let state = TakeText(id, text)
     if (state != AssetState.Ready) {
         return state
+    }
+    if (empty(text)) {
+        // An empty document is a storage problem, not a format one: say so here, or the kind
+        // reports "unsupported version 0" and the reason is lost.
+        LogError("asset {id:d}: the storage returned an empty text")
+        g_meta[id].state = AssetState.Failed
+        return AssetState.Failed
     }
 
     var deps : Content::Dependencies

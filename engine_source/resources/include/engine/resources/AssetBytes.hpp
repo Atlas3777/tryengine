@@ -25,7 +25,13 @@ inline async::Task<eastl::vector<uint8_t>> ReadAssetBytes(AsyncFileManager& file
     if (const auto* loose = eastl::get_if<LooseFileLocation>(&*location)) {
         // Размер нужен заранее: io_uring читает по длине. Обе операции отправляем
         // сразу, чтобы чтение не ждало Submit из кадра приложения.
+        //
+        // Отказ менеджера (нет свободного слота) приходит невалидным handle: его
+        // `IsFailed()` ложно, `GetFileSize()` — ноль. Без проверки `IsValid` такой отказ
+        // выглядел бы как пустой файл, то есть документ попадал бы в разбор пустым.
         FileHandle stat_handle = file_manager.GetStatAsync(loose->path.c_str());
+        if (!stat_handle.IsValid())
+            co_return LogAndMakeError("File manager refused a stat for '{}'", loose->path);
         file_manager.Submit();
         co_await stat_handle;
         if (stat_handle.IsFailed())
@@ -33,6 +39,8 @@ inline async::Task<eastl::vector<uint8_t>> ReadAssetBytes(AsyncFileManager& file
 
         FileHandle read_handle =
             file_manager.ReadChunkAsync(loose->path.c_str(), 0, static_cast<uint32_t>(stat_handle.GetFileSize()));
+        if (!read_handle.IsValid())
+            co_return LogAndMakeError("File manager refused a read for '{}'", loose->path);
         file_manager.Submit();
         co_await read_handle;
         if (read_handle.IsFailed())
@@ -43,6 +51,8 @@ inline async::Task<eastl::vector<uint8_t>> ReadAssetBytes(AsyncFileManager& file
 
     if (const auto* pak = eastl::get_if<PakChunkLocation>(&*location)) {
         FileHandle read_handle = file_manager.ReadChunkFDAsync(pak->fd_slot, pak->offset, pak->size);
+        if (!read_handle.IsValid())
+            co_return LogAndMakeError("File manager refused a pak read for guid {}", asset_id);
         file_manager.Submit();
         co_await read_handle;
         if (read_handle.IsFailed())
