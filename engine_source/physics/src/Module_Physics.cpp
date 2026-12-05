@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <daScript/daScript.h>
+#include <daScript/simulate/aot.h>
 
 #include "engine/core/TryengineContext.hpp"
 #include "engine/physics/PhysicsWorld.hpp"
@@ -12,6 +13,7 @@ using tryengine::physics::CharacterDesc;
 using tryengine::physics::ContactEvent;
 using tryengine::physics::MotionType;
 using tryengine::physics::PhysicsWorld;
+using tryengine::physics::RaycastHit;
 using tryengine::physics::ShapeType;
 
 // Индексы приходят из перечислений в tryengine/Physics.das; порядок должен совпадать.
@@ -182,6 +184,11 @@ bool PhysicsSetMotionType(uint64_t handle, int32_t motion, das::Context* ctx) {
     return World(ctx).SetMotionType(handle, static_cast<MotionType>(ClampMotion(motion)));
 }
 
+bool PhysicsRaycast(das::float3 origin, das::float3 direction, float max_distance, uint64_t ignore_body,
+                    bool hit_sensors, RaycastHit& out, das::Context* ctx) {
+    return World(ctx).Raycast(origin, direction, max_distance, ignore_body, hit_sensors, out);
+}
+
 uint64_t PhysicsCreateCharacter(das::float3 position, das::float4 rotation, float radius, float half_height, float mass,
                                 float max_strength, float max_slope_angle, float jump_speed, uint64_t entity,
                                 das::Context* ctx) {
@@ -309,11 +316,28 @@ bool PhysicsDebugDraw(das::Context* ctx) {
 
 }  // namespace
 
+// RaycastHit — POD, который скрипт получает из PhysicsRaycast. Тип регистрируется здесь, как
+// InputState в tryInput: daslang-объявления у него нет, поля описаны аннотацией.
+MAKE_TYPE_FACTORY(RaycastHit, tryengine::physics::RaycastHit)
+
+struct RaycastHitAnnotation : das::ManagedStructureAnnotation<tryengine::physics::RaycastHit, false, false> {
+    explicit RaycastHitAnnotation(das::ModuleLibrary& ml) : ManagedStructureAnnotation("RaycastHit", ml) {
+        addField<DAS_BIND_MANAGED_FIELD(hit)>("hit", "hit");
+        addField<DAS_BIND_MANAGED_FIELD(body)>("body", "body");
+        addField<DAS_BIND_MANAGED_FIELD(entity)>("entity", "entity");
+        addField<DAS_BIND_MANAGED_FIELD(point)>("point", "point");
+        addField<DAS_BIND_MANAGED_FIELD(normal)>("normal", "normal");
+        addField<DAS_BIND_MANAGED_FIELD(distance)>("distance", "distance");
+    }
+};
+
 class Module_Physics : public das::Module {
 public:
     Module_Physics() : das::Module("tryPhysics") {
         das::ModuleLibrary lib(this);
         lib.addBuiltInModule();
+
+        addAnnotation(new RaycastHitAnnotation(lib));
 
         das::addExtern<DAS_BIND_FUN(PhysicsCreateBody)>(*this, lib, "PhysicsCreateBody", das::SideEffects::accessGlobal,
                                                         "PhysicsCreateBody");
@@ -371,6 +395,9 @@ public:
                                                          das::SideEffects::accessGlobal, "PhysicsApplyTorque");
         das::addExtern<DAS_BIND_FUN(PhysicsSetMotionType)>(*this, lib, "PhysicsSetMotionType",
                                                            das::SideEffects::accessGlobal, "PhysicsSetMotionType");
+        das::addExtern<DAS_BIND_FUN(PhysicsRaycast)>(*this, lib, "PhysicsRaycast",
+                                                     das::SideEffects::modifyArgument | das::SideEffects::accessGlobal,
+                                                     "PhysicsRaycast");
         das::addExtern<DAS_BIND_FUN(PhysicsCreateCharacter)>(*this, lib, "PhysicsCreateCharacter",
                                                              das::SideEffects::accessGlobal, "PhysicsCreateCharacter");
         das::addExtern<DAS_BIND_FUN(PhysicsDestroyCharacter)>(

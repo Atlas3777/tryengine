@@ -102,6 +102,19 @@ struct PhysicsContact {
     entity_b : EntityId = INVALID_ENTITY_ID
 }
 
+//! Closest hit of one ray. On a miss `hit` is false and `body`, `point`, `normal` and
+//! `distance` are zero; `entity` stays INVALID_ENTITY_ID. `body` is the stable body handle,
+//! so the caller can push what it shot.
+struct RaycastResult {
+    hit      : bool = false
+    body     : uint64 = 0ul
+    entity   : EntityId = INVALID_ENTITY_ID
+    point    : float3 = float3(0.0f, 0.0f, 0.0f)
+    normal   : float3 = float3(0.0f, 0.0f, 0.0f)
+    //! World units from the ray origin.
+    distance : float = 0.0f
+}
+
 // --- ECS components ---------------------------------------------------------------
 //
 // Colliders are one component per primitive, so the Inspector shows exactly the fields
@@ -973,6 +986,19 @@ def FindBody(eid : EntityId) : uint64 {
     return EcsGet(eid, type<PhysicsBody>).handle
 }
 
+//! Body handle of an entity, 0 when it has no body bridge yet. `Raycast` accepts a missing
+//! body as "ignore nothing", so a shooter without a collider does not panic.
+def private BodyHandleOf(eid : EntityId) : uint64 {
+    if (eid == INVALID_ENTITY_ID) {
+        return 0ul
+    }
+    var bridge : PhysicsBody = PhysicsBody()
+    if (!EcsTryGet(eid, type<PhysicsBody>, bridge)) {
+        return 0ul
+    }
+    return bridge.handle
+}
+
 def private EntityFromBody(body : uint64) : EntityId {
     if (body == 0ul) {
         return INVALID_ENTITY_ID
@@ -1108,4 +1134,26 @@ def Contacts() : array<PhysicsContact> {
         ))
     }
     return <- contacts
+}
+
+//! Closest hit of one ray. `direction` does not need to be normalized: the ray is
+//! `max_distance` long along it. Sensors (trigger volumes) are skipped unless `hit_sensors`
+//! is true, and `ignore` drops the collider body of that entity, which is what a shooter
+//! wants for its own body. A virtual character is not a rigid body, so a ray never hits one.
+def Raycast(origin : float3; direction : float3; max_distance : float = 1000.0f;
+            ignore : EntityId = INVALID_ENTITY_ID; hit_sensors : bool = false) : RaycastResult {
+    var raw = RaycastHit()
+    PhysicsRaycast(origin, direction, max_distance, BodyHandleOf(ignore), hit_sensors, raw)
+    var entity = INVALID_ENTITY_ID
+    if (raw.entity != 0ul) {
+        entity = EntityFromRaw(raw.entity)
+    }
+    return <- RaycastResult(
+        hit = raw.hit,
+        body = raw.body,
+        entity = entity,
+        point = raw.point,
+        normal = raw.normal,
+        distance = raw.distance
+    )
 }

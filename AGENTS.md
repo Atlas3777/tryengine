@@ -24,7 +24,7 @@ Linux; сборка — CMake + Ninja с GCC 15, `ccache` и `mold`.
 | `engine_source/platform` | окно SDL3, события, `InputService`, SDL-фильтры; биндинг `tryInput` (`src/Module_Input.cpp`) |
 | `engine_source/resources` | загрузка pak/артефактов, `ResourceManager`, `AsyncFileManager` (io_uring), загрузчики; биндинг `tryAsyncFile` (`src/Module_AsyncFileManager.cpp`) |
 | `engine_source/async` | корутины `Task<T>`, пул потоков и главный исполнитель, pollable-хендлы |
-| `engine_source/physics` | `PhysicsWorld` на Jolt Physics: тела, примитивные коллайдеры, контакты, debug-линии; биндинг `tryPhysics` (`src/Module_Physics.cpp`); ECS-компоненты `RigidBody`/`*Collider`, runtime-компонент `PhysicsBody` и синхронизация с ними — `engine_source/daslang/Physics.das` |
+| `engine_source/physics` | `PhysicsWorld` на Jolt Physics: тела, примитивные коллайдеры, рейкасты, контакты, debug-линии; биндинг `tryPhysics` (`src/Module_Physics.cpp`); ECS-компоненты `RigidBody`/`*Collider`, runtime-компонент `PhysicsBody` и синхронизация с ними — `engine_source/daslang/Physics.das` |
 | `engine_source/daslang` | исходники API движка для `.das` (`require tryengine/...`) |
 | `editor/src`, `editor/include` | приложение редактора, панели ImGui, импортеры (glTF, Slang, текстуры), asset pipeline, `Module_TryEditor` |
 | `editor/daslang` | редакторские скрипты (`require tryeditor/...`), точка входа `EntryPoint.das` |
@@ -544,6 +544,8 @@ Conventional стиле на английском языке.
   (файловый sink, кольцо журнала, фильтр и Clear без GUI), `shader-probe.sh` (компиляция
   шейдеров и их модулей через настоящий `ShaderCompilerSystem`, без GUI), `gltf-probe.sh`
   (поворот корней модели в Z-up и `.meta` модели через кодек импортёра, без GUI),
+  `raycast-probe.sh` (луч по настоящему `PhysicsWorld`: геометрия попадания, сенсоры,
+  игнор-тело и привязка `RaycastHit`, без GUI),
   `script-reload-probe.sh` (настоящий `ScriptSystem`: `@live`, хуки, клоки и `is_reload()`
   после подмены поколения, без GUI), `live-probe.sh` (`@live` переживает перезагрузку под
   настоящим `daslang-live`: файловый вотчер `live/live_watch` + правка файла).

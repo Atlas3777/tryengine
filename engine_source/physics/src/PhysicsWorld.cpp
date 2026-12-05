@@ -14,10 +14,15 @@
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
+#include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
+#include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
@@ -108,6 +113,26 @@ public:
             return broadphase_layer == BroadPhaseLayers::kMoving;
         return true;
     }
+};
+
+//! Фильтр тела для Raycast: одно тело-владелец луча не видно, сенсоры по умолчанию
+//! пропускаются — триггер не должен останавливать выстрел. Jolt спрашивает фильтр дважды:
+//! по BodyID до лока и по самому телу после, поэтому оба хука обязательны.
+class RaycastBodyFilter final : public JPH::BodyFilter {
+public:
+    RaycastBodyFilter(const JPH::BodyID& ignore, bool hit_sensors) : ignore_(ignore), hit_sensors_(hit_sensors) {}
+
+    bool ShouldCollide(const JPH::BodyID& body_id) const override {
+        return ignore_.IsInvalid() || body_id != ignore_;
+    }
+
+    bool ShouldCollideLocked(const JPH::Body& body) const override {
+        return hit_sensors_ || !body.IsSensor();
+    }
+
+private:
+    JPH::BodyID ignore_;
+    bool hit_sensors_;
 };
 
 void JoltTrace(const char* fmt, ...) {
@@ -925,6 +950,54 @@ bool PhysicsWorld::SetMotionType(uint64_t handle, MotionType motion) {
         return false;
     impl_->system->GetBodyInterface().SetMotionType(record->body_id, ToJoltMotion(motion), JPH::EActivation::Activate);
     record->motion = motion;
+    return true;
+}
+
+bool PhysicsWorld::Raycast(const das::float3& origin, const das::float3& direction, float max_distance,
+                           uint64_t ignore_body, bool hit_sensors, RaycastHit& out) const {
+    out = RaycastHit{};
+    if (!impl_ || !impl_->system)
+        return false;
+
+    const float length_sq = direction.x * direction.x + direction.y * direction.y + direction.z * direction.z;
+    if (!std::isfinite(length_sq) || length_sq <= 1e-12f || !std::isfinite(max_distance) || max_distance <= 0.0f)
+        return false;
+
+    // Длина луча — max_distance, а не длина direction: масштаб нормализует направление и
+    // заодно задаёт конец луча в единицах мира.
+    const float scale = max_distance / std::sqrt(length_sq);
+    const JPH::RRayCast ray(ToRVec3(origin), JPH::Vec3(direction.x * scale, direction.y * scale, direction.z * scale));
+
+    JPH::BodyID ignore_id;
+    if (ignore_body != 0) {
+        if (const Impl::BodyRecord* record = impl_->Find(ignore_body))
+            ignore_id = record->body_id;
+    }
+    const RaycastBodyFilter body_filter(ignore_id, hit_sensors);
+    const JPH::BroadPhaseLayerFilter broadphase_filter;
+    const JPH::ObjectLayerFilter object_layer_filter;
+
+    JPH::RayCastResult result;
+    if (!impl_->system->GetNarrowPhaseQuery().CastRay(ray, result, broadphase_filter, object_layer_filter, body_filter))
+        return false;
+
+    const uint64_t handle = impl_->system->GetBodyInterface().GetUserData(result.mBodyID);
+    const Impl::BodyRecord* record = impl_->Find(handle);
+    if (record == nullptr)
+        return false;
+
+    const JPH::RVec3 point = ray.GetPointOnRay(result.mFraction);
+    out.hit = true;
+    out.body = handle;
+    out.entity = record->entity;
+    out.point = FromRVec3(point);
+    out.distance = result.mFraction * max_distance;
+
+    // Нормаль поверхности знает только само тело: BodyInterface её не отдаёт. Лок живёт
+    // до конца выражения, а точка уже посчитана в мировом пространстве.
+    JPH::BodyLockRead lock(impl_->system->GetBodyLockInterface(), result.mBodyID);
+    if (lock.Succeeded())
+        out.normal = FromVec3(lock.GetBody().GetWorldSpaceSurfaceNormal(result.mSubShapeID2, point));
     return true;
 }
 

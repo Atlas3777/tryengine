@@ -78,6 +78,20 @@ struct CharacterDesc {
     uint64_t entity = 0;
 };
 
+//! Результат одного луча. При промахе поля обнулены и `hit` ложен, поэтому результат можно
+//! читать без отдельной проверки. `entity` — EntityId, упакованный в uint64 (как в BodyDesc):
+//! 0 — тело создано без сущности. `distance` — в мировых единицах от начала луча.
+//! Структура — POD без инициализаторов: её поля читает daslang через
+//! ManagedStructureAnnotation, и тривиальность нужна для `var hit : RaycastHit` в скрипте.
+struct RaycastHit {
+    bool hit;
+    uint64_t body;
+    uint64_t entity;
+    das::float3 point;
+    das::float3 normal;
+    float distance;
+};
+
 //! Одно событие начала контакта. Векторы — в мировом пространстве движка.
 struct ContactEvent {
     uint64_t body_a = 0;
@@ -167,6 +181,17 @@ public:
     bool ApplyForceAt(uint64_t handle, const das::float3& force, const das::float3& point);
     bool ApplyTorque(uint64_t handle, const das::float3& torque);
     bool SetMotionType(uint64_t handle, MotionType motion);
+
+    //! Один луч от `origin` вдоль `direction` длиной `max_distance`. Направление не обязано
+    //! быть нормализованным: длина луча — это max_distance, а не длина direction. Возвращает
+    //! ближайшее попадание и false при промахе; `out` заполняется всегда.
+    //!
+    //! `ignore_body` — ручка тела, которое луч не видит (обычно коллайдер стрелка); 0 —
+    //! никого не игнорировать. `hit_sensors` включает сенсоры: по умолчанию луч проходит
+    //! сквозь триггеры, как сквозь пустоту. Виртуальный персонаж — не тело, поэтому луч его
+    //! не задевает: для персонажа нужен отдельный запрос.
+    bool Raycast(const das::float3& origin, const das::float3& direction, float max_distance, uint64_t ignore_body,
+                 bool hit_sensors, RaycastHit& out) const;
 
     //! Создаёт виртуального персонажа (Jolt CharacterVirtual) и возвращает стабильную
     //! ручку (0 при ошибке). Персонаж — не тело: он не виден другим телам и
