@@ -88,6 +88,7 @@ struct public EcsEntityInfo {
 struct public EcsQueryEntry {
     //! Cached list of archetypes matching one query.
     req        : array<uint64>
+    without    : array<uint64>
     archetypes : array<int>
 }
 
@@ -326,6 +327,17 @@ def public ecs_column_index(var arch : EcsArchetype; hash : uint64) : int {
     return -1
 }
 
+def private QueryMatches(var arch : EcsArchetype; req : array<uint64>; without : array<uint64>) : bool {
+    //! True when the archetype has every required component and none of the excluded ones.
+    for (c in req) {
+        if (ecs_column_index(arch, c) < 0) return false
+    }
+    for (c in without) {
+        if (ecs_column_index(arch, c) >= 0) return false
+    }
+    return true
+}
+
 def private archetype_register(var arch : EcsArchetype?) : int {
     //! Appends a freshly built archetype, teaches every cached query about it, returns its index.
     let idx = length(g_ecs.archetypes)
@@ -335,14 +347,7 @@ def private archetype_register(var arch : EcsArchetype?) : int {
         g_ecs.archetype_lookup[a.key] = idx + 1
         for (q in g_ecs.queries) {
             if (q == null) continue
-            var ok = true
-            for (rt in q.req) {
-                if (ecs_column_index(a, rt) < 0) {
-                    ok = false
-                    break
-                }
-            }
-            if (ok) {
+            if (QueryMatches(a, q.req, q.without)) {
                 q.archetypes |> push(idx)
             }
         }
@@ -1199,29 +1204,21 @@ def public ecs_barrier() {
 
 // ---------------------------------------------------------------- queries
 
-def public ecs_query_archetypes(key : uint64; h0, h1, h2, h3 : uint64) : array<int>& {
+def public ecs_query_archetypes(key : uint64; req : array<uint64>; without : array<uint64>) : array<int>& {
     //! Matching archetypes for a query, computed once and kept up to date by
-    //! `archetype_register`. Up to four component hashes (zero = unused); a query with more
-    //! components would need another argument or a builder, no caller needs it yet.
+    //! `archetype_register`. `key` covers both the required and the excluded terms.
     var found = g_ecs.query_lookup?[key] ?? 0
     if (found == 0) {
         var entry <- new EcsQueryEntry()
-        for (h in [h0, h1, h2, h3]) {
-            if (h != 0ul) {
-                entry.req |> push(h)
-            }
+        for (h in req) {
+            entry.req |> push(h)
         }
-        entry.req |> sort
+        for (h in without) {
+            entry.without |> push(h)
+        }
         for (ai in range(length(g_ecs.archetypes))) {
             var arch & = ecs_archetype(ai)
-            var ok = true
-            for (rt in entry.req) {
-                if (ecs_column_index(arch, rt) < 0) {
-                    ok = false
-                    break
-                }
-            }
-            if (ok) {
+            if (QueryMatches(arch, entry.req, entry.without)) {
                 entry.archetypes |> push(ai)
             }
         }
@@ -1263,29 +1260,47 @@ struct public QueryRow {
 }
 
 struct public Query {
-    //! A small runtime query: components plus at most one pair term.
+    //! A small runtime query: required and excluded components plus at most one pair term.
     components : array<uint64>
+    without    : array<uint64>
     rel        : uint64
     target     : Entity
     has_pair   : bool
 }
 
-def public QueryKey(components : array<uint64>) : uint64 {
+def public QueryKey(components : array<uint64>; without : array<uint64>) : uint64 {
+    //! Cache key of both term lists. The separator keeps `[A]` + `[B]` distinct from
+    //! `[A, B]` + `[]`; the lengths are mixed in last.
     var h = 0xcbf2_9ce4_8422_2325ul
     for (c in components) {
         h = (h ^ c) * 0x0000_0100_0000_01b3ul
     }
-    return h ^ uint64(length(components))
+    h = (h ^ 0xFFFF_FFFF_FFFF_FFFFul) * 0x0000_0100_0000_01b3ul
+    for (c in without) {
+        h = (h ^ c) * 0x0000_0100_0000_01b3ul
+    }
+    return h ^ uint64(length(components)) ^ (uint64(length(without)) << 32ul)
 }
 
 def public QueryWith(var q : Query; t : type<auto(TT)>) {
-    //! Adds a required component. More than four components is rejected by `QueryRows`.
+    //! Adds a required component.
     q.components |> push(ecs_hash(type<TT>))
 }
 
 def public QueryWithHash(var q : Query; hash : uint64) {
     //! Adds a required component id directly (script markers, runtime terms).
     q.components |> push(hash)
+}
+
+def public QueryWithout(var q : Query; t : type<auto(TT)>) {
+    //! Excludes every entity that has this component: the filter is resolved per archetype,
+    //! so a matching row costs nothing extra.
+    q.without |> push(ecs_hash(type<TT>))
+}
+
+def public QueryWithoutHash(var q : Query; hash : uint64) {
+    //! Excludes a component id directly (script markers, runtime terms).
+    q.without |> push(hash)
 }
 
 def public HasComponentWatchers(hash : uint64) : bool {
@@ -1300,13 +1315,6 @@ def public QueryPair(var q : Query; t : type<auto(RR)>; target : Entity = ECS_NU
     q.has_pair = true
 }
 
-def private QueryHasComponents(var arch : EcsArchetype; var components : array<uint64>) : bool {
-    for (c in components) {
-        if (ecs_column_index(arch, c) < 0) return false
-    }
-    return true
-}
-
 def private QueryPushRows(var rows : array<QueryRow>; var arch : EcsArchetype; ai : int; pair : uint64; target : Entity) {
     for (r in range(arch.size)) {
         rows |> push(QueryRow(eid = ecs_entity_of_slot(arch.entities[r]), arch = ai, row = r,
@@ -1315,20 +1323,15 @@ def private QueryPushRows(var rows : array<QueryRow>; var arch : EcsArchetype; a
 }
 
 def public QueryRows(var q : Query) : array<QueryRow> {
-    //! Matching rows. Components are filtered by the archetype cache; a pair term uses the
-    //! pair/rel indexes, so `(R, target)` and `(R, *)` do not scan unrelated rows.
+    //! Matching rows. Required and excluded components are filtered by the archetype cache; a
+    //! pair term uses the pair/rel indexes, so `(R, target)` and `(R, *)` do not scan unrelated
+    //! rows.
     var rows : array<QueryRow>
     q.components |> sort
+    q.without |> sort
     if (!q.has_pair) {
-        if (length(q.components) > 4) {
-            panic("ecs: QueryRows supports at most four component terms")
-        }
-        let key = QueryKey(q.components)
-        let h0 = length(q.components) > 0 ? q.components[0] : 0ul
-        let h1 = length(q.components) > 1 ? q.components[1] : 0ul
-        let h2 = length(q.components) > 2 ? q.components[2] : 0ul
-        let h3 = length(q.components) > 3 ? q.components[3] : 0ul
-        for (ai in ecs_query_archetypes(key, h0, h1, h2, h3)) {
+        let key = QueryKey(q.components, q.without)
+        for (ai in ecs_query_archetypes(key, q.components, q.without)) {
             var arch & = ecs_archetype(ai)
             QueryPushRows(rows, arch, ai, 0ul, ECS_NULL_ENTITY)
         }
@@ -1338,14 +1341,14 @@ def public QueryRows(var q : Query) : array<QueryRow> {
         let pair = PairHash(q.rel, q.target)
         for (ai in PairArchetypes(pair)) {
             var arch & = ecs_archetype(ai)
-            if (!QueryHasComponents(arch, q.components)) continue
+            if (!QueryMatches(arch, q.components, q.without)) continue
             QueryPushRows(rows, arch, ai, pair, q.target)
         }
         return <- rows
     }
     for (ai in RelArchetypes(q.rel)) {
         var arch & = ecs_archetype(ai)
-        if (!QueryHasComponents(arch, q.components)) continue
+        if (!QueryMatches(arch, q.components, q.without)) continue
         for (id in arch.types) {
             if (!IsPairHash(id) || PairRelationship(id) != q.rel) continue
             QueryPushRows(rows, arch, ai, id, PairTarget(id))

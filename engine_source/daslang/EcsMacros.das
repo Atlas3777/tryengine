@@ -1795,6 +1795,59 @@ class WritesMacro : AstStructureAnnotation {
     }
 }
 
+//! Reads `REQUIRE_NOT(A, B)` declarations out of a query body and drops them from the body.
+//! The terms become archetype filters, so the excluded archetypes never produce a row.
+//! Returns an error message, or an empty string when the body is valid.
+def private StripRequireNot(var body : ExprBlock?; var without : array<StructurePtr>) : string {
+    if (body == null) return ""
+    var seen : array<string>
+    var keep : array<ExpressionPtr>
+    for (s in body.list) {
+        if (s is ExprCall && (s as ExprCall).name == "REQUIRE_NOT") {
+            let call = s as ExprCall
+            if (empty(call.arguments)) {
+                return "ecs: REQUIRE_NOT expects at least one component"
+            }
+            for (a in call.arguments) {
+                if (!(a is ExprVar)) {
+                    return "ecs: REQUIRE_NOT expects component names"
+                }
+                let name = string((a as ExprVar).name)
+                var st <- FindStructure(name)
+                if (st == null) {
+                    return "ecs: REQUIRE_NOT refers to unknown component '{name}'"
+                }
+                var markerSt <- FindStructure("{name}__marker")
+                if (markerSt != null) {
+                    st = markerSt
+                } elif (FindStructure("{name}__Pair") != null) {
+                    return "ecs: REQUIRE_NOT '{name}' is a relationship; pair terms are query arguments"
+                }
+                if (StructNeedsGc(st)) {
+                    return "ecs: REQUIRE_NOT non-POD component '{name}' is not queryable"
+                }
+                var dup = false
+                for (n in seen) {
+                    if (n == name) {
+                        dup = true
+                        break
+                    }
+                }
+                if (dup) continue
+                seen |> push(name)
+                without |> push(st)
+            }
+            continue
+        }
+        keep |> push(s)
+    }
+    body.list |> clear
+    for (k in keep) {
+        body.list |> push(k)
+    }
+    return ""
+}
+
 //! Stub: access is declared explicitly as comma-separated names. The scheduler and
 //! inference from `var` parameters are later steps.
 [function_macro(name="system")]
@@ -1839,6 +1892,14 @@ class SystemMacro : AstFunctionAnnotation {
 
         // Typed system arguments are an implicit query. The original function stays the body;
         // a generated no-arg wrapper builds the query and calls it per row.
+        var without : array<StructurePtr>
+        if (func.body is ExprBlock) {
+            let withoutError = StripRequireNot(func.body as ExprBlock, without)
+            if (!empty(withoutError)) {
+                errors := withoutError
+                return false
+            }
+        }
         var eidArg : VariablePtr
         var comps : array<VariablePtr>
         var scriptArgs : array<VariablePtr>
@@ -1910,6 +1971,9 @@ class SystemMacro : AstFunctionAnnotation {
         }
         for (m in scriptMarkers) {
             all |> push(qmacro(Ecs::QueryWithHash($i(qname), Ecs::ecs_hash(type<$t(m)>))))
+        }
+        for (wst in without) {
+            all |> push(qmacro(Ecs::QueryWithout($i(qname), type<$t(wst)>)))
         }
         if (pairSt != null) {
             all |> push(qmacro(Ecs::QueryPair($i(qname), type<$t(pairSt)>)))
@@ -2035,6 +2099,13 @@ class QueryMacro : AstCallMacro {
         var qblk = mblk._block as ExprBlock
         macro_verify(empty(qblk.finalList), prog, expr.at, "query: `finally` is not supported")
 
+        var without : array<StructurePtr>
+        let withoutError = StripRequireNot(qblk, without)
+        if (!empty(withoutError)) {
+            macro_error(prog, expr.at, withoutError)
+            return null
+        }
+
         let suffix = "{expr.at.line}_{expr.at.column}"
         let qname = "qs_q_{suffix}"
         let rowsName = "qs_rows_{suffix}"
@@ -2101,6 +2172,9 @@ class QueryMacro : AstCallMacro {
         }
         for (m in scriptMarkers) {
             all |> push(qmacro(Ecs::QueryWithHash($i(qname), Ecs::ecs_hash(type<$t(m)>))))
+        }
+        for (wst in without) {
+            all |> push(qmacro(Ecs::QueryWithout($i(qname), type<$t(wst)>)))
         }
         if (pairSt != null) {
             if (targetArg != null) {

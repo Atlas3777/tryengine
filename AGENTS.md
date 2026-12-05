@@ -321,7 +321,9 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   - Системы: `[system(phase=..., reads=..., writes=...)] def F(eid : EntityId; h : Health;
     g : Guard)` — аргументы и есть запрос (компоненты, скрипты по маркеру, один `Pair`);
     `RunFrameSystems()`/`RunSystems(phase)`. `query()` — то же самое в теле функции;
-    `return` внутри тела — «пропустить строку», не выход из функции.
+    `return` внутри тела — «пропустить строку», не выход из функции. `REQUIRE_NOT(A, B)`
+    в начале тела `query()`/автовыведенной системы исключает сущности с этими
+    компонентами — это терм архетипа, а не проверка на каждую строку.
   - Текст сцен и префабов — только `tryengine/EcsIO`: `ReadTemplate(text)` ->
     `Ecs::EcsTemplate` (план спавна) -> `SpawnTemplate`; обратно `WriteTemplate(root, kind,
     name)`/`WriteTemplateRoots`/`WriteNode`. ConfigFormat — транспорт, сцена/префаб его не
