@@ -331,6 +331,87 @@ void CancelTextRequest(uint64_t handle, das::Context* ctx) {
         res_manager->GetTextRequests().Cancel(handle);
 }
 
+// ---------------------------------------------------------------------------
+// Bundle catalog
+// ---------------------------------------------------------------------------
+// Запрос — `key` или `bundle::key`. Скоуп не монтирует бандл: загрузка остаётся явной,
+// поэтому `bundle::key` для незагруженного бандла — ошибка, а не тихая подгрузка.
+
+uint64_t CatalogResolve(const char* ref, const char* kind, das::Context* ctx) {
+    if (!ref || !*ref)
+        return 0;
+    auto* res_manager = GetResourceManager(ctx);
+    if (!res_manager)
+        return 0;
+    eastl::string error;
+    const auto id = res_manager->GetAssetRegistry().ResolveCatalog(ref, kind ? kind : "", &error);
+    if (!id.has_value()) {
+        LogError("catalog: {}", error.c_str());
+        return 0;
+    }
+    return *id;
+}
+
+bool CatalogHas(const char* ref, das::Context* ctx) {
+    if (!ref || !*ref)
+        return false;
+    auto* res_manager = GetResourceManager(ctx);
+    if (!res_manager)
+        return false;
+    return res_manager->GetAssetRegistry().ResolveCatalog(ref, "").has_value();
+}
+
+char* CatalogKindOf(const char* ref, das::Context* ctx, LineInfoArg* at) {
+    if (!ref || !*ref)
+        return nullptr;
+    auto* res_manager = GetResourceManager(ctx);
+    if (!res_manager)
+        return nullptr;
+    const auto kind = res_manager->GetAssetRegistry().CatalogKindOf(ref);
+    if (!kind.has_value())
+        return nullptr;
+    return ctx->allocateString(kind->c_str(), kind->size(), at);
+}
+
+bool MountAssetBundle(const char* name, das::Context* ctx) {
+    if (!name || !*name)
+        return false;
+    auto* res_manager = GetResourceManager(ctx);
+    if (!res_manager)
+        return false;
+    return res_manager->GetAssetRegistry().MountBundle(name);
+}
+
+int CatalogEntryCount(das::Context* ctx) {
+    auto* res_manager = GetResourceManager(ctx);
+    if (!res_manager)
+        return 0;
+    return static_cast<int>(res_manager->GetAssetRegistry().VisibleCatalogCount());
+}
+
+uint64_t CatalogEntryIdAt(int index, das::Context* ctx) {
+    auto* res_manager = GetResourceManager(ctx);
+    if (!res_manager)
+        return 0;
+    return res_manager->GetAssetRegistry().VisibleCatalogAt(static_cast<size_t>(index)).id;
+}
+
+char* CatalogEntryKeyAt(int index, das::Context* ctx, LineInfoArg* at) {
+    auto* res_manager = GetResourceManager(ctx);
+    if (!res_manager)
+        return nullptr;
+    const auto entry = res_manager->GetAssetRegistry().VisibleCatalogAt(static_cast<size_t>(index));
+    return ctx->allocateString(entry.key.c_str(), entry.key.size(), at);
+}
+
+char* CatalogEntryKindAt(int index, das::Context* ctx, LineInfoArg* at) {
+    auto* res_manager = GetResourceManager(ctx);
+    if (!res_manager)
+        return nullptr;
+    const auto entry = res_manager->GetAssetRegistry().VisibleCatalogAt(static_cast<size_t>(index));
+    return ctx->allocateString(entry.kind.c_str(), entry.kind.size(), at);
+}
+
 class Module_Resources : public das::Module {
 public:
     Module_Resources() : Module("tryResources") {
@@ -447,6 +528,23 @@ public:
 
         das::addExtern<DAS_BIND_FUN(ResolveAssetPath)>(*this, lib, "ResolveAssetPath", das::SideEffects::accessGlobal,
                                                        "ResolveAssetPath");
+
+        das::addExtern<DAS_BIND_FUN(CatalogResolve)>(*this, lib, "CatalogResolve", das::SideEffects::accessGlobal,
+                                                     "CatalogResolve");
+        das::addExtern<DAS_BIND_FUN(CatalogHas)>(*this, lib, "CatalogHas", das::SideEffects::accessGlobal,
+                                                 "CatalogHas");
+        das::addExtern<DAS_BIND_FUN(CatalogKindOf)>(*this, lib, "CatalogKindOf", das::SideEffects::accessGlobal,
+                                                    "CatalogKindOf");
+        das::addExtern<DAS_BIND_FUN(MountAssetBundle)>(*this, lib, "MountAssetBundle", das::SideEffects::accessGlobal,
+                                                       "MountAssetBundle");
+        das::addExtern<DAS_BIND_FUN(CatalogEntryCount)>(*this, lib, "CatalogEntryCount", das::SideEffects::accessGlobal,
+                                                        "CatalogEntryCount");
+        das::addExtern<DAS_BIND_FUN(CatalogEntryIdAt)>(*this, lib, "CatalogEntryIdAt", das::SideEffects::accessGlobal,
+                                                       "CatalogEntryIdAt");
+        das::addExtern<DAS_BIND_FUN(CatalogEntryKeyAt)>(*this, lib, "CatalogEntryKeyAt", das::SideEffects::accessGlobal,
+                                                        "CatalogEntryKeyAt");
+        das::addExtern<DAS_BIND_FUN(CatalogEntryKindAt)>(*this, lib, "CatalogEntryKindAt",
+                                                         das::SideEffects::accessGlobal, "CatalogEntryKindAt");
 
         das::addExtern<DAS_BIND_FUN(RegisterAssetPath)>(*this, lib, "RegisterAssetPath", das::SideEffects::accessGlobal,
                                                         "RegisterAssetPath");

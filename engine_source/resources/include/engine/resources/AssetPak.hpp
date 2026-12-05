@@ -2,11 +2,30 @@
 
 #include <EASTL/string.h>
 #include <EASTL/vector.h>
+#include <cstdint>
+
+#include "AssetCatalog.hpp"
 
 namespace tryengine::resources {
 
+// uid -> авторский путь. Метаданные: идентичность — uid, но игре иногда нужно найти
+// чанк по пути, названному кодом (базовый материал UI — фиксированный константный путь).
+struct AssetPakContentPath {
+    uint64_t uid = 0;
+    eastl::string path;
+};
+
+// Собранный бандл. Пак — единственная рантайм-форма бандла: он несёт чанки ресурсов,
+// тексты документов и каталог имён. Отдельного манифеста `.bundle` в рантайме нет.
 struct AssetPak {
+    // Имя бандла. По нему пак ищется в `bundles/` и по нему же на него ссылаются
+    // `requires` других бандлов.
     eastl::string name;
+    // Имена родительских бандлов. Порядок не важен: сборка и монтирование строят DAG.
+    eastl::vector<eastl::string> requires_bundles;
+    // Виртуальный путь -> (вид, uid). Вид выводится сборкой из расширения источника.
+    eastl::vector<AssetCatalogEntry> catalog;
+
     eastl::vector<uint64_t> meshes;
     eastl::vector<uint64_t> shaders;
     eastl::vector<uint64_t> textures;
@@ -21,14 +40,13 @@ struct AssetPak {
     eastl::vector<eastl::vector<uint8_t>> mats_data;
     eastl::vector<eastl::vector<uint8_t>> fonts_data;
 
-    // Content-файлы (prefabs, scenes, data): id — uid из `<файл>.uid`, данные — сам текст.
-    // Путь едет рядом (`content_paths`): игра по-прежнему просит стартовую сцену и бандл
-    // авторским путём, и таблица переводит его в uid. Идентичность при этом — uid.
+    // Content-файлы (scenes, prefabs): id — uid из `<файл>.uid`, данные — сам текст.
     eastl::vector<uint64_t> contents;
-    eastl::vector<eastl::string> content_paths;
     eastl::vector<eastl::vector<uint8_t>> contents_data;
 
-    eastl::vector<eastl::string> requirement_paks;
+    // uid -> путь для чанков всех видов. Не участвует в поиске по uid; нужен, чтобы код,
+    // который всё ещё называет файл путём, нашёл его в паке.
+    eastl::vector<AssetPakContentPath> paths;
 };
 
 }  // namespace tryengine::resources

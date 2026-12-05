@@ -323,6 +323,11 @@ private:
     bool ParseValueByType(eastl::string_view type_name, ConfigValue& out) {
         SkipWhitespaceAndComments();
 
+        // Объект разбирается структурно, а не по имени типа: записи ECS-шаблона именуются
+        // типом компонента (`Transform = { ... }`), и C++ не обязан знать все типы.
+        if (!AtEnd() && Peek() == '{')
+            return ReadObject(out);
+
         if (type_name.size() >= 2 && type_name.substr(type_name.size() - 2) == "[]") {
             if (!Expect('['))
                 return false;
@@ -339,9 +344,14 @@ private:
                 }
 
                 ConfigField element;
-                element.type_name = eastl::string(element_type.data(), element_type.size());
-                if (!ParseValueByType(element_type, element.value))
-                    return false;
+                if (LooksLikeField()) {
+                    if (!ParseField(element))
+                        return false;
+                } else {
+                    element.type_name = eastl::string(element_type.data(), element_type.size());
+                    if (!ParseValueByType(element_type, element.value))
+                        return false;
+                }
                 array->elements.push_back(eastl::move(element));
 
                 SkipWhitespaceAndComments();
@@ -510,6 +520,30 @@ private:
         return Fail(tryengine::fmt::format("unknown type '{}'", type_name));
     }
 
+    // Смотрит вперёд, не начинается ли элемент массива с именованного поля
+    // (`Name = { ... }` или `name: Type = value`). Курсор и ошибка восстанавливаются:
+    // элемент, который не поле, разбирается по типу массива.
+    bool LooksLikeField() {
+        const size_t saved_cursor = cursor_;
+        const int saved_line = line_;
+        const int saved_column = column_;
+        const eastl::string saved_error = error_;
+
+        SkipWhitespaceAndComments();
+        eastl::string name;
+        bool is_field = ReadIdentifier(name);
+        if (is_field) {
+            SkipWhitespaceAndComments();
+            is_field = !AtEnd() && (Peek() == ':' || Peek() == '=');
+        }
+
+        cursor_ = saved_cursor;
+        line_ = saved_line;
+        column_ = saved_column;
+        error_ = saved_error;
+        return is_field;
+    }
+
     bool ParseField(ConfigField& out) {
         SkipWhitespaceAndComments();
         if (AtEnd())
@@ -519,22 +553,38 @@ private:
 
         if (!ReadIdentifier(out.name))
             return false;
-        if (!Expect(':'))
-            return false;
-        if (!ReadIdentifier(out.type_name))
-            return false;
 
+        bool omitted_type = false;
         SkipWhitespaceAndComments();
-        while (!AtEnd() && Peek() == '[') {
+        if (!AtEnd() && Peek() == ':') {
             Get();
-            if (!Expect(']'))
+            if (!ReadIdentifier(out.type_name))
                 return false;
-            out.type_name += "[]";
+
             SkipWhitespaceAndComments();
+            while (!AtEnd() && Peek() == '[') {
+                Get();
+                if (!Expect(']'))
+                    return false;
+                out.type_name += "[]";
+                SkipWhitespaceAndComments();
+            }
+        } else if (!AtEnd() && Peek() == '=') {
+            // Именованная запись объекта: тип совпадает с именем, значение обязано быть
+            // объектом. Это форма компонента/скрипта в шаблоне сцены или префаба.
+            out.type_name = out.name;
+            omitted_type = true;
+        } else {
+            return Fail("expected ':' or '=' after a field name");
         }
 
         if (!Expect('='))
             return false;
+        if (omitted_type) {
+            SkipWhitespaceAndComments();
+            if (AtEnd() || Peek() != '{')
+                return Fail("a field without an explicit type must have an object value");
+        }
         return ParseValueByType(out.type_name, out.value);
     }
 

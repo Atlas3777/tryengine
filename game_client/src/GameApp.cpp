@@ -87,7 +87,7 @@ void GameApp::Init() {
         fm.Submit();
         std::this_thread::yield();
     }
-    TRY_ASSERT(paks_task.GetResult().has_value(), "Не удалось смонтировать content паки");
+    TRY_ASSERT(paks_task.GetResult().has_value(), "Не удалось смонтировать паки из bundles/");
 
     auto pak_task = RunPollable(ThreadPool(), LoadScriptPak(fm));
     while (!pak_task.IsReady()) {

@@ -1,5 +1,0 @@
-version: u32 = 3
-name: string = "startup"
-prefabs: string[] = [
-	"content/prefabl.prefab"
-]

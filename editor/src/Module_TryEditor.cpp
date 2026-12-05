@@ -85,51 +85,24 @@ bool ReadWholeFile(const eastl::string& path, eastl::vector<uint8_t>& out) {
 
 }  // namespace
 
-struct SceneDTODas {
-    const char* name;
-    const char* path;
-    das::Array meshes;
-    das::Array mats;
-};
-
-eastl::vector<tryeditor::SceneDTO> scene_dtos;
-
-void CreateBuild(const char* build_path, das::Array* scenes_ptr, das::Context* ctx) {
+void CreateBuild(const char* build_path, das::Context* ctx) {
     auto try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    if (!try_ctx || !build_path || !*build_path) {
+        LogError("CreateBuild: invalid context or path");
+        return;
+    }
     auto& build_system = try_ctx->engine.Get<tryeditor::BuildSystem>();
-
-    scene_dtos.clear();
-
     LogInfo("CreateBuild CPP");
+    tryengine::async::RunAndForget(tryengine::async::ThreadPool(), build_system.Build(build_path));
+}
 
-    // Bundle assets (UI font, UI material, screen textures) are discovered by BuildSystem
-    // from the `.bundle` documents themselves: the bundle is the only list of what a screen
-    // needs, so there is nothing to fill in here.
-    auto array = *scenes_ptr;
-
-    SceneDTODas* scene_dto = reinterpret_cast<SceneDTODas*>(array.data);
-    eastl::span<SceneDTODas> scenes = eastl::span(scene_dto, scenes_ptr->size);
-    for (const auto& scene : scenes) {
-        tryeditor::SceneDTO dto;
-        const uint64_t* mesh_ptr = reinterpret_cast<const uint64_t*>(scene.meshes.data);
-        dto.meshes = eastl::vector<uint64_t>(mesh_ptr, mesh_ptr + scene.meshes.size);
-
-        const uint64_t* mat_ptr = reinterpret_cast<const uint64_t*>(scene.mats.data);
-        dto.mats = eastl::vector<uint64_t>(mat_ptr, mat_ptr + scene.mats.size);
-        dto.name = scene.name;
-        dto.path = scene.path;
-        dto.scene_guid = tryengine::core::PathId(dto.path.c_str());
-
-        scene_dtos.emplace_back(eastl::move(dto));
-    }
-    for (auto& scene : scene_dtos) {
-        for (auto& mesh : scene.meshes)
-            LogInfo("MESH {}", mesh);
-        for (auto& mat : scene.mats)
-            LogInfo("MAT {}", mat);
-    }
-
-    tryengine::async::RunAndForget(tryengine::async::ThreadPool(), build_system.Build(scene_dtos, build_path));
+// Редактор не монтирует паки: loose-бандлы разбирает C++ из `game/bundles/*.bundle` и
+// регистрирует в том же каталоге, что и `PakManager` в игре. Имена становятся видимыми,
+// когда загрузчик зовёт `MountBundle`; отдельного «редакторского» пути резолва нет.
+void ReloadLooseBundles(das::Context* ctx) {
+    auto try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    if (try_ctx)
+        try_ctx->engine.Get<tryeditor::BuildSystem>().RegisterLooseBundles();
 }
 
 namespace {
@@ -744,6 +717,9 @@ public:
 
         das::addExtern<DAS_BIND_FUN(CreateBuild)>(*this, lib, "CreateBuild", das::SideEffects::accessGlobal,
                                                   "CreateBuild");
+
+        das::addExtern<DAS_BIND_FUN(ReloadLooseBundles)>(*this, lib, "ReloadLooseBundles",
+                                                         das::SideEffects::accessGlobal, "ReloadLooseBundles");
 
         das::addExtern<DAS_BIND_FUN(BuildScriptPak)>(*this, lib, "BuildScriptPak", das::SideEffects::accessGlobal,
                                                      "BuildScriptPak");

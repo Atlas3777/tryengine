@@ -1,41 +1,30 @@
 #pragma once
 
-#include <EASTL/span.h>
-#include <EASTL/vector.h>
-#include <cstdint>
-
 #include "engine/resources/AssetPak.hpp"
 #include "engine/resources/ResourceManager.hpp"
 
 namespace tryeditor {
 
-struct SceneDTO {
-    uint64_t scene_guid;
-    eastl::string name;
-    // Авторский путь (game/content/...): одновременно id сцены (PathId) и ключ для
-    // чтения текста через общий asset API.
-    eastl::string path;
-    eastl::vector<uint64_t> meshes;
-    eastl::vector<uint64_t> mats;
-};
-
+// Сборка бандлов: один `.bundle` -> один `.pak` в `<build>/bundles/`.
+//
+// Сборка не знает про сцены в настройках редактора: единственный вход — документы
+// `game/bundles/*.bundle`. Документ перечисляет свои сцены/префабы, именованные ассеты и
+// родительские бандлы; всё остальное (меши, материалы, шейдеры, текстуры, вложенные
+// префабы) выводится из документов и раскладывается по общим предкам.
 class BuildSystem {
 public:
-    explicit BuildSystem(tryengine::resources::ResourceManager& resource_m,
-                         tryengine::resources::AsyncFileManager& file_m)
+    BuildSystem(tryengine::resources::ResourceManager& resource_m, tryengine::resources::AsyncFileManager& file_m)
         : res_m_(resource_m), file_m_(file_m) {}
 
-    tryengine::async::Task<void> Build(eastl::span<SceneDTO> scenes, const char* build_directory);
+    // `build_directory` — корень сборки; паки пишутся в `<build_directory>/bundles/`.
+    tryengine::async::Task<void> Build(const char* build_directory);
+
+    // Редактор не монтирует паки: он разбирает `game/bundles/*.bundle` и регистрирует их
+    // как loose-бандлы, чтобы Play шёл тем же путём, что игра. Имена становятся видимыми
+    // только после `Loader`, который зовёт `MountBundle`, как и в игре.
+    void RegisterLooseBundles();
 
 private:
-    eastl::vector<uint64_t> ExtractAndRemoveShared(eastl::span<eastl::vector<uint64_t>*> per_scene_lists);
-
-    // Изменили сигнатуру: передаем зависимости явно, не раздувая SceneDTO
-    tryengine::async::Task<tryengine::resources::AssetPak> CreatePak(const SceneDTO& scene,
-                                                                     const eastl::vector<uint64_t>& shaders,
-                                                                     const eastl::vector<uint64_t>& textures,
-                                                                     const eastl::vector<uint64_t>& fonts) const;
-
     tryengine::resources::ResourceManager& res_m_;
     tryengine::resources::AsyncFileManager& file_m_;
 };

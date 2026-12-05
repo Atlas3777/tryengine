@@ -1,9 +1,0 @@
-version: u32 = 3
-name: string = "ui"
-assets: BundleAsset[] = [
-	{
-		name: string = "font/body"
-		kind: string = "font"
-		ref: string = "guid:7732110565556845333"
-	}
-]

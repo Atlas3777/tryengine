@@ -15,6 +15,58 @@ inline bool FitsInBuffer(uint64_t off, uint64_t size, size_t buffer_size) {
     return off <= buf && size <= buf - off;
 }
 
+// Курсор по одной секции манифеста с проверкой границ на каждом шаге.
+struct SectionReader {
+    const uint8_t* base = nullptr;
+    size_t size = 0;
+    size_t off = 0;
+
+    bool U32(uint32_t& value) {
+        if (off + sizeof(uint32_t) > size)
+            return false;
+        std::memcpy(&value, base + off, sizeof(value));
+        off += sizeof(value);
+        return true;
+    }
+
+    bool U64(uint64_t& value) {
+        if (off + sizeof(uint64_t) > size)
+            return false;
+        std::memcpy(&value, base + off, sizeof(value));
+        off += sizeof(value);
+        return true;
+    }
+
+    bool Str(eastl::string& value) {
+        uint32_t len = 0;
+        if (!U32(len))
+            return false;
+        if (len > size - off)
+            return false;
+        value.assign(reinterpret_cast<const char*>(base + off), len);
+        off += len;
+        return true;
+    }
+};
+
+eastl::vector<uint8_t> PackStrings(eastl::span<const eastl::string> strings) {
+    eastl::vector<uint8_t> bytes;
+    if (strings.empty())
+        return bytes;
+
+    const uint32_t count = static_cast<uint32_t>(strings.size());
+    bytes.insert(bytes.end(), reinterpret_cast<const uint8_t*>(&count),
+                 reinterpret_cast<const uint8_t*>(&count) + sizeof(count));
+    for (const auto& text : strings) {
+        const uint32_t len = static_cast<uint32_t>(text.size());
+        bytes.insert(bytes.end(), reinterpret_cast<const uint8_t*>(&len),
+                     reinterpret_cast<const uint8_t*>(&len) + sizeof(len));
+        bytes.insert(bytes.end(), reinterpret_cast<const uint8_t*>(text.data()),
+                     reinterpret_cast<const uint8_t*>(text.data()) + len);
+    }
+    return bytes;
+}
+
 }  // namespace
 
 Result<AssetPakHeader> AssetPakBinary::ReadHeader(eastl::span<const uint8_t> buffer) {
@@ -22,13 +74,13 @@ Result<AssetPakHeader> AssetPakBinary::ReadHeader(eastl::span<const uint8_t> buf
         return LogAndMakeError("Buffer too small for AssetPakHeader");
 
     AssetPakHeader header;
-    std::memcpy(&header, buffer.data(), sizeof(AssetPakHeader));
+    std::memcpy(&header, buffer.data(), sizeof(header));
 
     if (header.magic != PAK_MAGIC)
         return LogAndMakeError("Invalid PAK magic header");
 
     if (header.version != PAK_VERSION)
-        return LogAndMakeError("Unsupported PAK version {}", header.version);
+        return LogAndMakeError("Unsupported PAK version {} (expected {})", header.version, PAK_VERSION);
 
     return header;
 }
@@ -41,7 +93,9 @@ Result<AssetPakManifest> AssetPakBinary::UnpackManifest(eastl::span<const uint8_
     AssetPakManifest meta;
     meta.header = *header_res;
 
-    if (!FitsInBuffer(meta.header.dependencies_offset, meta.header.dependencies_size, buffer.size()) ||
+    if (!FitsInBuffer(meta.header.name_offset, meta.header.name_size, buffer.size()) ||
+        !FitsInBuffer(meta.header.requires_offset, meta.header.requires_size, buffer.size()) ||
+        !FitsInBuffer(meta.header.catalog_offset, meta.header.catalog_size, buffer.size()) ||
         !FitsInBuffer(meta.header.resource_layout_offset, meta.header.resource_layout_size, buffer.size()) ||
         !FitsInBuffer(meta.header.content_paths_offset, meta.header.content_paths_size, buffer.size())) {
         return LogAndMakeError("PAK metadata offsets out of buffer bounds");
@@ -50,41 +104,54 @@ Result<AssetPakManifest> AssetPakBinary::UnpackManifest(eastl::span<const uint8_
     if (meta.header.resource_layout_size % sizeof(ResourceLayout) != 0)
         return LogAndMakeError("PAK resource layout size is not a multiple of ResourceLayout");
 
-    // 2. Распаковка зависимостей (с проверками границ на каждом шаге).
-    if (meta.header.dependencies_size > 0) {
-        const uint8_t* base = buffer.data() + meta.header.dependencies_offset;
-        const size_t section_size = static_cast<size_t>(meta.header.dependencies_size);
-        size_t off = 0;
+    // 1. Имя бандла.
+    {
+        SectionReader reader{buffer.data() + meta.header.name_offset, static_cast<size_t>(meta.header.name_size)};
+        if (meta.header.name_size > 0 && !reader.Str(meta.name))
+            return LogAndMakeError("PAK bundle name is out of bounds");
+        if (meta.name.empty())
+            return LogAndMakeError("PAK bundle name is empty");
+    }
 
-        if (section_size < sizeof(uint32_t))
-            return LogAndMakeError("PAK dependencies section too small for count");
-
+    // 2. Родительские бандлы.
+    if (meta.header.requires_size > 0) {
+        SectionReader reader{buffer.data() + meta.header.requires_offset,
+                             static_cast<size_t>(meta.header.requires_size)};
         uint32_t count = 0;
-        std::memcpy(&count, base + off, sizeof(count));
-        off += sizeof(count);
+        if (!reader.U32(count))
+            return LogAndMakeError("PAK requires section too small for count");
+        if (static_cast<size_t>(count) * sizeof(uint32_t) > reader.size - reader.off)
+            return LogAndMakeError("PAK requires count exceeds section size");
 
-        // Каждый элемент требует как минимум 4 байта под длину.
-        if (static_cast<size_t>(count) * sizeof(uint32_t) > section_size - off)
-            return LogAndMakeError("PAK dependency count exceeds section size");
-
-        meta.dependencies.reserve(count);
+        meta.requires_bundles.reserve(count);
         for (uint32_t i = 0; i < count; ++i) {
-            if (off + sizeof(uint32_t) > section_size)
-                return LogAndMakeError("PAK dependency length out of bounds");
-
-            uint32_t len = 0;
-            std::memcpy(&len, base + off, sizeof(len));
-            off += sizeof(len);
-
-            if (len > section_size - off)
-                return LogAndMakeError("PAK dependency string out of bounds");
-
-            meta.dependencies.emplace_back(reinterpret_cast<const char*>(base + off), len);
-            off += len;
+            eastl::string required;
+            if (!reader.Str(required))
+                return LogAndMakeError("PAK requires entry is out of bounds");
+            meta.requires_bundles.push_back(eastl::move(required));
         }
     }
 
-    // 3. Распаковка ResourceLayout (после проверки кратности размеру записи).
+    // 3. Каталог бандла.
+    if (meta.header.catalog_size > 0) {
+        SectionReader reader{buffer.data() + meta.header.catalog_offset, static_cast<size_t>(meta.header.catalog_size)};
+        uint32_t count = 0;
+        if (!reader.U32(count))
+            return LogAndMakeError("PAK catalog section too small for count");
+        // Минимум 12 байт на запись (три пустые строки + id), чтобы count не обогнал секцию.
+        if (static_cast<size_t>(count) * (3 * sizeof(uint32_t) + sizeof(uint64_t)) > reader.size - reader.off)
+            return LogAndMakeError("PAK catalog count exceeds section size");
+
+        meta.catalog.reserve(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            AssetCatalogEntry entry;
+            if (!reader.Str(entry.key) || !reader.Str(entry.kind) || !reader.Str(entry.path) || !reader.U64(entry.id))
+                return LogAndMakeError("PAK catalog entry is out of bounds");
+            meta.catalog.push_back(eastl::move(entry));
+        }
+    }
+
+    // 4. ResourceLayout (после проверки кратности размеру записи).
     if (meta.header.resource_layout_size > 0) {
         const uint32_t layout_count = static_cast<uint32_t>(meta.header.resource_layout_size / sizeof(ResourceLayout));
         meta.layout.resize(layout_count);
@@ -92,41 +159,21 @@ Result<AssetPakManifest> AssetPakBinary::UnpackManifest(eastl::span<const uint8_
                     static_cast<size_t>(meta.header.resource_layout_size));
     }
 
-    // 4. Таблица uid -> авторский путь content-файлов.
+    // 5. Таблица uid -> авторский путь content-файлов (метаданные).
     if (meta.header.content_paths_size > 0) {
-        const uint8_t* base = buffer.data() + meta.header.content_paths_offset;
-        const size_t section_size = static_cast<size_t>(meta.header.content_paths_size);
-        size_t off = 0;
-
-        if (section_size < sizeof(uint32_t))
-            return LogAndMakeError("PAK content paths section too small for count");
-
+        SectionReader reader{buffer.data() + meta.header.content_paths_offset,
+                             static_cast<size_t>(meta.header.content_paths_size)};
         uint32_t count = 0;
-        std::memcpy(&count, base, sizeof(count));
-        off += sizeof(count);
-
-        // Запись — минимум 12 байт (uid + длина); так count не обгонит секцию.
-        if (static_cast<size_t>(count) * (sizeof(uint64_t) + sizeof(uint32_t)) > section_size - off)
+        if (!reader.U32(count))
+            return LogAndMakeError("PAK content paths section too small for count");
+        if (static_cast<size_t>(count) * (sizeof(uint64_t) + sizeof(uint32_t)) > reader.size - reader.off)
             return LogAndMakeError("PAK content path count exceeds section size");
 
         meta.content_paths.reserve(count);
         for (uint32_t i = 0; i < count; ++i) {
-            if (off + sizeof(uint64_t) + sizeof(uint32_t) > section_size)
-                return LogAndMakeError("PAK content path entry out of bounds");
-
             AssetPakContentPath entry;
-            std::memcpy(&entry.uid, base + off, sizeof(entry.uid));
-            off += sizeof(entry.uid);
-
-            uint32_t len = 0;
-            std::memcpy(&len, base + off, sizeof(len));
-            off += sizeof(len);
-
-            if (len > section_size - off)
-                return LogAndMakeError("PAK content path string out of bounds");
-
-            entry.path.assign(reinterpret_cast<const char*>(base + off), len);
-            off += len;
+            if (!reader.U64(entry.uid) || !reader.Str(entry.path))
+                return LogAndMakeError("PAK content path entry is out of bounds");
             meta.content_paths.push_back(eastl::move(entry));
         }
     }
@@ -135,28 +182,37 @@ Result<AssetPakManifest> AssetPakBinary::UnpackManifest(eastl::span<const uint8_
 }
 
 eastl::vector<uint8_t> AssetPakBinary::Pack(AssetPak& pak) {
-    // 1. Сериализуем зависимости (requirement_paks).
-    eastl::vector<uint8_t> deps_bytes;
+    // 1. Имя и родители.
+    eastl::vector<uint8_t> name_bytes = PackStrings(eastl::span<const eastl::string>(&pak.name, 1));
+    eastl::vector<uint8_t> requires_bytes = PackStrings(eastl::span<const eastl::string>(pak.requires_bundles));
 
-    if (!pak.requirement_paks.empty()) {
-        const uint32_t dep_count = static_cast<uint32_t>(pak.requirement_paks.size());
-        deps_bytes.insert(deps_bytes.end(), reinterpret_cast<const uint8_t*>(&dep_count),
-                          reinterpret_cast<const uint8_t*>(&dep_count) + sizeof(dep_count));
-
-        for (const auto& dep : pak.requirement_paks) {
-            const uint32_t len = static_cast<uint32_t>(dep.size());
-            deps_bytes.insert(deps_bytes.end(), reinterpret_cast<const uint8_t*>(&len),
-                              reinterpret_cast<const uint8_t*>(&len) + sizeof(len));
-            deps_bytes.insert(deps_bytes.end(), reinterpret_cast<const uint8_t*>(dep.data()),
-                              reinterpret_cast<const uint8_t*>(dep.data()) + len);
+    // 2. Каталог: ключ, вид, авторский путь, uid.
+    eastl::vector<uint8_t> catalog_bytes;
+    if (!pak.catalog.empty()) {
+        const uint32_t count = static_cast<uint32_t>(pak.catalog.size());
+        catalog_bytes.insert(catalog_bytes.end(), reinterpret_cast<const uint8_t*>(&count),
+                             reinterpret_cast<const uint8_t*>(&count) + sizeof(count));
+        for (const auto& entry : pak.catalog) {
+            auto append_string = [&](const eastl::string& text) {
+                const uint32_t len = static_cast<uint32_t>(text.size());
+                catalog_bytes.insert(catalog_bytes.end(), reinterpret_cast<const uint8_t*>(&len),
+                                     reinterpret_cast<const uint8_t*>(&len) + sizeof(len));
+                catalog_bytes.insert(catalog_bytes.end(), reinterpret_cast<const uint8_t*>(text.data()),
+                                     reinterpret_cast<const uint8_t*>(text.data()) + len);
+            };
+            append_string(entry.key);
+            append_string(entry.kind);
+            append_string(entry.path);
+            const auto* id_bytes = reinterpret_cast<const uint8_t*>(&entry.id);
+            catalog_bytes.insert(catalog_bytes.end(), id_bytes, id_bytes + sizeof(entry.id));
         }
     }
 
-    // 2. Строим таблицу ResourceLayout и склеенный буфер данных.
+    // 3. Строим таблицу ResourceLayout и склеенный буфер данных.
     eastl::vector<ResourceLayout> layout;
     // Резервируем место под все типы ресурсов
     layout.reserve(pak.meshes.size() + pak.mats.size() + pak.shaders.size() + pak.textures.size() + pak.fonts.size() +
-                   pak.contents.size() + 2);
+                   pak.contents.size());
     eastl::vector<uint8_t> data_buffer;
     // Один id не может лежать в паке дважды: материал, запечённый в mats, и тот же файл
     // из data — это один ресурс.
@@ -178,9 +234,6 @@ eastl::vector<uint8_t> AssetPakBinary::Pack(AssetPak& pak) {
         append_bytes(guid, bytes.data(), bytes.size());
     };
 
-    // Берём min(вектор.size(), вектор_data.size()), чтобы не выйти за границы
-    // при возможном рассинхроне параллельных массивов.
-
     const size_t mesh_count = pak.meshes.size() < pak.meshes_data.size() ? pak.meshes.size() : pak.meshes_data.size();
     for (size_t i = 0; i < mesh_count; ++i)
         append_resource(pak.meshes[i], pak.meshes_data[i]);
@@ -189,13 +242,11 @@ eastl::vector<uint8_t> AssetPakBinary::Pack(AssetPak& pak) {
     for (size_t i = 0; i < mat_count; ++i)
         append_resource(pak.mats[i], pak.mats_data[i]);
 
-    // Добавляем сохранение шейдеров
     const size_t shader_count =
         pak.shaders.size() < pak.shaders_data.size() ? pak.shaders.size() : pak.shaders_data.size();
     for (size_t i = 0; i < shader_count; ++i)
         append_resource(pak.shaders[i], pak.shaders_data[i]);
 
-    // Добавляем сохранение текстур
     const size_t texture_count =
         pak.textures.size() < pak.textures_data.size() ? pak.textures.size() : pak.textures_data.size();
     for (size_t i = 0; i < texture_count; ++i)
@@ -206,10 +257,7 @@ eastl::vector<uint8_t> AssetPakBinary::Pack(AssetPak& pak) {
     for (size_t i = 0; i < font_count; ++i)
         append_resource(pak.fonts[i], pak.fonts_data[i]);
 
-    // Content-файлы: идентичность — uid, данные — текст. Путь кладём в таблицу только для
-    // того uid, который действительно попал в layout (повтор id отсекает append), иначе
-    // таблица разъехалась бы с содержимым.
-    eastl::vector<AssetPakContentPath> content_paths;
+    // Content-файлы: идентичность — uid, данные — текст.
     const size_t content_count =
         pak.contents.size() < pak.contents_data.size() ? pak.contents.size() : pak.contents_data.size();
     for (size_t i = 0; i < content_count; ++i) {
@@ -223,20 +271,17 @@ eastl::vector<uint8_t> AssetPakBinary::Pack(AssetPak& pak) {
         entry.size = static_cast<uint64_t>(pak.contents_data[i].size());
         data_buffer.insert(data_buffer.end(), pak.contents_data[i].begin(), pak.contents_data[i].end());
         layout.push_back(entry);
-
-        if (i < pak.content_paths.size())
-            content_paths.push_back(AssetPakContentPath{uid, pak.content_paths[i]});
     }
 
-    // Таблица uid -> авторский путь: только она позволяет игре найти файл по пути,
-    // названному кодом (стартовая сцена) или документом.
+    // Таблица uid -> авторский путь: метаданные для диагностики и для кода, который всё ещё
+    // называет файл путём.
     eastl::vector<uint8_t> paths_bytes;
     {
-        const uint32_t count = static_cast<uint32_t>(content_paths.size());
+        const uint32_t count = static_cast<uint32_t>(pak.paths.size());
         const auto* count_bytes = reinterpret_cast<const uint8_t*>(&count);
         paths_bytes.insert(paths_bytes.end(), count_bytes, count_bytes + sizeof(count));
 
-        for (const auto& content : content_paths) {
+        for (const auto& content : pak.paths) {
             const uint64_t uid = content.uid;
             const uint32_t len = static_cast<uint32_t>(content.path.size());
 
@@ -249,15 +294,21 @@ eastl::vector<uint8_t> AssetPakBinary::Pack(AssetPak& pak) {
         }
     }
 
-    // 3. Формируем заголовок.
+    // 4. Формируем заголовок.
     AssetPakHeader header{};
     header.magic = PAK_MAGIC;
     header.version = PAK_VERSION;
 
-    header.dependencies_offset = sizeof(AssetPakHeader);
-    header.dependencies_size = static_cast<uint64_t>(deps_bytes.size());
+    header.name_offset = sizeof(AssetPakHeader);
+    header.name_size = static_cast<uint64_t>(name_bytes.size());
 
-    header.resource_layout_offset = header.dependencies_offset + header.dependencies_size;
+    header.requires_offset = header.name_offset + header.name_size;
+    header.requires_size = static_cast<uint64_t>(requires_bytes.size());
+
+    header.catalog_offset = header.requires_offset + header.requires_size;
+    header.catalog_size = static_cast<uint64_t>(catalog_bytes.size());
+
+    header.resource_layout_offset = header.catalog_offset + header.catalog_size;
     header.resource_layout_size = static_cast<uint64_t>(layout.size() * sizeof(ResourceLayout));
 
     header.content_paths_offset = header.resource_layout_offset + header.resource_layout_size;
@@ -266,20 +317,23 @@ eastl::vector<uint8_t> AssetPakBinary::Pack(AssetPak& pak) {
     header.data_offset = header.content_paths_offset + header.content_paths_size;
     header.data_size = static_cast<uint64_t>(data_buffer.size());
 
-    // 4. Собираем итоговый буфер.
+    // 5. Собираем итоговый буфер.
     eastl::vector<uint8_t> result(static_cast<size_t>(header.data_offset + header.data_size));
     std::memcpy(result.data(), &header, sizeof(header));
 
-    if (!deps_bytes.empty())
-        std::memcpy(result.data() + header.dependencies_offset, deps_bytes.data(), deps_bytes.size());
+    auto copy_section = [&](uint64_t offset, const eastl::vector<uint8_t>& bytes) {
+        if (!bytes.empty())
+            std::memcpy(result.data() + offset, bytes.data(), bytes.size());
+    };
+    copy_section(header.name_offset, name_bytes);
+    copy_section(header.requires_offset, requires_bytes);
+    copy_section(header.catalog_offset, catalog_bytes);
     if (!layout.empty()) {
         std::memcpy(result.data() + header.resource_layout_offset, layout.data(),
                     static_cast<size_t>(header.resource_layout_size));
     }
-    if (!paths_bytes.empty())
-        std::memcpy(result.data() + header.content_paths_offset, paths_bytes.data(), paths_bytes.size());
-    if (!data_buffer.empty())
-        std::memcpy(result.data() + header.data_offset, data_buffer.data(), data_buffer.size());
+    copy_section(header.content_paths_offset, paths_bytes);
+    copy_section(header.data_offset, data_buffer);
 
     return result;
 }

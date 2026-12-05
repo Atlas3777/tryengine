@@ -1,22 +1,34 @@
 #include "editor/BuildSystem.hpp"
 
 #include <EASTL/algorithm.h>
+#include <EASTL/hash_map.h>
 #include <EASTL/hash_set.h>
-#include <EASTL/sort.h>
-#include <EASTL/unique_ptr.h>
-#include <EASTL/unordered_map.h>
-#include <type_traits>
+#include <EASTL/string_view.h>
+#include <cerrno>
+#include <cstdio>
+#include <fstream>
 
-#include "../../engine_source/resources/include/engine/resources/binary/AssetPakBinary.hpp"
-#include "../../engine_source/resources/include/engine/resources/binary/MeshBinary.hpp"
+#if defined(_WIN32)
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
+
 #include "engine/graphics/MaterialConfig.hpp"
+#include "engine/platform/Directory.hpp"
 #include "engine/resources/AssetBytes.hpp"
-#include "engine/resources/AssetPak.hpp"
+#include "engine/resources/ConfigFormat.hpp"
 #include "engine/resources/ContentAssets.hpp"
+#include "engine/resources/binary/AssetPakBinary.hpp"
+#include "engine/resources/binary/MeshBinary.hpp"
 
 namespace tryeditor {
-
 namespace {
+
+using namespace tryengine::resources;
+using tryengine::async::Task;
+
+constexpr uint64_t BUNDLE_VERSION = 1;
 
 bool StartsWith(eastl::string_view value, eastl::string_view prefix) {
     return value.size() >= prefix.size() && value.substr(0, prefix.size()) == prefix;
@@ -26,30 +38,304 @@ bool EndsWith(eastl::string_view value, eastl::string_view suffix) {
     return value.size() >= suffix.size() && value.substr(value.size() - suffix.size()) == suffix;
 }
 
-void AppendUnique(eastl::vector<uint64_t>& destination, eastl::vector<uint64_t> source) {
-    destination.insert(destination.end(), source.begin(), source.end());
-    eastl::sort(destination.begin(), destination.end());
-    destination.erase(eastl::unique(destination.begin(), destination.end()), destination.end());
+// Авторский путь из бандла (`content/...`, `assets/...`) в ключ реестра: `game/...`.
+// Идентичность всё равно uid; путь здесь — только способ его найти на сборке.
+eastl::string RepoPath(eastl::string_view path) {
+    if (path.empty())
+        return {};
+    if (path[0] == '/' || StartsWith(path, "game/"))
+        return eastl::string(path);
+    eastl::string result("game/");
+    result.append(path.data(), path.size());
+    return result;
 }
 
-struct ContentFile {
+// Вид ресурса выводится из расширения источника: это единственное место, где он задан.
+eastl::string KindOfSource(eastl::string_view path) {
+    if (EndsWith(path, ".scene"))
+        return "scene";
+    if (EndsWith(path, ".prefab"))
+        return "prefab";
+    if (EndsWith(path, ".png") || EndsWith(path, ".jpg") || EndsWith(path, ".jpeg"))
+        return "texture";
+    if (EndsWith(path, ".ttf"))
+        return "font";
+    if (EndsWith(path, ".mat"))
+        return "material";
+    if (EndsWith(path, ".mesh"))
+        return "mesh";
+    if (EndsWith(path, ".slang"))
+        return "shader";
+    return {};
+}
+
+bool IsDocumentKind(eastl::string_view kind) {
+    return kind == "scene" || kind == "prefab";
+}
+
+eastl::string ReadTextFile(const eastl::string& path) {
+    std::ifstream file(path.c_str(), std::ios::binary);
+    if (!file.is_open())
+        return {};
+    file.seekg(0, std::ios::end);
+    const std::streamoff size = file.tellg();
+    file.seekg(0, std::ios::beg);
+    if (size <= 0)
+        return {};
+    eastl::string text(static_cast<size_t>(size), '\0');
+    file.read(text.data(), size);
+    if (!file.good())
+        return {};
+    return text;
+}
+
+bool EnsureDirectory(const eastl::string& path) {
+#if defined(_WIN32)
+    if (_mkdir(path.c_str()) == 0)
+        return true;
+#else
+    if (mkdir(path.c_str(), 0755) == 0)
+        return true;
+#endif
+    // Уже существует — тоже успех.
+    return errno == EEXIST;
+}
+
+eastl::string ConfigString(const ConfigField* field) {
+    if (!field)
+        return {};
+    if (const auto* value = eastl::get_if<eastl::string>(&field->value))
+        return *value;
+    return {};
+}
+
+struct BundleRef {
+    eastl::string key;
+    // Авторский путь в том виде, в каком его написал бандл (`content/...`, `assets/...`).
     eastl::string path;
+    eastl::string kind;
     uint64_t id = 0;
-    eastl::vector<uint8_t> data;
 };
 
+struct BundleDoc {
+    eastl::string file;
+    eastl::string name;
+    eastl::vector<eastl::string> requires_bundles;
+    eastl::vector<BundleRef> documents;
+    eastl::vector<BundleRef> assets;
+};
+
+enum class ResKind { Content, Material, Mesh, Shader, Texture, Font };
+
+struct Plan {
+    BundleDoc doc;
+    eastl::hash_map<uint64_t, ResKind> needs;
+    // Вложенные префабы этого бандла: проверяются после раскладки, а не пакуются здесь.
+    eastl::vector<uint64_t> prefab_deps;
+};
+
+bool ParseBundle(const eastl::string& path, const eastl::string& text, AssetRegistry& registry, BundleDoc& out,
+                 eastl::string& error) {
+    auto parsed = ParseConfig(eastl::string_view(text.data(), text.size()));
+    if (!parsed.has_value()) {
+        error = tryengine::fmt::format("parse: {}", parsed.error().Message());
+        return false;
+    }
+
+    out.file = path;
+
+    const uint64_t version = content_detail::ConfigUInt64(FindField(*parsed, "version"));
+    if (version != BUNDLE_VERSION) {
+        error = tryengine::fmt::format("unsupported version {} (expected {})", version, BUNDLE_VERSION);
+        return false;
+    }
+
+    out.name = ConfigString(FindField(*parsed, "name"));
+    if (out.name.empty()) {
+        error = "a bundle needs a non-empty 'name'";
+        return false;
+    }
+    if (out.name.size() > 128 || out.name[0] == '.') {
+        error = tryengine::fmt::format("invalid bundle name '{}'", out.name.c_str());
+        return false;
+    }
+
+    if (const ConfigField* requires_field = FindField(*parsed, "requires")) {
+        const ConfigArray* requires_array = GetArray(requires_field->value);
+        if (!requires_array) {
+            error = "'requires' must be an array";
+            return false;
+        }
+        for (const auto& element : requires_array->elements) {
+            const eastl::string required = ConfigString(&element);
+            if (required.empty() || required == out.name) {
+                error = "every 'requires' entry must be a non-empty bundle name, not itself";
+                return false;
+            }
+            if (eastl::find(out.requires_bundles.begin(), out.requires_bundles.end(), required) ==
+                out.requires_bundles.end())
+                out.requires_bundles.push_back(required);
+        }
+    }
+
+    auto parse_list = [&](const char* field_name, bool documents, eastl::vector<BundleRef>& refs) -> bool {
+        const ConfigField* field = FindField(*parsed, field_name);
+        if (!field)
+            return true;
+        const ConfigArray* array = GetArray(field->value);
+        if (!array) {
+            error = tryengine::fmt::format("'{}' must be an array", field_name);
+            return false;
+        }
+
+        for (const auto& element : array->elements) {
+            const ConfigObject* object = GetObject(element.value);
+            if (!object) {
+                error = tryengine::fmt::format("every '{}' entry must be an object", field_name);
+                return false;
+            }
+
+            BundleRef ref;
+            ref.key = ConfigString(FindField(*object, "key"));
+            ref.path = ConfigString(FindField(*object, "path"));
+            if (ref.key.empty() || ref.path.empty()) {
+                error = tryengine::fmt::format("every '{}' entry needs 'key' and 'path'", field_name);
+                return false;
+            }
+
+            ref.kind = KindOfSource(ref.path);
+            if (ref.kind.empty()) {
+                error = tryengine::fmt::format(
+                    "'{}' has an unknown extension; expected scene, prefab, png, ttf, mat or mesh", ref.path.c_str());
+                return false;
+            }
+            if (documents != IsDocumentKind(ref.kind)) {
+                error = tryengine::fmt::format("'{}' is a {}, which does not belong in '{}'", ref.path.c_str(),
+                                               ref.kind.c_str(), field_name);
+                return false;
+            }
+
+            const auto id = registry.ResolvePath(RepoPath(ref.path));
+            if (!id.has_value() || *id == 0) {
+                error = tryengine::fmt::format("'{}' is not a registered asset", ref.path.c_str());
+                return false;
+            }
+            ref.id = *id;
+            refs.push_back(eastl::move(ref));
+        }
+        return true;
+    };
+
+    if (!parse_list("documents", true, out.documents))
+        return false;
+    if (!parse_list("assets", false, out.assets))
+        return false;
+
+    // Каталог бандла — одно пространство ключей: документ и ассет не могут делить ключ.
+    eastl::hash_set<eastl::string> keys;
+    for (const auto& ref : out.documents) {
+        if (!keys.insert(ref.key).second) {
+            error = tryengine::fmt::format("key '{}' is declared twice", ref.key.c_str());
+            return false;
+        }
+    }
+    for (const auto& ref : out.assets) {
+        if (!keys.insert(ref.key).second) {
+            error = tryengine::fmt::format("key '{}' is declared twice", ref.key.c_str());
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Топологический порядок с глубиной; одновременно проверяет существование родителей и
+// отсутствие циклов. Глубина нужна, чтобы выбрать ближайшего общего предка при раскладке.
+bool OrderPlans(eastl::vector<Plan>& plans, eastl::vector<int>& depth, eastl::string& error) {
+    const size_t count = plans.size();
+    depth.assign(count, 0);
+
+    eastl::hash_map<eastl::string, size_t> index;
+    for (size_t i = 0; i < count; ++i) {
+        auto inserted = index.emplace(plans[i].doc.name, i);
+        if (!inserted.second) {
+            error = tryengine::fmt::format("bundle '{}' is declared twice", plans[i].doc.name.c_str());
+            return false;
+        }
+    }
+
+    for (const auto& plan : plans) {
+        for (const auto& required : plan.doc.requires_bundles) {
+            if (index.find(required) == index.end()) {
+                error = tryengine::fmt::format("bundle '{}' requires unknown bundle '{}'", plan.doc.name.c_str(),
+                                               required.c_str());
+                return false;
+            }
+        }
+    }
+
+    eastl::vector<uint8_t> color(count, 0);
+    auto visit = [&](auto&& self, size_t i) -> bool {
+        if (color[i] == 1) {
+            error = tryengine::fmt::format("bundle '{}' is part of a 'requires' cycle", plans[i].doc.name.c_str());
+            return false;
+        }
+        if (color[i] == 2)
+            return true;
+
+        color[i] = 1;
+        int deepest = 0;
+        for (const auto& required : plans[i].doc.requires_bundles) {
+            const size_t j = index[required];
+            if (!self(self, j))
+                return false;
+            deepest = eastl::max(deepest, depth[j] + 1);
+        }
+        color[i] = 2;
+        depth[i] = deepest;
+        return true;
+    };
+
+    for (size_t i = 0; i < count; ++i)
+        if (!visit(visit, i))
+            return false;
+    return true;
+}
+
+void BuildAncestors(const eastl::vector<Plan>& plans, eastl::vector<eastl::vector<uint8_t>>& ancestors) {
+    const size_t count = plans.size();
+    ancestors.assign(count, eastl::vector<uint8_t>(count, 0));
+
+    eastl::hash_map<eastl::string, size_t> index;
+    for (size_t i = 0; i < count; ++i)
+        index.emplace(plans[i].doc.name, i);
+
+    for (size_t i = 0; i < count; ++i) {
+        eastl::vector<size_t> stack{i};
+        while (!stack.empty()) {
+            const size_t current = stack.back();
+            stack.pop_back();
+            if (ancestors[i][current] != 0)
+                continue;
+            ancestors[i][current] = 1;
+            for (const auto& required : plans[current].doc.requires_bundles)
+                stack.push_back(index[required]);
+        }
+    }
+}
+
+void AddNeed(Plan& plan, uint64_t id, ResKind kind) {
+    if (id != 0)
+        plan.needs[id] = kind;
+}
+
 // Материал по умолчанию из артефакта меша (0, если его нет или артефакт не читается).
-// Гид меша адресует только геометрию, поэтому пак обязан положить этот материал и его
-// шейдер/текстуры: иначе рантайм получит меш, которому нечем рисоваться.
-tryengine::async::Task<uint64_t> ReadMeshDefaultMaterial(tryengine::resources::AsyncFileManager& file_manager,
-                                                         tryengine::resources::AssetRegistry& registry,
-                                                         uint64_t mesh_id) {
-    auto bytes = co_await tryengine::resources::ReadAssetBytes(file_manager, registry, mesh_id);
+Task<uint64_t> ReadMeshDefaultMaterial(AsyncFileManager& file_manager, AssetRegistry& registry, uint64_t mesh_id) {
+    auto bytes = co_await ReadAssetBytes(file_manager, registry, mesh_id);
     if (!bytes.has_value())
         co_return 0;
 
-    auto header =
-        tryengine::resources::MeshBinary::UnpackHeader(eastl::span<const uint8_t>(bytes->data(), bytes->size()));
+    auto header = MeshBinary::UnpackHeader(eastl::span<const uint8_t>(bytes->data(), bytes->size()));
     if (!header.has_value())
         co_return 0;
 
@@ -58,404 +344,390 @@ tryengine::async::Task<uint64_t> ReadMeshDefaultMaterial(tryengine::resources::A
 
 }  // namespace
 
-eastl::vector<uint64_t> BuildSystem::ExtractAndRemoveShared(eastl::span<eastl::vector<uint64_t>*> per_scene_lists) {
-    eastl::unordered_map<uint64_t, uint32_t> ref_count;
-    size_t hint = 0;
-    for (auto* list : per_scene_lists)
-        hint += list->size();
-    ref_count.reserve(hint);
+void BuildSystem::RegisterLooseBundles() {
+    auto& registry = res_m_.GetAssetRegistry();
 
-    for (auto* list : per_scene_lists) {
-        // ВАЖНО: Уникализируем ресурсы в пределах ОДНОЙ сцены.
-        // Иначе, если 2 материала на сцене А используют одну текстуру, ref_count станет 2,
-        // и текстура ошибочно уедет в common пак.
-        eastl::sort(list->begin(), list->end());
-        list->erase(eastl::unique(list->begin(), list->end()), list->end());
+    eastl::vector<eastl::string> bundle_files;
+    const bool readable = tryengine::filesystem::ReadDirectory(
+        "game/bundles", [&](eastl::string_view name, tryengine::filesystem::EntryKind kind) {
+            if (kind != tryengine::filesystem::EntryKind::File || !EndsWith(name, ".bundle"))
+                return;
+            eastl::string path("game/bundles/");
+            path.append(name.data(), name.size());
+            bundle_files.push_back(eastl::move(path));
+        });
+    if (!readable) {
+        LogError(LogCategory::Importer, "cannot open 'game/bundles'");
+        return;
+    }
+    eastl::sort(bundle_files.begin(), bundle_files.end());
 
-        for (uint64_t g : *list)
-            ++ref_count[g];
+    for (const auto& file : bundle_files) {
+        const eastl::string text = ReadTextFile(file);
+        if (text.empty()) {
+            LogError(LogCategory::Importer, "bundle '{}' is empty or unreadable", file.c_str());
+            continue;
+        }
+
+        BundleDoc doc;
+        eastl::string error;
+        if (!ParseBundle(file, text, registry, doc, error)) {
+            LogError(LogCategory::Importer, "bundle '{}': {}", file.c_str(), error.c_str());
+            continue;
+        }
+
+        AssetBundle bundle;
+        bundle.name = doc.name;
+        bundle.requires_bundles = doc.requires_bundles;
+        for (const auto& ref : doc.documents)
+            bundle.entries.push_back(AssetCatalogEntry{ref.key, ref.kind, ref.id, ref.path});
+        for (const auto& ref : doc.assets)
+            bundle.entries.push_back(AssetCatalogEntry{ref.key, ref.kind, ref.id, ref.path});
+        registry.AddBundle(eastl::move(bundle));
     }
 
-    // 2. Отбираем общие и сортируем (детерминированный билд + binary_search ниже).
-    eastl::vector<uint64_t> shared;
-    shared.reserve(ref_count.size());
-    for (const auto& kv : ref_count)
-        if (kv.second > 1)
-            shared.push_back(kv.first);
-    eastl::sort(shared.begin(), shared.end());
-
-    // 3. Чистим каждый список.
-    auto is_shared = [&shared](uint64_t g) { return eastl::binary_search(shared.begin(), shared.end(), g); };
-    for (auto* list : per_scene_lists)
-        list->erase(eastl::remove_if(list->begin(), list->end(), is_shared), list->end());
-
-    return shared;
+    LogInfo(LogCategory::Importer, "registered {} loose bundle(s) from game/bundles", bundle_files.size());
 }
 
-tryengine::async::Task<void> BuildSystem::Build(eastl::span<SceneDTO> scenes, const char* build_directory) {
-    LogInfo("BuildSystem::Build enter");
-
-    // Контейнер для хранения хэндлов. Используем type-erasure, чтобы не знать точный тип хэндла.
-    // Когда active_handles выйдет из скоупа в конце билда, кастомный делитер корректно удалит
-    // скопированные хэндлы, что автоматически отпустит ресурсы из кэша ResourceManager.
-    eastl::vector<eastl::unique_ptr<void, void (*)(void*)>> active_handles;
-    auto store_handle = [&](auto&& handle_opt) {
-        if (handle_opt.has_value()) {
-            using H = std::decay_t<decltype(*handle_opt)>;
-            active_handles.push_back(eastl::unique_ptr<void, void (*)(void*)>(
-                new H(*handle_opt), [](void* p) { delete static_cast<H*>(p); }));
-        }
-    };
-
-    // Внутренние списки зависимостей для каждой сцены (не лезем в SceneDTO)
-    eastl::vector<eastl::vector<uint64_t>> per_scene_shaders(scenes.size());
-    eastl::vector<eastl::vector<uint64_t>> per_scene_textures(scenes.size());
-
-    // 0. Материалы по умолчанию приходят из артефактов мешей. Это делается до разрешения
-    // материалов, чтобы шейдеры и текстуры дефолтов попали в тот же пак, что и меш.
-    for (size_t i = 0; i < scenes.size(); ++i) {
-        for (const uint64_t mesh : scenes[i].meshes) {
-            auto material = co_await ReadMeshDefaultMaterial(file_m_, res_m_.GetAssetRegistry(), mesh);
-            if (material.has_value() && *material != 0)
-                scenes[i].mats.push_back(*material);
-        }
-    }
-
-    // 1. Резолвим зависимости материалов через ResourceManager
-    LogInfo("Resolving material dependencies...");
-    for (size_t i = 0; i < scenes.size(); ++i) {
-        const auto& s = scenes[i];
-        for (uint64_t mat : s.mats) {
-            // Загружаем данные материала (ConfigFormat), чтобы достать GUID'ы шейдера и текстур
-            auto mat_res = co_await res_m_.GetAsync<tryengine::graphics::MaterialConfig>(mat);
-            store_handle(mat_res);  // Сохраняем хэндл, чтобы ресурс не выгрузился из кэша
-
-            if (mat_res.has_value()) {
-                const auto& asset_data = *mat_res;
-                if (asset_data->shader != 0)
-                    per_scene_shaders[i].push_back(asset_data->shader);
-                for (const auto& field : asset_data->textures.fields)
-                    if (const auto* texture_id = eastl::get_if<uint64_t>(&field.value); texture_id && *texture_id != 0)
-                        per_scene_textures[i].push_back(*texture_id);
-            }
-        }
-    }
-    LogInfo("Dependencies resolved.");
-
-    // 2. Собираем указатели на все списки для дедупликации
-    eastl::vector<eastl::vector<uint64_t>*> mesh_lists;
-    eastl::vector<eastl::vector<uint64_t>*> mat_lists;
-    eastl::vector<eastl::vector<uint64_t>*> shader_lists;
-    eastl::vector<eastl::vector<uint64_t>*> texture_lists;
-
-    mesh_lists.reserve(scenes.size());
-    mat_lists.reserve(scenes.size());
-    shader_lists.reserve(scenes.size());
-    texture_lists.reserve(scenes.size());
-
-    for (size_t i = 0; i < scenes.size(); ++i) {
-        mesh_lists.push_back(&scenes[i].meshes);
-        mat_lists.push_back(&scenes[i].mats);
-        shader_lists.push_back(&per_scene_shaders[i]);
-        texture_lists.push_back(&per_scene_textures[i]);
-    }
-
-    auto common_meshes = ExtractAndRemoveShared(eastl::span(mesh_lists));
-    auto common_mats = ExtractAndRemoveShared(eastl::span(mat_lists));
-    auto common_shaders = ExtractAndRemoveShared(eastl::span(shader_lists));
-    auto common_textures = ExtractAndRemoveShared(eastl::span(texture_lists));
-
-    LogInfo("ExtractAndRemoveShared end");
-    for (auto& mat_guid : common_mats)
-        LogInfo("COMMON GUID MAT {}", mat_guid);
-    for (auto& mesh_guid : common_meshes)
-        LogInfo("COMMON MESH {}", mesh_guid);
-    for (auto& shader_guid : common_shaders)
-        LogInfo("COMMON SHADER {}", shader_guid);
-    for (auto& tex_guid : common_textures)
-        LogInfo("COMMON TEXTURE {}", tex_guid);
-
-    SceneDTO common_dto{};
-    common_dto.meshes = eastl::move(common_meshes);
-    common_dto.mats = eastl::move(common_mats);
-    common_dto.name = "common_dto";
-
-    // 3. Собираем content до common-пака: префабы должны уехать туда вместе со своими
-    // мешами и материалами, иначе Prefab::Spawn в игре получит текст без ресурсов.
-    eastl::vector<uint64_t> bundle_textures;
-    eastl::vector<uint64_t> common_fonts;
-    eastl::vector<ContentFile> content_files;
-    const auto content_paths = res_m_.GetAssetRegistry().AuthoritativePaths();
-    for (const auto& path : content_paths) {
-        const bool is_prefab = StartsWith(path, "game/content/") && EndsWith(path, ".prefab");
-        const bool is_data = StartsWith(path, "game/data/");
-        if (!is_prefab && !is_data)
-            continue;
-
-        const auto id = res_m_.GetAssetRegistry().ResolvePath(path);
-        if (!id.has_value()) {
-            LogError("Content file '{}' has no uid; skipped", path.c_str());
-            continue;
-        }
-        auto bytes = co_await tryengine::resources::ReadAssetBytes(file_m_, res_m_.GetAssetRegistry(), *id);
-        if (!bytes.has_value()) {
-            LogError("Content file '{}' is not readable; skipped", path.c_str());
-            continue;
-        }
-
-        ContentFile file;
-        file.path = path;
-        file.id = *id;
-        file.data = eastl::move(*bytes);
-
-        if (is_prefab) {
-            const eastl::string_view text(reinterpret_cast<const char*>(file.data.data()), file.data.size());
-            tryengine::resources::ContentDependencies deps;
-            tryengine::resources::CollectPrefabDependencies(text, res_m_.GetAssetRegistry(), deps);
-            AppendUnique(common_dto.meshes, eastl::move(deps.meshes));
-            AppendUnique(common_dto.mats, eastl::move(deps.materials));
-        } else if (is_data && EndsWith(path, ".bundle")) {
-            // A bundle is the screen's manifest: its textures and fonts are referenced by
-            // nothing else, so common is the only place they can ride.
-            const eastl::string_view text(reinterpret_cast<const char*>(file.data.data()), file.data.size());
-            tryengine::resources::ContentDependencies deps;
-            tryengine::resources::CollectBundleDependencies(text, res_m_.GetAssetRegistry(), deps);
-            AppendUnique(common_dto.meshes, eastl::move(deps.meshes));
-            AppendUnique(common_dto.mats, eastl::move(deps.materials));
-            for (uint64_t texture : deps.textures)
-                bundle_textures.push_back(texture);
-            for (uint64_t font : deps.fonts)
-                common_fonts.push_back(font);
-        } else if (is_data && EndsWith(path, ".mat")) {
-            // A material may be requested at runtime by path even if no scene/prefab
-            // references it; its shader and textures belong in common as well.
-            eastl::vector<uint64_t> data_mat;
-            data_mat.push_back(*id);
-            AppendUnique(common_dto.mats, eastl::move(data_mat));
-        }
-
-        content_files.push_back(eastl::move(file));
-    }
-
-    // Меши префабов тоже несут свой дефолтный материал: он уезжает в common вместе с ними.
-    for (const uint64_t mesh : common_dto.meshes) {
-        auto material = co_await ReadMeshDefaultMaterial(file_m_, res_m_.GetAssetRegistry(), mesh);
-        if (material.has_value() && *material != 0)
-            common_dto.mats.push_back(*material);
-    }
-
-    // Материалы (общие и из префабов) тянут за собой шейдеры и текстуры.
-    for (uint64_t mat : common_dto.mats) {
-        auto mat_res = co_await res_m_.GetAsync<tryengine::graphics::MaterialConfig>(mat);
-        if (!mat_res.has_value()) {
-            LogError("Common material {} is not readable; skipped", mat);
-            continue;
-        }
-        const auto& asset_data = *mat_res;
-        if (asset_data->shader != 0)
-            common_shaders.push_back(asset_data->shader);
-        for (const auto& field : asset_data->textures.fields)
-            if (const auto* texture_id = eastl::get_if<uint64_t>(&field.value); texture_id && *texture_id != 0)
-                common_textures.push_back(*texture_id);
-    }
-    eastl::sort(common_shaders.begin(), common_shaders.end());
-    common_shaders.erase(eastl::unique(common_shaders.begin(), common_shaders.end()), common_shaders.end());
-    // Textures a bundle names are drawn by the UI and referenced by nothing else; they belong
-    // in common exactly like the material textures above.
-    for (const uint64_t texture : bundle_textures)
-        if (texture != 0)
-            common_textures.push_back(texture);
-    eastl::sort(common_textures.begin(), common_textures.end());
-    common_textures.erase(eastl::unique(common_textures.begin(), common_textures.end()), common_textures.end());
-    eastl::sort(common_fonts.begin(), common_fonts.end());
-    common_fonts.erase(eastl::unique(common_fonts.begin(), common_fonts.end()), common_fonts.end());
-
-    // A bundle asset may also be referenced by one scene; it must not be packed twice. After
-    // common is final, remove every common id from the per-scene lists (the same reason
-    // ExtractAndRemoveShared exists, extended to assets common got from bundles/content).
-    eastl::sort(common_dto.meshes.begin(), common_dto.meshes.end());
-    common_dto.meshes.erase(eastl::unique(common_dto.meshes.begin(), common_dto.meshes.end()), common_dto.meshes.end());
-    eastl::sort(common_dto.mats.begin(), common_dto.mats.end());
-    common_dto.mats.erase(eastl::unique(common_dto.mats.begin(), common_dto.mats.end()), common_dto.mats.end());
-
-    auto remove_common = [](eastl::vector<uint64_t>& list, const eastl::vector<uint64_t>& common) {
-        if (list.empty() || common.empty())
-            return;
-        list.erase(
-            eastl::remove_if(list.begin(), list.end(),
-                             [&common](uint64_t id) { return eastl::binary_search(common.begin(), common.end(), id); }),
-            list.end());
-    };
-    for (size_t i = 0; i < scenes.size(); ++i) {
-        remove_common(scenes[i].meshes, common_dto.meshes);
-        remove_common(scenes[i].mats, common_dto.mats);
-        remove_common(per_scene_shaders[i], common_shaders);
-        remove_common(per_scene_textures[i], common_textures);
-    }
-
-    eastl::vector<tryengine::resources::AssetPak> asset_paks;
-
-    // 4. Пакуем сцены вместе с их уникальными зависимостями
-    for (size_t i = 0; i < scenes.size(); ++i) {
-        auto o = co_await CreatePak(scenes[i], per_scene_shaders[i], per_scene_textures[i], {});
-        if (!o.has_value())
-            co_return LogAndMakeError("Create Pak Is Failed");
-        // Общие ресурсы и content лежат в common; PakManager подтянет его по зависимостям.
-        o->requirement_paks.push_back("content/common_dto.pak");
-        asset_paks.emplace_back(eastl::move(*o));
-    }
-
-    // 5. Пакуем общие ресурсы: сцены делят их между собой, а префабы могут понадобиться
-    // в любой момент, поэтому common несёт все prefab/data и их зависимости.
-    auto common_result = co_await CreatePak(common_dto, common_shaders, common_textures, common_fonts);
-    if (!common_result.has_value())
-        co_return LogAndMakeError("Create Pak Is Failed");
-
-    tryengine::resources::AssetPak common_pak = eastl::move(*common_result);
-
-    for (auto& file : content_files) {
-        common_pak.contents.push_back(file.id);
-        common_pak.content_paths.push_back(eastl::move(file.path));
-        common_pak.contents_data.push_back(eastl::move(file.data));
-    }
-
-    LogInfo("Common pak: {} content file(s), {} meshes, {} materials, {} fonts", common_pak.contents.size(),
-            common_dto.meshes.size(), common_dto.mats.size(), common_pak.fonts.size());
-    asset_paks.emplace_back(eastl::move(common_pak));
-
-    LogInfo("Начали писать в папку {}", build_directory);
-    for (auto& asset_pak : asset_paks) {
-        auto pak_binary = tryengine::resources::AssetPakBinary::Pack(asset_pak);
-        auto path = tryengine::fmt::format("{}/content/{}.pak", build_directory, asset_pak.name);
-        tryengine::resources::FileHandle h = file_m_.WriteChunkAsync(path, pak_binary);
-        co_await h;
-    }
-    LogInfo("Закончили писать в папку");
-    co_return {};
-}
-
-tryengine::async::Task<tryengine::resources::AssetPak> BuildSystem::CreatePak(
-    const SceneDTO& scene, const eastl::vector<uint64_t>& shaders, const eastl::vector<uint64_t>& textures,
-    const eastl::vector<uint64_t>& fonts) const {
-    LogInfo("CreatePak enter, scene_name={}", scene.name);
-
-    tryengine::resources::AssetPak pak;
-    pak.name = scene.name;
+Task<void> BuildSystem::Build(const char* build_directory) {
+    if (!build_directory || !*build_directory)
+        co_return LogAndMakeError("BuildSystem: build directory is empty");
 
     auto& registry = res_m_.GetAssetRegistry();
 
-    // Текст сцены — такой же content-файл, как префаб: id = uid из sidecar-файла, данные — текст.
-    // Читается напрямую, без кеша: сцена могла быть сохранена в этой же сессии редактора,
-    // и закешированная копия запаковала бы прошлую ревизию.
-    if (!scene.path.empty()) {
-        const auto scene_id = registry.ResolvePath(scene.path);
-        bool packed = false;
-        if (scene_id.has_value()) {
-            auto bytes = co_await tryengine::resources::ReadAssetBytes(file_m_, registry, *scene_id);
-            if (bytes.has_value()) {
-                pak.contents.push_back(*scene_id);
-                pak.content_paths.push_back(scene.path);
-                pak.contents_data.push_back(eastl::move(*bytes));
-                packed = true;
+    // 1. Единственный вход сборки — `game/bundles/*.bundle`. Список сцен в настройках
+    // редактора больше не участвует: что грузится, решает бандл.
+    eastl::vector<eastl::string> bundle_files;
+    const bool readable = tryengine::filesystem::ReadDirectory(
+        "game/bundles", [&](eastl::string_view name, tryengine::filesystem::EntryKind kind) {
+            if (kind != tryengine::filesystem::EntryKind::File)
+                return;
+            if (EndsWith(name, ".uid")) {
+                LogError(LogCategory::Importer, "bundles/ must not have uid sidecars: '{}'",
+                         eastl::string(name).c_str());
+                return;
+            }
+            if (!EndsWith(name, ".bundle"))
+                return;
+            eastl::string path("game/bundles/");
+            path.append(name.data(), name.size());
+            bundle_files.push_back(eastl::move(path));
+        });
+    if (!readable)
+        co_return LogAndMakeError("BuildSystem: cannot open 'game/bundles'");
+
+    eastl::sort(bundle_files.begin(), bundle_files.end());
+    if (bundle_files.empty())
+        co_return LogAndMakeError("BuildSystem: no *.bundle files under game/bundles");
+
+    eastl::vector<Plan> plans;
+    plans.reserve(bundle_files.size());
+    for (const auto& file : bundle_files) {
+        const eastl::string text = ReadTextFile(file);
+        if (text.empty()) {
+            LogError(LogCategory::Importer, "bundle '{}' is empty or unreadable", file.c_str());
+            co_return LogAndMakeError("BuildSystem: bundle '{}' is unreadable", file.c_str());
+        }
+
+        Plan plan;
+        eastl::string error;
+        if (!ParseBundle(file, text, registry, plan.doc, error)) {
+            LogError(LogCategory::Importer, "bundle '{}': {}", file.c_str(), error.c_str());
+            co_return LogAndMakeError("BuildSystem: bundle '{}' is invalid", file.c_str());
+        }
+        plans.push_back(eastl::move(plan));
+    }
+
+    // 2. Иерархия: имена существуют, циклов нет; глубина понадобится для раскладки.
+    eastl::vector<int> depth;
+    eastl::string order_error;
+    if (!OrderPlans(plans, depth, order_error)) {
+        LogError(LogCategory::Importer, "{}", order_error.c_str());
+        co_return LogAndMakeError("BuildSystem: bundle hierarchy is invalid");
+    }
+
+    // 3. Документы и ассеты: читаем тексты, собираем прямые зависимости.
+    //    Текст документа понадобится и при упаковке, поэтому держим его здесь.
+    eastl::hash_map<uint64_t, eastl::vector<uint8_t>> document_bytes;
+    eastl::hash_set<uint64_t> material_ids;
+    eastl::hash_set<uint64_t> mesh_ids;
+
+    for (auto& plan : plans) {
+        for (const auto& ref : plan.doc.documents) {
+            auto bytes = co_await ReadAssetBytes(file_m_, registry, ref.id);
+            if (!bytes.has_value()) {
+                LogError(LogCategory::Importer, "bundle '{}': '{}' is not readable", plan.doc.name.c_str(),
+                         ref.path.c_str());
+                co_return LogAndMakeError("BuildSystem: document '{}' is not readable", ref.path.c_str());
+            }
+
+            ContentDependencies deps;
+            CollectPrefabDependencies(eastl::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()),
+                                      registry, deps);
+            for (const uint64_t mesh : deps.meshes) {
+                AddNeed(plan, mesh, ResKind::Mesh);
+                mesh_ids.insert(mesh);
+            }
+            for (const uint64_t material : deps.materials) {
+                AddNeed(plan, material, ResKind::Material);
+                material_ids.insert(material);
+            }
+            for (const uint64_t prefab : deps.prefabs)
+                plan.prefab_deps.push_back(prefab);
+
+            document_bytes[ref.id] = eastl::move(*bytes);
+            AddNeed(plan, ref.id, ResKind::Content);
+        }
+
+        for (const auto& ref : plan.doc.assets) {
+            if (ref.kind == "material") {
+                AddNeed(plan, ref.id, ResKind::Material);
+                material_ids.insert(ref.id);
+            } else if (ref.kind == "mesh") {
+                AddNeed(plan, ref.id, ResKind::Mesh);
+                mesh_ids.insert(ref.id);
+            } else if (ref.kind == "texture") {
+                AddNeed(plan, ref.id, ResKind::Texture);
+            } else if (ref.kind == "font") {
+                AddNeed(plan, ref.id, ResKind::Font);
+            } else if (ref.kind == "shader") {
+                AddNeed(plan, ref.id, ResKind::Shader);
             }
         }
-        if (!packed)
-            LogError("Scene text '{}' is not readable", scene.path.c_str());
     }
 
-    for (uint64_t mesh : scene.meshes) {
-        auto o = registry.GetAssetLocation(mesh);
-        if (!o.has_value()) {
-            LogError("File with guid {} not found", mesh);
+    // 4. Меши тянут материал по умолчанию; материалы — шейдер и текстуры. Материал
+    //    добавляется в те бандлы, которые нуждаются в меше/материале, и дальше
+    //    раскладывается общим предком вместе с ними.
+    eastl::hash_map<uint64_t, uint64_t> mesh_default_material;
+    for (const uint64_t mesh : mesh_ids) {
+        auto material_result = co_await ReadMeshDefaultMaterial(file_m_, registry, mesh);
+        if (!material_result.has_value() || *material_result == 0)
             continue;
+        const uint64_t material = *material_result;
+        mesh_default_material[mesh] = material;
+        material_ids.insert(material);
+    }
+
+    for (auto& plan : plans) {
+        eastl::vector<uint64_t> default_materials;
+        for (const auto& need : plan.needs) {
+            if (need.second != ResKind::Mesh)
+                continue;
+            auto it = mesh_default_material.find(need.first);
+            if (it != mesh_default_material.end())
+                default_materials.push_back(it->second);
         }
-        if (const auto* loose = eastl::get_if<tryengine::resources::LooseFileLocation>(&*o)) {
-            tryengine::resources::FileHandle stat_handle = file_m_.GetStatAsync(loose->path);
-            co_await stat_handle;
+        for (const uint64_t material : default_materials)
+            if (plan.needs.find(material) == plan.needs.end())
+                AddNeed(plan, material, ResKind::Material);
+    }
 
-            auto data_handle = file_m_.ReadChunkAsync(loose->path, 0, stat_handle.GetFileSize());
-            co_await data_handle;
+    struct MaterialDeps {
+        uint64_t shader = 0;
+        eastl::vector<uint64_t> textures;
+    };
 
-            pak.meshes_data.emplace_back(eastl::move(data_handle.TakeData()));
-            pak.meshes.emplace_back(mesh);
+    eastl::hash_map<uint64_t, MaterialDeps> material_deps;
+    for (const uint64_t material : material_ids) {
+        auto bytes = co_await ReadAssetBytes(file_m_, registry, material);
+        if (!bytes.has_value()) {
+            LogError(LogCategory::Importer, "material {} is not readable", material);
+            co_return LogAndMakeError("BuildSystem: material {} is not readable", material);
+        }
+
+        auto config =
+            tryengine::graphics::ParseMaterialConfig(eastl::span<const uint8_t>(bytes->data(), bytes->size()));
+        if (!config.has_value()) {
+            LogError(LogCategory::Importer, "material {}: {}", material, config.error().Message());
+            co_return LogAndMakeError("BuildSystem: material {} is invalid", material);
+        }
+
+        MaterialDeps deps;
+        deps.shader = config->shader;
+        for (const auto& field : config->textures.fields)
+            if (const auto* texture = eastl::get_if<uint64_t>(&field.value); texture && *texture != 0)
+                deps.textures.push_back(*texture);
+        material_deps[material] = eastl::move(deps);
+    }
+
+    for (auto& plan : plans) {
+        eastl::vector<uint64_t> materials;
+        for (const auto& need : plan.needs)
+            if (need.second == ResKind::Material)
+                materials.push_back(need.first);
+
+        for (const uint64_t material : materials) {
+            auto it = material_deps.find(material);
+            if (it == material_deps.end())
+                continue;
+            for (const uint64_t texture : it->second.textures)
+                AddNeed(plan, texture, ResKind::Texture);
+            if (it->second.shader != 0)
+                AddNeed(plan, it->second.shader, ResKind::Shader);
         }
     }
 
-    for (uint64_t mat : scene.mats) {
-        auto o = registry.GetAssetLocation(mat);
-        if (!o.has_value()) {
-            LogError("File with guid {} not found", mat);
-            continue;
+    // 5. Раскладка: ресурс уезжает в ближайшего общего предка всех его потребителей.
+    //    Нет общего предка — два несвязанных бандла делят ресурс, и это ошибка сборки,
+    //    которую пользователь чинит, подняв ресурс в общий бандл или связав бандлы.
+    eastl::vector<eastl::vector<uint8_t>> ancestors;
+    BuildAncestors(plans, ancestors);
+
+    eastl::hash_map<uint64_t, ResKind> union_needs;
+    for (const auto& plan : plans)
+        for (const auto& need : plan.needs)
+            union_needs[need.first] = need.second;
+
+    eastl::hash_map<uint64_t, size_t> home;
+    eastl::hash_map<uint64_t, eastl::vector<size_t>> consumers_by_id;
+    for (size_t i = 0; i < plans.size(); ++i)
+        for (const auto& need : plans[i].needs)
+            consumers_by_id[need.first].push_back(i);
+
+    for (const auto& entry : union_needs) {
+        const uint64_t id = entry.first;
+        const auto& consumers = consumers_by_id[id];
+
+        size_t best = plans.size();
+        int best_depth = -1;
+        for (size_t candidate = 0; candidate < plans.size(); ++candidate) {
+            bool common = true;
+            for (const size_t consumer : consumers) {
+                if (ancestors[consumer][candidate] == 0) {
+                    common = false;
+                    break;
+                }
+            }
+            if (common && depth[candidate] > best_depth) {
+                best = candidate;
+                best_depth = depth[candidate];
+            }
         }
-        auto location = *o;
-        if (const auto* loose = eastl::get_if<tryengine::resources::LooseFileLocation>(&location)) {
-            tryengine::resources::FileHandle stat_handle = file_m_.GetStatAsync(loose->path);
-            co_await stat_handle;
 
-            auto data_handle = file_m_.ReadChunkAsync(loose->path, 0, stat_handle.GetFileSize());
-            co_await data_handle;
+        if (best == plans.size()) {
+            eastl::string names;
+            for (const size_t consumer : consumers) {
+                if (!names.empty())
+                    names += ", ";
+                names += plans[consumer].doc.name;
+            }
+            LogError(LogCategory::Importer,
+                     "asset {} is needed by unrelated bundles ({}); declare it in a bundle both require", id,
+                     names.c_str());
+            co_return LogAndMakeError("BuildSystem: asset {} has no common bundle", id);
+        }
+        home[id] = best;
+    }
 
-            pak.mats_data.emplace_back(eastl::move(data_handle.TakeData()));
-            pak.mats.emplace_back(mat);
+    // 6. Вложенный префаб обязан приехать в самом бандле или у его предка: иначе сцена
+    //    ссылается на документ, которого в загруженном наборе нет.
+    for (size_t consumer = 0; consumer < plans.size(); ++consumer) {
+        for (const uint64_t prefab : plans[consumer].prefab_deps) {
+            bool satisfied = false;
+            for (size_t declaring = 0; declaring < plans.size() && !satisfied; ++declaring) {
+                if (ancestors[consumer][declaring] == 0)
+                    continue;
+                satisfied = eastl::any_of(plans[declaring].doc.documents.begin(), plans[declaring].doc.documents.end(),
+                                          [prefab](const BundleRef& ref) { return ref.id == prefab; });
+            }
+            if (!satisfied) {
+                LogError(LogCategory::Importer, "bundle '{}' instantiates prefab uid {} that no loaded bundle declares",
+                         plans[consumer].doc.name.c_str(), prefab);
+                co_return LogAndMakeError("BuildSystem: bundle '{}' has an unsatisfied prefab reference",
+                                          plans[consumer].doc.name.c_str());
+            }
         }
     }
 
-    for (uint64_t shader : shaders) {
-        auto o = registry.GetAssetLocation(shader);
-        if (!o.has_value()) {
-            LogError("File with guid {} not found", shader);
-            continue;
-        }
-        if (const auto* loose = eastl::get_if<tryengine::resources::LooseFileLocation>(&*o)) {
-            tryengine::resources::FileHandle stat_handle = file_m_.GetStatAsync(loose->path);
-            co_await stat_handle;
+    // 7. Пишем по одному паку на бандл. Каталог остаётся там, где бандл его объявил;
+    //    байты ресурса — там, куда его положил общий предок.
+    const eastl::string output_dir = tryengine::fmt::format("{}/bundles", build_directory);
+    if (!EnsureDirectory(build_directory) || !EnsureDirectory(output_dir))
+        co_return LogAndMakeError("BuildSystem: cannot create '{}'", output_dir.c_str());
 
-            auto data_handle = file_m_.ReadChunkAsync(loose->path, 0, stat_handle.GetFileSize());
-            co_await data_handle;
+    for (size_t i = 0; i < plans.size(); ++i) {
+        AssetPak pak;
+        pak.name = plans[i].doc.name;
+        pak.requires_bundles = plans[i].doc.requires_bundles;
 
-            pak.shaders_data.emplace_back(eastl::move(data_handle.TakeData()));
-            pak.shaders.emplace_back(shader);
+        for (const auto& ref : plans[i].doc.documents)
+            pak.catalog.push_back(AssetCatalogEntry{ref.key, ref.kind, ref.id, ref.path});
+        for (const auto& ref : plans[i].doc.assets)
+            pak.catalog.push_back(AssetCatalogEntry{ref.key, ref.kind, ref.id, ref.path});
+
+        eastl::vector<uint64_t> placed;
+        placed.reserve(plans[i].needs.size());
+        for (const auto& need : plans[i].needs)
+            if (home[need.first] == i)
+                placed.push_back(need.first);
+        eastl::sort(placed.begin(), placed.end());
+
+        for (const uint64_t id : placed) {
+            const ResKind kind = plans[i].needs[id];
+
+            if (kind == ResKind::Content) {
+                auto it = document_bytes.find(id);
+                if (it == document_bytes.end())
+                    co_return LogAndMakeError("BuildSystem: document {} was not read", id);
+                pak.contents.push_back(id);
+                pak.contents_data.push_back(eastl::move(it->second));
+                document_bytes.erase(it);
+                if (auto source = registry.AssetPathOf(id); source.has_value())
+                    pak.paths.push_back(AssetPakContentPath{id, eastl::move(*source)});
+                continue;
+            }
+
+            auto bytes = co_await ReadAssetBytes(file_m_, registry, id);
+            if (!bytes.has_value()) {
+                LogError(LogCategory::Importer, "bundle '{}': asset {} is not readable", pak.name.c_str(), id);
+                co_return LogAndMakeError("BuildSystem: asset {} is not readable", id);
+            }
+
+            if (auto source = registry.AssetPathOf(id); source.has_value())
+                pak.paths.push_back(AssetPakContentPath{id, eastl::move(*source)});
+
+            switch (kind) {
+                case ResKind::Material:
+                    pak.mats.push_back(id);
+                    pak.mats_data.push_back(eastl::move(*bytes));
+                    break;
+                case ResKind::Mesh:
+                    pak.meshes.push_back(id);
+                    pak.meshes_data.push_back(eastl::move(*bytes));
+                    break;
+                case ResKind::Shader:
+                    pak.shaders.push_back(id);
+                    pak.shaders_data.push_back(eastl::move(*bytes));
+                    break;
+                case ResKind::Texture:
+                    pak.textures.push_back(id);
+                    pak.textures_data.push_back(eastl::move(*bytes));
+                    break;
+                case ResKind::Font:
+                    pak.fonts.push_back(id);
+                    pak.fonts_data.push_back(eastl::move(*bytes));
+                    break;
+                case ResKind::Content:
+                    break;
+            }
         }
+
+        auto pak_binary = AssetPakBinary::Pack(pak);
+        const eastl::string pak_path = tryengine::fmt::format("{}/{}.pak", output_dir.c_str(), pak.name.c_str());
+        tryengine::resources::FileHandle handle = file_m_.WriteChunkAsync(pak_path, pak_binary);
+        co_await handle;
+        if (handle.IsFailed()) {
+            LogError(LogCategory::Importer, "bundle '{}': failed to write '{}'", pak.name.c_str(), pak_path.c_str());
+            co_return LogAndMakeError("BuildSystem: failed to write '{}'", pak_path.c_str());
+        }
+
+        LogInfo(LogCategory::Importer, "bundle '{}': {} documents, {} assets, {} meshes, {} materials",
+                pak.name.c_str(), pak.contents.size(), pak.catalog.size(), pak.meshes.size(), pak.mats.size());
     }
 
-    for (uint64_t tex : textures) {
-        auto o = registry.GetAssetLocation(tex);
-        if (!o.has_value()) {
-            LogError("File with guid {} not found", tex);
-            continue;
-        }
-        if (const auto* loose = eastl::get_if<tryengine::resources::LooseFileLocation>(&*o)) {
-            tryengine::resources::FileHandle stat_handle = file_m_.GetStatAsync(loose->path);
-            co_await stat_handle;
-
-            auto data_handle = file_m_.ReadChunkAsync(loose->path, 0, stat_handle.GetFileSize());
-            co_await data_handle;
-
-            pak.textures_data.emplace_back(eastl::move(data_handle.TakeData()));
-            pak.textures.emplace_back(tex);
-        }
-    }
-
-    // Baked fonts (.font artifacts). Requested by guid at runtime like any resource.
-    for (uint64_t font : fonts) {
-        auto o = registry.GetAssetLocation(font);
-        if (!o.has_value()) {
-            LogError("Font with guid {} not found; import the .ttf first", font);
-            continue;
-        }
-        if (const auto* loose = eastl::get_if<tryengine::resources::LooseFileLocation>(&*o)) {
-            tryengine::resources::FileHandle stat_handle = file_m_.GetStatAsync(loose->path);
-            co_await stat_handle;
-
-            auto data_handle = file_m_.ReadChunkAsync(loose->path, 0, stat_handle.GetFileSize());
-            co_await data_handle;
-
-            pak.fonts_data.emplace_back(eastl::move(data_handle.TakeData()));
-            pak.fonts.emplace_back(font);
-        }
-    }
-
-    co_return pak;
+    LogInfo(LogCategory::Importer, "BuildSystem: {} bundle(s) written to '{}'", plans.size(), output_dir.c_str());
+    co_return {};
 }
 
 }  // namespace tryeditor

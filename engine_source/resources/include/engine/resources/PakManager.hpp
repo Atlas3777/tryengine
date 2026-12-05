@@ -2,9 +2,13 @@
 
 #include <EASTL/hash_map.h>
 #include <EASTL/string.h>
+#include <EASTL/string_view.h>
 #include <EASTL/vector.h>
+#include <cstdio>
+#include <cstring>
 #include <mutex>
 
+#include "AssetCatalog.hpp"
 #include "AssetLocation.hpp"
 #include "AssetRegistry.hpp"
 #include "binary/AssetPakBinary.hpp"
@@ -18,6 +22,8 @@
 
 namespace tryengine::resources {
 
+// Каталог собранных бандлов. Пак — единственная рантайм-форма бандла: имя пакa — имя
+// бандла, `bundles/<имя>.pak`. Рантайм не читает `.bundle` и не адресует документы путём.
 class PakManager {
 public:
     PakManager(AsyncFileManager& file_manager, AssetRegistry& registry)
@@ -34,29 +40,28 @@ public:
     PakManager(const PakManager&) = delete;
     PakManager& operator=(const PakManager&) = delete;
 
-    // Монтирует все паки из content/ и ждёт их. Игра вызывает это до старта скриптов:
-    // иначе первый же кадр просит ассет, которого ещё нет в реестре.
+    // Монтирует все бандлы из bundles/ и ждёт их. Игра вызывает это до старта скриптов.
+    // Монтирование регистрирует чанки и записи каталога, но не делает имена видимыми:
+    // это делает загрузчик через `AssetRegistry::MountBundle`, когда грузит бандл.
     async::Task<void> LoadAllAsync() {
         eastl::vector<eastl::string> pak_paths;
 
-        filesystem::ReadDirectory("content/", [&](eastl::string_view name, filesystem::EntryKind kind) {
-            // Пропускаем директории и другие записи, оставляем только файлы
+        filesystem::ReadDirectory("bundles/", [&](eastl::string_view name, filesystem::EntryKind kind) {
             if (kind != filesystem::EntryKind::File)
                 return;
 
             if (name.size() < 4 || std::memcmp(name.data() + name.size() - 4, ".pak", 4) != 0) {
-                LogTrace(LogCategory::Importer, "Unsupported type in content");
+                LogTrace(LogCategory::Importer, "Unsupported type in bundles");
                 return;
             }
 
-            // Формируем полный путь, т.к. ReadDirectory отдаёт только имя файла
             char fullPath[filesystem::kMaxPath];
-            std::snprintf(fullPath, sizeof(fullPath), "content/%.*s", static_cast<int>(name.size()), name.data());
+            std::snprintf(fullPath, sizeof(fullPath), "bundles/%.*s", static_cast<int>(name.size()), name.data());
             pak_paths.emplace_back(fullPath);
         });
 
         if (pak_paths.empty()) {
-            LogWarn("PakManager: no .pak files under content/");
+            LogWarn("PakManager: no .pak files under bundles/");
             co_return {};
         }
 
@@ -67,7 +72,7 @@ public:
 
         auto results = co_await async::WhenAll(async::ThreadPool(), eastl::move(tasks));
         if (!results.has_value())
-            co_return LogAndMakeError("Failed to load content paks: {}", results.error().Message());
+            co_return LogAndMakeError("Failed to load bundle paks: {}", results.error().Message());
 
         for (size_t i = 0; i < results->size(); ++i)
             if (!(*results)[i].has_value())
@@ -120,7 +125,6 @@ public:
         const auto header = *header_res;
 
         // 4. Чтение манифеста по открытому fd_slot
-        uint64_t manifest_body_size = header.data_offset - sizeof(AssetPakHeader);
         FileHandle manifest_handle = file_manager_.ReadChunkFDAsync(fd_slot, 0, header.data_offset);
         co_await manifest_handle;
 
@@ -139,13 +143,20 @@ public:
 
         const auto& manifest = *meta_res;
 
-        // 5. Параллельная подгрузка зависимостей
-        if (!manifest.dependencies.empty()) {
+        // 5. Параллельная подгрузка зависимостей: `requires` — имена бандлов.
+        if (!manifest.requires_bundles.empty()) {
             eastl::vector<async::Task<PakHandle>> dep_tasks;
-            dep_tasks.reserve(manifest.dependencies.size());
+            dep_tasks.reserve(manifest.requires_bundles.size());
 
-            for (const auto& dep_path : manifest.dependencies)
-                dep_tasks.push_back(LoadPakAsync(dep_path));
+            for (const auto& dep_name : manifest.requires_bundles) {
+                if (!IsValidBundleName(dep_name)) {
+                    auto close_handle = file_manager_.CloseFDAsync(fd_slot);
+                    co_await close_handle;
+                    co_return LogAndMakeError("PAK '{}' requires an invalid bundle name '{}'", pak_path.c_str(),
+                                              dep_name.c_str());
+                }
+                dep_tasks.push_back(LoadPakAsync(BundlePath(dep_name)));
+            }
 
             auto results_r = co_await async::WhenAll(async::ThreadPool(), std::move(dep_tasks));
 
@@ -158,7 +169,7 @@ public:
                         auto close_handle = file_manager_.CloseFDAsync(fd_slot);
                         co_await close_handle;
                         co_return LogAndMakeError("Failed dependency '{}' for PAK '{}': {}",
-                                                  manifest.dependencies[i].c_str(), pak_path.c_str(),
+                                                  manifest.requires_bundles[i].c_str(), pak_path.c_str(),
                                                   results[i].error().Message());
                     }
                 }
@@ -178,7 +189,7 @@ public:
             }
 
             new_handle = static_cast<PakHandle>(pak_records_.size());
-            pak_records_.push_back({pak_path, header.data_offset, fd_slot});
+            pak_records_.push_back({pak_path, manifest.name, header.data_offset, fd_slot});
             mounted_paks_by_path_[pak_path] = new_handle;
         }
 
@@ -190,8 +201,7 @@ public:
                                                                        .size = entry.size});
         }
 
-        // 8. Content-файлы: пак несёт пары uid -> авторский путь, потому что код и документы
-        // всё ещё называют стартовую сцену и бандл путём. Чанк уже зарегистрирован выше.
+        // 8. Content-файлы: путь остаётся метаданными, идентичность — uid.
         for (const auto& content : manifest.content_paths) {
             const auto chunk = registry_.GetAssetLocation(content.uid);
             if (!chunk.has_value() || !eastl::holds_alternative<PakChunkLocation>(*chunk))
@@ -199,11 +209,40 @@ public:
             registry_.RegisterPakContent(content.uid, content.path.c_str(), eastl::get<PakChunkLocation>(*chunk));
         }
 
+        // 9. Каталог бандла: записи регистрируются, но имена станут видимыми только после
+        // `AssetRegistry::MountBundle` (его зовёт загрузчик, когда грузит бандл).
+        AssetBundle bundle;
+        bundle.name = manifest.name;
+        bundle.requires_bundles = manifest.requires_bundles;
+        bundle.entries = manifest.catalog;
+        registry_.AddBundle(eastl::move(bundle));
+
         co_return new_handle;
+    }
+
+    // Имя бандла — единственный адрес: `bundles/<имя>.pak`. Никаких путей в имени.
+    static bool IsValidBundleName(eastl::string_view name) {
+        if (name.empty() || name.size() > 128)
+            return false;
+        if (name.front() == '.' || name.find('/') != eastl::string_view::npos ||
+            name.find('\\') != eastl::string_view::npos)
+            return false;
+        for (size_t i = 0; i + 1 < name.size(); ++i)
+            if (name[i] == '.' && name[i + 1] == '.')
+                return false;
+        return true;
+    }
+
+    static eastl::string BundlePath(eastl::string_view name) {
+        eastl::string path("bundles/");
+        path.append(name.data(), name.size());
+        path += ".pak";
+        return path;
     }
 
     struct PakRecord {
         eastl::string path;
+        eastl::string name;
         uint64_t data_base_offset{0};
         uint32_t fd_slot{UINT32_MAX};
     };

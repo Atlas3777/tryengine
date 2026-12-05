@@ -2,6 +2,7 @@
 
 #include <EASTL/algorithm.h>
 #include <EASTL/hash_map.h>
+#include <EASTL/hash_set.h>
 #include <EASTL/optional.h>
 #include <EASTL/sort.h>
 #include <EASTL/string.h>
@@ -12,6 +13,7 @@
 #include "engine/core/Log.hpp"
 #include "engine/core/Random.hpp"
 #include "engine/core/strings/Hash.hpp"
+#include "engine/resources/AssetCatalog.hpp"
 #include "engine/resources/AssetLocation.hpp"
 #include "engine/resources/AssetRef.hpp"
 #include "engine/resources/AssetUid.hpp"
@@ -254,6 +256,83 @@ public:
         return paths;
     }
 
+    // --- Каталог бандлов -----------------------------------------------------
+    // Имя ресурса — виртуальный путь внутри бандла. Ключ не является идентичностью и не
+    // участвует в выводе id: он только индексирует уже известные uid. Каталог
+    // регистрируется по записям бандла и становится видимым для резолва только после
+    // `MountBundle`: пак может быть уже смонтирован, но его имена — нет.
+    //
+    // Резолв:
+    //   `key`            — по всем видимым бандлам; если ключ объявляют несвязанные
+    //                      бандлы, это ошибка (нужен скоуп), если предок и потомок —
+    //                      выигрывает потомок;
+    //   `bundle::key`    — по бандлу и его предкам, ближайший к `bundle` выигрывает.
+    // Скоуп никогда не монтирует бандл: загрузка остаётся явной.
+    void AddBundle(AssetBundle bundle) {
+        if (bundle.name.empty()) {
+            LogError("catalog: a bundle needs a non-empty name");
+            return;
+        }
+        eastl::hash_set<eastl::string> seen;
+        eastl::vector<AssetCatalogEntry> unique;
+        unique.reserve(bundle.entries.size());
+        for (auto& entry : bundle.entries) {
+            if (!seen.insert(entry.key).second) {
+                LogError("catalog: bundle '{}' declares key '{}' twice; the first one is kept", bundle.name.c_str(),
+                         entry.key.c_str());
+                continue;
+            }
+            unique.push_back(eastl::move(entry));
+        }
+        bundle.entries = eastl::move(unique);
+
+        std::lock_guard lock(mutex_);
+        bundles_[bundle.name] = eastl::move(bundle);
+        visible_cache_dirty_ = true;
+    }
+
+    bool HasBundle(eastl::string_view name) const {
+        std::lock_guard lock(mutex_);
+        return bundles_.find(eastl::string(name.data(), name.size())) != bundles_.end();
+    }
+
+    // Делает бандл и всех его предков видимыми для резолва. Идемпотентно. False — бандла
+    // нет, цепочка предков битая или глубже 64 (цикл).
+    bool MountBundle(eastl::string_view name) {
+        std::lock_guard lock(mutex_);
+        return MountBundleLocked(eastl::string(name.data(), name.size()), 0);
+    }
+
+    // `ref` — `key` или `bundle::key`. `kind` — ожидаемый вид (`""` — любой). При неудаче
+    // заполняет `error` (если передан) и возвращает nullopt.
+    eastl::optional<uint64_t> ResolveCatalog(eastl::string_view ref, eastl::string_view kind,
+                                             eastl::string* error = nullptr) const {
+        const AssetCatalogEntry* entry = ResolveCatalogEntry(ref, kind, error);
+        return entry ? eastl::optional<uint64_t>(entry->id) : eastl::nullopt;
+    }
+
+    eastl::optional<eastl::string> CatalogKindOf(eastl::string_view ref, eastl::string* error = nullptr) const {
+        const AssetCatalogEntry* entry = ResolveCatalogEntry(ref, "", error);
+        if (!entry)
+            return eastl::nullopt;
+        return entry->kind;
+    }
+
+    // Видимые записи каталога в порядке ключа: перечисление для загрузчика.
+    size_t VisibleCatalogCount() const {
+        std::lock_guard lock(mutex_);
+        EnsureVisibleCacheLocked();
+        return visible_cache_.size();
+    }
+
+    AssetCatalogEntry VisibleCatalogAt(size_t index) const {
+        std::lock_guard lock(mutex_);
+        EnsureVisibleCacheLocked();
+        if (index >= visible_cache_.size())
+            return AssetCatalogEntry{};
+        return visible_cache_[index];
+    }
+
     // Вызывать до старта потоков. В game не вызывается.
     void SetMissHandler(IAssetMissHandler* h) {
         miss_handler_ = h;
@@ -264,6 +343,162 @@ public:
     }
 
 private:
+    struct Candidate {
+        const eastl::string* bundle;
+        const AssetCatalogEntry* entry;
+    };
+
+    static bool SameText(eastl::string_view a, eastl::string_view b) {
+        return a.size() == b.size() && eastl::equal(a.begin(), a.end(), b.begin());
+    }
+
+    static size_t FindScope(eastl::string_view ref) {
+        for (size_t i = 0; i + 1 < ref.size(); ++i)
+            if (ref[i] == ':' && ref[i + 1] == ':')
+                return i;
+        return eastl::string_view::npos;
+    }
+
+    bool MountBundleLocked(const eastl::string& name, int depth) {
+        if (depth > 64) {
+            LogError("catalog: bundle '{}' hierarchy is deeper than 64 or contains a cycle", name.c_str());
+            return false;
+        }
+        if (visible_bundles_.find(name) != visible_bundles_.end())
+            return true;
+
+        auto it = bundles_.find(name);
+        if (it == bundles_.end()) {
+            LogError("catalog: bundle '{}' is not known", name.c_str());
+            return false;
+        }
+        for (const auto& required : it->second.requires_bundles)
+            if (!MountBundleLocked(required, depth + 1))
+                return false;
+
+        visible_bundles_.insert(name);
+        visible_cache_dirty_ = true;
+        return true;
+    }
+
+    bool IsAncestorLocked(const eastl::string& ancestor, const eastl::string& of, int depth) const {
+        if (depth > 64 || ancestor == of)
+            return false;
+        auto it = bundles_.find(of);
+        if (it == bundles_.end())
+            return false;
+        for (const auto& required : it->second.requires_bundles) {
+            if (required == ancestor)
+                return true;
+            if (IsAncestorLocked(ancestor, required, depth + 1))
+                return true;
+        }
+        return false;
+    }
+
+    void EnsureVisibleCacheLocked() const {
+        if (!visible_cache_dirty_)
+            return;
+        visible_cache_.clear();
+        for (const auto& bundle : bundles_) {
+            if (visible_bundles_.find(bundle.first) == visible_bundles_.end())
+                continue;
+            for (const auto& entry : bundle.second.entries)
+                visible_cache_.push_back(entry);
+        }
+        eastl::sort(visible_cache_.begin(), visible_cache_.end(),
+                    [](const AssetCatalogEntry& a, const AssetCatalogEntry& b) { return a.key < b.key; });
+        visible_cache_dirty_ = false;
+    }
+
+    const AssetCatalogEntry* ResolveCatalogEntry(eastl::string_view ref, eastl::string_view kind,
+                                                 eastl::string* error) const {
+        std::lock_guard lock(mutex_);
+        return ResolveCatalogEntryLocked(ref, kind, error);
+    }
+
+    const AssetCatalogEntry* ResolveCatalogEntryLocked(eastl::string_view ref, eastl::string_view kind,
+                                                       eastl::string* error) const {
+        eastl::string_view scope;
+        eastl::string_view key = ref;
+        const size_t separator = FindScope(ref);
+        if (separator != eastl::string_view::npos) {
+            scope = ref.substr(0, separator);
+            key = ref.substr(separator + 2);
+        }
+        while (!key.empty() && key[0] == '/')
+            key.remove_prefix(1);
+
+        auto fail = [&](eastl::string message) -> const AssetCatalogEntry* {
+            if (error)
+                *error = eastl::move(message);
+            return nullptr;
+        };
+
+        const eastl::string key_text(key.data(), key.size());
+        if (key.empty())
+            return fail("catalog key is empty");
+
+        const eastl::string scope_name(scope.data(), scope.size());
+        if (!scope.empty() && visible_bundles_.find(scope_name) == visible_bundles_.end())
+            return fail(eastl::string("bundle '") + scope_name + "' is not loaded");
+
+        eastl::vector<Candidate> candidates;
+        for (const auto& bundle : bundles_) {
+            if (visible_bundles_.find(bundle.first) == visible_bundles_.end())
+                continue;
+            if (!scope.empty() && bundle.first != scope_name && !IsAncestorLocked(bundle.first, scope_name, 0))
+                continue;
+            for (const auto& entry : bundle.second.entries)
+                if (SameText(entry.key, key))
+                    candidates.push_back(Candidate{&bundle.first, &entry});
+        }
+
+        if (candidates.empty()) {
+            if (scope.empty())
+                return fail(eastl::string("no asset '") + key_text + "' in the loaded bundles");
+            return fail(eastl::string("bundle '") + scope_name + "' has no asset '" + key_text + "'");
+        }
+
+        // Предок с тем же ключом перекрыт потомком; если перекрытий нет и кандидатов
+        // больше одного, ключ неоднозначен и нужен явный скоуп.
+        eastl::vector<const Candidate*> winners;
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            bool shadowed = false;
+            for (size_t j = 0; j < candidates.size(); ++j) {
+                if (i == j)
+                    continue;
+                if (IsAncestorLocked(*candidates[i].bundle, *candidates[j].bundle, 0)) {
+                    shadowed = true;
+                    break;
+                }
+            }
+            if (!shadowed)
+                winners.push_back(&candidates[i]);
+        }
+
+        if (winners.empty())
+            return fail(eastl::string("asset '") + key_text + "' has no winner; the bundle hierarchy contains a cycle");
+
+        if (winners.size() > 1) {
+            eastl::string message = eastl::string("asset '") + key_text + "' is ambiguous: ";
+            for (size_t i = 0; i < winners.size(); ++i) {
+                if (i != 0)
+                    message += ", ";
+                message += *winners[i]->bundle;
+                message += "::";
+                message += winners[i]->entry->key;
+            }
+            return fail(eastl::move(message));
+        }
+
+        const AssetCatalogEntry& entry = *winners[0]->entry;
+        if (!kind.empty() && !SameText(entry.kind, kind))
+            return fail(eastl::string("'") + key_text + "' is a " + entry.kind + ", not a " +
+                        eastl::string(kind.data(), kind.size()));
+        return &entry;
+    }
+
     void IndexPath(eastl::string_view path, uint64_t id) {
         auto it = path_index_.find(path);
         if (it != path_index_.end()) {
@@ -310,6 +545,12 @@ private:
     eastl::hash_map<eastl::string, uint64_t, detail::PathHash, detail::PathEqual> path_index_;
     // uid -> путь чанка пака. Loose-файл свой путь уже держит в AssetLocation.
     eastl::hash_map<uint64_t, eastl::string> pak_paths_;
+    // Каталог: зарегистрированные бандлы, видимые (загруженные) имена и кеш перечисления.
+    // Записи хранятся по бандлам, а не одной таблицей: иерархия и скоуп — часть резолва.
+    eastl::hash_map<eastl::string, AssetBundle> bundles_;
+    eastl::hash_set<eastl::string> visible_bundles_;
+    mutable eastl::vector<AssetCatalogEntry> visible_cache_;
+    mutable bool visible_cache_dirty_ = true;
     IAssetMissHandler* miss_handler_ = nullptr;
 };
 
