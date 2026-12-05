@@ -87,7 +87,11 @@ def public Refresh(var values : table<uint64; auto(TT)?>; kind : string; id : ui
 
 //! Takes the text of a record that finished reading. `Loading` means "not yet", `Failed`
 //! means the read failed or the record is unknown; `Ready` fills `text`.
-def private TakeText(id : uint64; var text : string) : AssetState {
+//!
+//! `text` is an output, so it must be a reference (`string&`): a plain `var text : string`
+//! parameter is a *copy* in daslang, and the assignment below would be silently dropped —
+//! every document then reported "the storage returned an empty text".
+def private TakeText(id : uint64; var text : string&) : AssetState {
     if (!key_exists(g_meta, id)) {
         return AssetState.Failed
     }

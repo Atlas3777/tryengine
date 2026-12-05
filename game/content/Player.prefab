@@ -1,0 +1,33 @@
+version: u32 = 2
+kind: string = "prefab"
+name: string = "Player"
+nodes: Node[] = [
+	{
+		components: Component[] = [
+			CapsuleCollider = {
+				half_height: f32 = 0.5
+				radius: f32 = 0.5
+			}
+			CharacterController = {
+				jump_speed: f32 = 5
+				mass: f32 = 70
+				max_slope_angle: f32 = 45
+				max_strength: f32 = 100
+			}
+			PlayerInput = {
+				eye_height: f32 = 1.6
+				look_sensitivity: f32 = 0.15
+				move_speed: f32 = 6
+			}
+			Tag = {
+				value: string = "Player"
+			}
+			Transform = {
+				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+]
+relations: Relation[] = []
