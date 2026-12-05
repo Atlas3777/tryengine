@@ -15,7 +15,7 @@ inline void ProcessEvent(const SDL_Event& event, InputState& state) {
             auto key = static_cast<uint16_t>(event.key.scancode);
             if (key < static_cast<uint16_t>(Key::Count)) {
                 if (!event.key.repeat)
-                    state.just_pressed[key] = true;
+                    state.just_pressed.set(key, true);
                 state.is_down[key] = true;
             }
             break;
@@ -24,7 +24,7 @@ inline void ProcessEvent(const SDL_Event& event, InputState& state) {
         case SDL_EVENT_KEY_UP: {
             auto key = static_cast<uint16_t>(event.key.scancode);
             if (key < static_cast<uint16_t>(Key::Count)) {
-                state.just_released[key] = true;
+                state.just_released.set(key, true);
                 state.is_down[key] = false;
             }
             break;

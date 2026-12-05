@@ -1,5 +1,6 @@
 #pragma once
 
+#include <EASTL/bitvector.h>
 #include <cstdint>
 
 #include "engine/core/Inline.hpp"
@@ -94,28 +95,35 @@ enum class Key : uint16_t {
 enum class Mouse : uint8_t { Left = 0, Middle = 1, Right = 2, X1 = 3, X2 = 4, Count = 5 };
 
 struct InputState {
-    bool is_down[static_cast<int>(Key::Count)] = {false};
-    bool just_pressed[static_cast<int>(Key::Count)] = {false};
-    bool just_released[static_cast<int>(Key::Count)] = {false};
+    static constexpr size_t kKeyCount = static_cast<size_t>(Key::Count);
+    static constexpr size_t kMouseCount = static_cast<size_t>(Mouse::Count);
+
+    InputState() : just_pressed(kKeyCount), just_released(kKeyCount) {}
+
+    bool is_down[kKeyCount] = {false};
+    //! Frame edges: one bit per key. They are rebuilt every frame, so the compact form is
+    //! also the fast one to clear.
+    eastl::bitvector<> just_pressed;
+    eastl::bitvector<> just_released;
 
     TRY_INLINE bool IsDown(Key key) const {
         return is_down[static_cast<uint16_t>(key)];
     }
 
     TRY_INLINE bool Pressed(Key key) const {
-        return just_pressed[static_cast<uint16_t>(key)];
+        return just_pressed.test(static_cast<size_t>(key), false);
     }
 
     TRY_INLINE bool Released(Key key) const {
-        return just_released[static_cast<uint16_t>(key)];
+        return just_released.test(static_cast<size_t>(key), false);
     }
 
     float mouse_x = 0.0f, mouse_y = 0.0f;
     float mouse_delta_x = 0.0f, mouse_delta_y = 0.0f;
 
-    bool mouse_buttons[static_cast<int>(Mouse::Count)] = {false};
-    bool mouse_just_pressed[static_cast<int>(Mouse::Count)] = {false};
-    bool mouse_just_released[static_cast<int>(Mouse::Count)] = {false};
+    bool mouse_buttons[kMouseCount] = {false};
+    bool mouse_just_pressed[kMouseCount] = {false};
+    bool mouse_just_released[kMouseCount] = {false};
 
     // Теперь принимаем Mouse вместо int
     TRY_INLINE bool IsMouseDown(Mouse button) const {
@@ -131,12 +139,13 @@ struct InputState {
     }
 
     void ResetFrame() {
-        for (int i = 0; i < static_cast<int>(Key::Count); ++i) {
-            just_pressed[i] = false;
-            just_released[i] = false;
-        }
+        // clear() + resize() re-zeroes the whole word array without reallocating.
+        just_pressed.clear();
+        just_pressed.resize(kKeyCount);
+        just_released.clear();
+        just_released.resize(kKeyCount);
 
-        for (int i = 0; i < static_cast<int>(Mouse::Count); ++i) {
+        for (size_t i = 0; i < kMouseCount; ++i) {
             mouse_just_pressed[i] = false;
             mouse_just_released[i] = false;
         }

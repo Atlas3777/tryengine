@@ -23,8 +23,6 @@ MAKE_TYPE_FACTORY(InputState, InputState)
 struct InputStateAnnotation : ManagedStructureAnnotation<InputState, false /*canNew*/, false /*canDelete*/> {
     InputStateAnnotation(ModuleLibrary& ml) : ManagedStructureAnnotation("InputState", ml) {
         addField<DAS_BIND_MANAGED_FIELD(is_down)>("isDown", "is_down");
-        addField<DAS_BIND_MANAGED_FIELD(just_pressed)>("justPressed", "just_pressed");
-        addField<DAS_BIND_MANAGED_FIELD(just_released)>("justReleased", "just_released");
 
         addField<DAS_BIND_MANAGED_FIELD(mouse_x)>("mouseX", "mouse_x");
         addField<DAS_BIND_MANAGED_FIELD(mouse_y)>("mouseY", "mouse_y");
@@ -59,6 +57,16 @@ InputState* get_input_state(das::Context* ctx) {
     return &input->GetState();
 }
 
+//! Frame edges live in bitvectors and are not exposed as das arrays; scripts go through
+//! these two readers instead.
+bool input_pressed(InputState* state, Key key) {
+    return state != nullptr && state->Pressed(key);
+}
+
+bool input_released(InputState* state, Key key) {
+    return state != nullptr && state->Released(key);
+}
+
 class Module_Input : public Module {
 public:
     Module_Input() : Module("tryInput") {
@@ -72,6 +80,9 @@ public:
 
         addExtern<DAS_BIND_FUN(get_input_state)>(*this, lib, "get_input_state", SideEffects::accessGlobal,
                                                  "get_input_state");
+        addExtern<DAS_BIND_FUN(input_pressed)>(*this, lib, "input_pressed", SideEffects::accessGlobal, "input_pressed");
+        addExtern<DAS_BIND_FUN(input_released)>(*this, lib, "input_released", SideEffects::accessGlobal,
+                                                "input_released");
 
         addExtern<DAS_BIND_FUN(request_quit)>(*this, lib, "RequestQuit", SideEffects::accessGlobal, "request_quit");
         addExtern<DAS_BIND_FUN(set_relative_mouse_mode)>(*this, lib, "set_relative_mouse_mode",

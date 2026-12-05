@@ -22,11 +22,11 @@ def is_down(key : Key) : bool {
 }
 
 def pressed(key : Key) : bool {
-    return g_input.justPressed[int(key)]
+    return input_pressed(g_input, key)
 }
 
 def released(key : Key) : bool {
-    return g_input.justReleased[int(key)]
+    return input_released(g_input, key)
 }
 
 def is_mouse_down(btn : Mouse) : bool {
