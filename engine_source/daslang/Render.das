@@ -3,12 +3,12 @@ options relaxed_assign = false
 
 module Render shared public
 
+require tryengine/Ecs
 require tryengine/Types
 require tryengine/TransformSystem
+require tryengine/Model
 require tryRenderer
 require tryResources
-require daslib/decs
-require daslib/decs_boost
 require daslib/math_boost
 
 require math
@@ -24,9 +24,9 @@ var lights : array<PointLightGPU>
 def get_lights() : array<PointLightGPU>? {
     lights.clear()
 
-    query() <| $(var _world : Transform; var light : PointLight) {
+    query() $(world : WorldTransform; light : PointLight) {
         lights |> push(PointLightGPU(
-            position_radius = float4(_world.position.x, _world.position.y, _world.position.z, light.radius),
+            position_radius = float4(world.position.x, world.position.y, world.position.z, light.radius),
             color_intensity = float4(light.color.x, light.color.y, light.color.z, light.intensity)
         ))
     }
@@ -44,22 +44,15 @@ struct DrawCall{
 
 var dcs : array<DrawCall>
 
-// LLVM JIT cannot lower reinterpret<EntityId, uint64>; pack the fields numerically, the same
-// way Physics.das does. EntityId is { id : uint, generation : int } and the little-endian
-// reinterpret it replaces puts id in the low half and generation in the high half.
-def private EntityRaw(eid : EntityId) : uint64 {
-    return uint64(eid.id) | (uint64(uint(eid.generation)) << 32)
-}
-
-def private PushDraw(eid : EntityId; _world : Transform; mesh : TryMesh?; material : TryMat?; mesh_scale : float3) {
+def private PushDraw(eid : EntityId; world : WorldTransform; mesh : TryMesh?; material : TryMat?; mesh_scale : float3) {
     if (mesh == null || material == null) {
         return
     }
     dcs.push(DrawCall(
         mesh_id = mesh,
         material_id = material,
-        matrix = compose(_world.position, _world.rotation, _world.scale * mesh_scale),
-        entity_id = EntityRaw(eid)
+        matrix = compose(world.position, world.rotation, world.scale * mesh_scale),
+        entity_id = Ecs::EcsRaw(eid)
     ))
 }
 
@@ -69,19 +62,19 @@ def get_render_obj() : array<DrawCall>? {
 
     // Only ready pointers are drawn; loading is not this pass's job. `Model` writes the pair
     // when the entity is created, so a draw call here is never half-resolved. The authored
-    // `model` component is required as well: it is what makes the entity an appearance, so
-    // dropping it stops the draw even if the runtime pointers are still around.
+    // `ModelRender` component is required as well: it is what makes the entity an appearance,
+    // so dropping it stops the draw even if the runtime pointers are still around.
     //
-    // `meshScale` is split into its own query instead of a per-entity component lookup: the
-    // common path (no component) must stay one stride scan, and the second query excludes
-    // the scaled entities by name, so nothing is drawn twice.
-    query() $(eid : EntityId; _world : Transform; model : ModelRender; mesh : TryMesh?; material : TryMat?;
-              meshScale : MeshScale) {
-        PushDraw(eid, _world, mesh, material, meshScale.scale)
-    }
-    query() $ [REQUIRE_NOT(meshScale)] (eid : EntityId; _world : Transform; model : ModelRender;
-                                        mesh : TryMesh?; material : TryMat?) {
-        PushDraw(eid, _world, mesh, material, float3(1.0f, 1.0f, 1.0f))
+    // `MeshScale` is optional and read per entity. A second query that excluded it by name
+    // would mean two scans of the same archetypes; one archetype-column lookup per drawn
+    // entity is cheaper than that split.
+    query() $(eid : EntityId; world : WorldTransform; model : ModelRender; mesh : MeshRef; material : MaterialRef) {
+        var mesh_scale := float3(1.0f, 1.0f, 1.0f)
+        var scale_cmp : MeshScale = MeshScale()
+        if (EcsTryGet(eid, type<MeshScale>, scale_cmp)) {
+            mesh_scale = scale_cmp.scale
+        }
+        PushDraw(eid, world, mesh.mesh, material.material, mesh_scale)
     }
 
     return unsafe(addr(dcs))
@@ -96,23 +89,27 @@ struct CameraC {
 
 var editor_cameraC : CameraC
 
+def private FillCamera(var out : CameraC; world : WorldTransform; camera : Camera; viewport_size : float2) {
+    out.position = world.position
+
+    // Вектор взгляда берем по +Y, вектор верха — по +Z
+    let forward = quat_mul_vec(world.rotation, float3(0.0f, 1.0f, 0.0f))
+    let up      = quat_mul_vec(world.rotation, float3(0.0f, 0.0f, 1.0f))
+    let target  = world.position + forward
+
+    out.view = look_at_rh(world.position, target, up)
+
+    let aspect = viewport_size.x / viewport_size.y
+    let fov_rad = radians(camera.fov)
+    out.proj = perspective_rh_0_to_1(fov_rad, aspect, camera.near_plane, camera.far_plane)
+    // FIX: Инвертируем Y для Vulkan NDC (где +Y направлен вниз)
+    out.proj[1][1] *= -1.0f
+}
+
 [export]
 def GetEditorCamera(viewport_size : float2) : CameraC? {
-    query() $[REQUIRE(editorCameraTag)] (let _world : Transform, let camera : Camera) {
-        editor_cameraC.position = _world.position
-
-        // Вектор взгляда берем по +Y, вектор верха — по +Z
-        let forward = quat_mul_vec(_world.rotation, float3(0.0f, 1.0f, 0.0f))
-        let up      = quat_mul_vec(_world.rotation, float3(0.0f, 0.0f, 1.0f))
-        let target  = _world.position + forward
-
-        editor_cameraC.view = look_at_rh(_world.position, target, up)
-
-        let aspect = viewport_size.x / viewport_size.y
-        let fov_rad = radians(camera.fov)
-        editor_cameraC.proj = perspective_rh_0_to_1(fov_rad, aspect, camera.near_plane, camera.far_plane)
-        // FIX: Инвертируем Y для Vulkan NDC (где +Y направлен вниз)
-        editor_cameraC.proj[1][1] *= -1.0f
+    query() $(world : WorldTransform; camera : Camera; tag : EditorCameraTag) {
+        FillCamera(editor_cameraC, world, camera, viewport_size)
     }
 
     return unsafe(addr(editor_cameraC))
@@ -120,24 +117,15 @@ def GetEditorCamera(viewport_size : float2) : CameraC? {
 
 var game_cameraC : CameraC
 
-
 [export]
 def GetGameCamera(viewport_size : float2) : CameraC? {
-    query() $[REQUIRE_NOT(editorCameraTag)] (eid : EntityId, let _world : Transform, let camera : Camera){
-        game_cameraC.position = _world.position
-
-        // Вектор взгляда берем по +Y, вектор верха — по +Z
-        let forward = quat_mul_vec(_world.rotation, float3(0.0f, 1.0f, 0.0f))
-        let up      = quat_mul_vec(_world.rotation, float3(0.0f, 0.0f, 1.0f))
-        let target  = _world.position + forward
-
-        game_cameraC.view = look_at_rh(_world.position, target, up)
-
-        let aspect = viewport_size.x / viewport_size.y
-        let fov_rad = radians(camera.fov)
-        game_cameraC.proj = perspective_rh_0_to_1(fov_rad, aspect, camera.near_plane, camera.far_plane)
-        // FIX: Инвертируем Y для Vulkan NDC (где +Y направлен вниз)
-        game_cameraC.proj[1][1] *= -1.0f
+    query() $(eid : EntityId; world : WorldTransform; camera : Camera) {
+        // The editor camera is a `Camera` too; it is editor state layered over the game and
+        // must not become the game camera during Play.
+        if (EcsHas(eid, type<EditorCameraTag>)) {
+            return
+        }
+        FillCamera(game_cameraC, world, camera, viewport_size)
     }
 
     return unsafe(addr(game_cameraC))

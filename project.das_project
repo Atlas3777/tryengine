@@ -28,12 +28,6 @@ def module_get(req, from : string) : module_info {
         return (sub, path, "")
     }
 
-    if (starts_with(req, "ecs4/")) {
-        let sub = slice(req, 5, length(req))
-        let path = "{DAS_PAK_ROOT}/experiments/ecs4/{sub}.das"
-        return (sub, path, "")
-    }
-
     if (starts_with(req, "ecs2/")) {
         let sub = slice(req, 5, length(req))
         let path = "{DAS_PAK_ROOT}/experiments/ecs2/{sub}.das"

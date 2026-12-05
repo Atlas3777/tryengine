@@ -3,14 +3,14 @@ options relaxed_assign = false
 
 module Model shared public
 
-//! Runtime resolution of the authored `model` component.
+//! Runtime resolution of the authored `ModelRender` component.
 //!
-//! `ModelRender` holds a mesh guide plus an optional authored material uid. The pointers a draw call
-//! needs live in two runtime-only components (`mesh`, `material`), exactly the pair the
-//! renderer reads. Resolution happens when an entity is created (`Prefab::Spawn`,
-//! `Scene::Load`) or when the editor re-applies a material — never in the frame loop:
-//! loading is the loader's job (`Loader::Load`), and a model that is not ready is an error,
-//! not a pop-in.
+//! `ModelRender` holds a mesh guide plus an optional authored material uid. The pointers a
+//! draw call needs live in two runtime-only components (`MeshRef`, `MaterialRef`), exactly
+//! the pair the renderer reads. Resolution happens when an entity is created
+//! (`Prefab::Spawn`, `Scene::Load`) or when the editor re-applies a material — never in the
+//! frame loop: loading is the loader's job (`Loader::Load`), and a model that is not ready is
+//! an error, not a pop-in.
 //!
 //! The material id is the override uid when it is set, and the mesh artifact default
 //! otherwise. A derived (imported) material therefore never appears in authored content: the
@@ -18,14 +18,22 @@ module Model shared public
 //! is the only way to reach an imported one.
 
 require strings
-require daslib/decs
-require daslib/decs_boost
+require tryengine/Ecs
+require tryengine/EcsMacros
 require tryengine/Types
 require tryResources
 
-let public MODEL_FIELD : string = "model"
-let public MESH_POINTER_FIELD : string = "mesh"
-let public MATERIAL_POINTER_FIELD : string = "material"
+//! The resolved mesh pointer of an entity. Runtime-only: never written to a scene, never
+//! drawn by the Inspector.
+[Component(hidden, transient)]
+struct MeshRef {
+    mesh : TryMesh? = null
+}
+
+[Component(hidden, transient)]
+struct MaterialRef {
+    material : TryMat? = null
+}
 
 //! Authored pair resolved to resource ids. `material` is 0 when the mesh has no default and
 //! nothing overrides it.
@@ -115,53 +123,58 @@ def public MaterialPointer(refs : ModelRefs) : TryMat? {
     return refs.material != 0ul ? GetMaterialPointer(refs.material) : null
 }
 
+//! Writes the resolved pointers of an entity that already carries `ModelRender`. `false` means
+//! there is no model or its resources are not ready; the caller reports it.
+def public WriteRefs(eid : EntityId; refs : ModelRefs) {
+    EcsSet(eid, MeshRef(mesh = MeshPointer(refs)))
+    EcsSet(eid, MaterialRef(material = MaterialPointer(refs)))
+}
+
 // Last appearance applied by `ApplyToEntity`: entity plus the ids it was resolved to.
-var private g_last_model_eid : uint = 0u
+var private g_last_model_eid : uint64 = 0ul
 var private g_last_model_mesh : uint64 = 0ul
 var private g_last_model_material : uint64 = 0ul
 var private g_reapply_pending : bool = false
 
 //! Re-resolves the authored `model` of every entity into the runtime pointer components.
 //!
-//! The DECS heap archive used by Play/Stop and hot reload restores component rows but does
-//! not preserve raw pointers: the `mesh`/`material` values come back null while the
-//! components themselves stay in the archetype. Resources are resident at that point (the
-//! scene and ProBuilder hold references), so this is one registry lookup per entity. The
-//! `ApplyToEntity` cache is dropped too, otherwise selecting an entity whose pair was
+//! The world snapshot used by Play/Stop and hot reload restores component values but not raw
+//! pointers: the `MeshRef`/`MaterialRef` values come back null. Resources are resident at that
+//! point (the scene and ProBuilder hold references), so this is one registry lookup per entity.
+//! The `ApplyToEntity` cache is dropped too, otherwise selecting an entity whose pair was
 //! already applied would skip the write and leave it invisible.
 def public ReapplyPointers() {
     g_reapply_pending = false
+    var eids : array<EntityId>
+    var resolved : array<ModelRefs>
     query() $(eid : EntityId; model : ModelRender) {
         let refs = Resolve(model.mesh, model.material)
         if (!refs.ok || refs.mesh == 0ul) {
             return
         }
-
+        eids |> push(eid)
+        resolved |> push(refs)
+    }
+    // The pointers are written after the query: a component add moves the entity to another
+    // archetype, which a live query scope refuses.
+    for (eid, refs in eids, resolved) {
         // After a reimport the resource is invalidated: RequestLoad builds it again under
-        // the same id. While it is not ready the old pointer stays in the archetype and keeps
-        // drawing; retry until every resource has arrived.
+        // the same id. While it is not ready the old pointer keeps drawing; retry next frame.
         var mesh_ptr = MeshPointer(refs)
         if (mesh_ptr == null) {
             RequestLoadMesh(refs.mesh)
             g_reapply_pending = true
-            return
+            continue
         }
         var material_ptr = MaterialPointer(refs)
         if (refs.material != 0ul && material_ptr == null) {
             RequestLoadMaterial(refs.material)
             g_reapply_pending = true
-            return
+            continue
         }
-
-        update_entity(eid) @(eid, cmp) {
-            cmp |> set(MESH_POINTER_FIELD, mesh_ptr)
-            if (material_ptr != null) {
-                cmp |> set(MATERIAL_POINTER_FIELD, material_ptr)
-            }
-        }
+        WriteRefs(eid, refs)
     }
-    commit()
-    g_last_model_eid = 0u
+    g_last_model_eid = 0ul
 }
 
 //! true while ReapplyPointers is waiting for a resource to reload after a reimport.
@@ -170,22 +183,17 @@ def public HasPendingReapply() : bool {
 }
 
 //! Writes the resolved pointers into an existing entity. Used by the editor after the model
-//! component changed; `Spawn` and `Scene::Load` write them while the entity is created, so
-//! they do not move the entity between archetypes afterwards.
+//! component changed; `Scene::Load`/`Prefab::Spawn` write them right after the entities exist.
 def public ApplyToEntity(target_eid : EntityId; verbose : bool = true) : bool {
-    var refs = ModelRefs()
-    var has_model = false
-    query(target_eid) $(let model : ModelRender) {
-        refs = Resolve(model.mesh, model.material)
-        has_model = true
-    }
-
-    if (!has_model) {
+    var model : ModelRender = ModelRender()
+    if (!EcsTryGet(target_eid, type<ModelRender>, model)) {
         return false
     }
+
+    let refs = Resolve(model.mesh, model.material)
     if (!Reserve(refs)) {
         if (verbose) {
-            print("[MODEL ERROR] entity {target_eid.id:d}: mesh {refs.mesh:d} / material {refs.material:d} is not ready or the material path is unknown\n")
+            print("[MODEL ERROR] entity {Ecs::EcsRaw(target_eid):d}: mesh {refs.mesh:d} / material {refs.material:d} is not ready or the material path is unknown\n")
         }
         return false
     }
@@ -193,27 +201,15 @@ def public ApplyToEntity(target_eid : EntityId; verbose : bool = true) : bool {
     // The editor calls this every frame for the selected entity, so an unchanged model must
     // neither rewrite the row nor repeat the load requests (each request increments the
     // reference count). The pair last applied is what "unchanged" means.
-    if (target_eid.id == g_last_model_eid && refs.mesh == g_last_model_mesh &&
+    let raw = Ecs::EcsRaw(target_eid)
+    if (raw == g_last_model_eid && refs.mesh == g_last_model_mesh &&
         refs.material == g_last_model_material) {
         return true
     }
 
-    var mesh_ptr := MeshPointer(refs)
-    var material_ptr := MaterialPointer(refs)
-    let resolved_mesh = refs.mesh
-    let resolved_material = refs.material
-    update_entity(target_eid) @(eid, cmp) {
-        if (mesh_ptr != null) {
-            cmp |> set(MESH_POINTER_FIELD, mesh_ptr)
-        }
-        if (material_ptr != null) {
-            cmp |> set(MATERIAL_POINTER_FIELD, material_ptr)
-        }
-    }
-    commit()
-
-    g_last_model_eid = target_eid.id
-    g_last_model_mesh = resolved_mesh
-    g_last_model_material = resolved_material
+    WriteRefs(target_eid, refs)
+    g_last_model_eid = raw
+    g_last_model_mesh = refs.mesh
+    g_last_model_material = refs.material
     return true
 }

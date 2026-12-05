@@ -2,13 +2,13 @@ options gen2
 options no_aot
 options relaxed_assign = false
 
-module ecs4 shared public
+module Ecs shared public
 
 //! Typed archetype ECS for tryengine (experiment, not wired into the engine).
 //!
-//! The point of ecs4 is to separate two decisions that ecs2 merged: the *data model* (typed
+//! The point of ecs is to separate two decisions that ecs2 merged: the *data model* (typed
 //! POD components, compile-time component set, safe handles, memcpy snapshots) and the
-//! *storage model*. ecs4 keeps the data model and goes back to archetypes:
+//! *storage model*. ecs keeps the data model and goes back to archetypes:
 //!
 //!     EcsArchetype { types : array<uint64>; columns : array<EcsColumn>; entities : array<uint>; size }
 //!     EcsColumn    { hash; stride; data : array<uint8> }             // rows 0..size, no holes
@@ -38,7 +38,12 @@ require daslib/strings_boost
 typedef distinct Entity = uint64
 //! Entity handle: slot index in the low 32 bits, generation in the high 32 bits.
 
+//! The rest of tryengine names an entity handle `EntityId`; both names are the same type.
+typedef public EntityId = Entity
+
 let public ECS_NULL_ENTITY : Entity = Entity(0ul)
+//! A handle that is never alive, so "no entity" needs no nullable type.
+let public INVALID_ENTITY_ID : EntityId = ECS_NULL_ENTITY
 
 def public ecs_entity_index(e : Entity) : uint {
     //! Slot index of a handle (no liveness check).
@@ -112,7 +117,7 @@ struct public EcsWorld {
     entity_lookup    : array<EcsEntityInfo>
     queries          : array<EcsQueryEntry?>  //! heap owned query caches
     query_lookup     : table<uint64; int>     //! query key -> 1-based index
-    empty_idx        : int                    //! cached index of the empty archetype, -1 before first use
+    empty_idx        : int = -1             //! cached index of the empty archetype, -1 before first use
     scratch_h        : array<uint64>          //! reused component-hash scratch (locals are not freed)
     scratch_s        : array<int>             //! reused stride scratch
     pending          : array<EcsPending>      //! structural queue, see `ecs_commit`
@@ -122,19 +127,19 @@ struct public EcsWorld {
     version          : uint64
 }
 
-var public g_ecs4 : EcsWorld
+var public g_ecs <- EcsWorld()
 
-//! Observers used by layers on top of ecs4 (ecs4 relationship pairs keep a pair -> archetype
+//! Observers used by layers on top of ecs (ecs relationship pairs keep a pair -> archetype
 //! index that must learn about every archetype, including ones created by a migration).
 var g_archetype_observers : array<lambda<(idx : int) : void>>
 var g_reset_observers : array<lambda<() : void>>
 var g_barrier_hooks : array<lambda<() : void>>
 
-def public ecs4_on_archetype(fn : lambda<(idx : int) : void>) {
+def public ecs_on_archetype(fn : lambda<(idx : int) : void>) {
     g_archetype_observers |> push(fn)
 }
 
-def public ecs4_on_reset(fn : lambda<() : void>) {
+def public ecs_on_reset(fn : lambda<() : void>) {
     g_reset_observers |> push(fn)
 }
 
@@ -223,48 +228,48 @@ def public RegisterComponentHandler(hash : uint64; script : uint64; fn : lambda<
 
 def public ecs_reset() {
     //! Frees every archetype and entity. Hoisted references become invalid.
-    for (a in g_ecs4.archetypes) {
+    for (a in g_ecs.archetypes) {
         if (a != null) {
             unsafe { delete a }
         }
     }
-    clear(g_ecs4.archetypes)
-    clear(g_ecs4.archetype_lookup)
-    clear(g_ecs4.entity_lookup)
-    clear(g_ecs4.generations)
-    clear(g_ecs4.free_indices)
-    for (q in g_ecs4.queries) {
+    clear(g_ecs.archetypes)
+    clear(g_ecs.archetype_lookup)
+    clear(g_ecs.entity_lookup)
+    clear(g_ecs.generations)
+    clear(g_ecs.free_indices)
+    for (q in g_ecs.queries) {
         if (q != null) {
             unsafe { delete q }
         }
     }
-    clear(g_ecs4.queries)
-    clear(g_ecs4.query_lookup)
-    clear(g_ecs4.pending)
-    clear(g_ecs4.pending_data)
-    g_ecs4.in_pass = 0
-    g_ecs4.high_water = 0
-    g_ecs4.alive = 0
-    g_ecs4.empty_idx = -1
-    g_ecs4.generation += 1ul
-    g_ecs4.version += 1ul
+    clear(g_ecs.queries)
+    clear(g_ecs.query_lookup)
+    clear(g_ecs.pending)
+    clear(g_ecs.pending_data)
+    g_ecs.in_pass = 0
+    g_ecs.high_water = 0
+    g_ecs.alive = 0
+    g_ecs.empty_idx = -1
+    g_ecs.generation += 1ul
+    g_ecs.version += 1ul
     for (f in g_reset_observers) {
         f |> invoke()
     }
 }
 
 def public ecs_alive_count() : int {
-    return g_ecs4.alive
+    return g_ecs.alive
 }
 
 def public ecs_archetype_count() : int {
-    return length(g_ecs4.archetypes)
+    return length(g_ecs.archetypes)
 }
 
 def public ecs_component_count() : int {
     //! Number of component types in use (union over archetypes).
     var seen : array<uint64>
-    for (a in g_ecs4.archetypes) {
+    for (a in g_ecs.archetypes) {
         if (a == null) continue
         unsafe {
             var arch & = *a
@@ -285,11 +290,11 @@ def public ecs_component_count() : int {
 
 // ---------------------------------------------------------------- archetypes
 
-let public ECS4_SYNTHETIC_BIT : uint64 = 0x8000_0000_0000_0000ul
+let public ECS_SYNTHETIC_BIT : uint64 = 0x8000_0000_0000_0000ul
 //! Component hashes never use the top bit, so a caller can build synthetic ids (relationship
 //! pairs) that cannot collide with a real component type.
 
-def public ecs4_hash(t : type<auto(TT)>) : uint64 {
+def public ecs_hash(t : type<auto(TT)>) : uint64 {
     //! Type hash used as the component identity. The top bit is reserved for synthetic ids.
     return uint64(typeinfo rtti_typeinfo(type<TT -const>).hash) & 0x7FFF_FFFF_FFFF_FFFFul
 }
@@ -303,14 +308,14 @@ def private key_hash(var hashes : array<uint64>) : uint64 {
     return h ^ uint64(length(hashes))
 }
 
-def public ecs4_archetype(idx : int) : EcsArchetype& {
+def public ecs_archetype(idx : int) : EcsArchetype& {
     //! Archetype by index. Heap objects keep the reference valid across archetype creation.
     unsafe {
-        return <- *(g_ecs4.archetypes[idx])
+        return <- *(g_ecs.archetypes[idx])
     }
 }
 
-def public ecs4_column_index(var arch : EcsArchetype; hash : uint64) : int {
+def public ecs_column_index(var arch : EcsArchetype; hash : uint64) : int {
     //! Column index of a component in an archetype, -1 when absent (linear: sets are small).
     for (i in range(length(arch.types))) {
         let t = arch.types[i]
@@ -322,16 +327,16 @@ def public ecs4_column_index(var arch : EcsArchetype; hash : uint64) : int {
 
 def private archetype_register(var arch : EcsArchetype?) : int {
     //! Appends a freshly built archetype, teaches every cached query about it, returns its index.
-    let idx = length(g_ecs4.archetypes)
-    g_ecs4.archetypes |> push(arch)
+    let idx = length(g_ecs.archetypes)
+    g_ecs.archetypes |> push(arch)
     unsafe {
         var a & = *arch
-        g_ecs4.archetype_lookup[a.key] = idx + 1
-        for (q in g_ecs4.queries) {
+        g_ecs.archetype_lookup[a.key] = idx + 1
+        for (q in g_ecs.queries) {
             if (q == null) continue
             var ok = true
             for (rt in q.req) {
-                if (ecs4_column_index(a, rt) < 0) {
+                if (ecs_column_index(a, rt) < 0) {
                     ok = false
                     break
                 }
@@ -341,7 +346,7 @@ def private archetype_register(var arch : EcsArchetype?) : int {
             }
         }
     }
-    g_ecs4.version += 1ul
+    g_ecs.version += 1ul
     for (f in g_archetype_observers) {
         f |> invoke(idx)
     }
@@ -351,7 +356,7 @@ def private archetype_register(var arch : EcsArchetype?) : int {
 def private archetype_make(var hashes : array<uint64>; var strides : array<int>) : int {
     //! Finds or creates the archetype for a sorted component set.
     let key = key_hash(hashes)
-    let found = g_ecs4.archetype_lookup?[key] ?? 0
+    let found = g_ecs.archetype_lookup?[key] ?? 0
     if (found != 0) {
         return found - 1
     }
@@ -365,14 +370,14 @@ def private archetype_make(var hashes : array<uint64>; var strides : array<int>)
 }
 
 def private empty_archetype() : int {
-    if (g_ecs4.empty_idx >= 0) return g_ecs4.empty_idx
-    g_ecs4.scratch_h |> clear
-    g_ecs4.scratch_s |> clear
-    g_ecs4.empty_idx = archetype_make(g_ecs4.scratch_h, g_ecs4.scratch_s)
-    return g_ecs4.empty_idx
+    if (g_ecs.empty_idx >= 0) return g_ecs.empty_idx
+    g_ecs.scratch_h |> clear
+    g_ecs.scratch_s |> clear
+    g_ecs.empty_idx = archetype_make(g_ecs.scratch_h, g_ecs.scratch_s)
+    return g_ecs.empty_idx
 }
 
-def public ecs4_finish_request(var hashes : array<uint64>) : array<uint64> {
+def public ecs_finish_request(var hashes : array<uint64>) : array<uint64> {
     //! Sorts a query's component hashes; called by the generated request functions.
     hashes |> sort
     return <- hashes
@@ -404,7 +409,7 @@ def private arch_remove_row(var arch : EcsArchetype; row : int) {
         }
         let moved = arch.entities[last]
         arch.entities[row] = moved
-        g_ecs4.entity_lookup[moved].row = row
+        g_ecs.entity_lookup[moved].row = row
     }
     arch.size -= 1
     arch.entities |> resize(arch.size)
@@ -418,39 +423,39 @@ def private arch_remove_row(var arch : EcsArchetype; row : int) {
 def public ecs_create() : Entity {
     //! Allocates a slot and puts the entity into the empty archetype.
     var index : uint
-    if (!empty(g_ecs4.free_indices)) {
-        index = g_ecs4.free_indices[length(g_ecs4.free_indices) - 1]
-        g_ecs4.free_indices |> pop
-        g_ecs4.alive += 1
-        let e = make_entity(index, g_ecs4.generations[index])
+    if (!empty(g_ecs.free_indices)) {
+        index = g_ecs.free_indices[length(g_ecs.free_indices) - 1]
+        g_ecs.free_indices |> pop
+        g_ecs.alive += 1
+        let e = make_entity(index, g_ecs.generations[index])
         let ai = empty_archetype()
-        var arch & = ecs4_archetype(ai)
+        var arch & = ecs_archetype(ai)
         let row = arch_append_row(arch, index)
-        g_ecs4.entity_lookup[index] = EcsEntityInfo(generation = g_ecs4.generations[index], archetype = ai, row = row)
+        g_ecs.entity_lookup[index] = EcsEntityInfo(generation = g_ecs.generations[index], archetype = ai, row = row)
         return e
     }
-    index = uint(g_ecs4.high_water)
-    g_ecs4.high_water += 1
-    g_ecs4.generations |> push(1u)
-    g_ecs4.entity_lookup |> push(EcsEntityInfo(generation = 1u, archetype = -1, row = -1))
-    g_ecs4.alive += 1
+    index = uint(g_ecs.high_water)
+    g_ecs.high_water += 1
+    g_ecs.generations |> push(1u)
+    g_ecs.entity_lookup |> push(EcsEntityInfo(generation = 1u, archetype = -1, row = -1))
+    g_ecs.alive += 1
     let e = make_entity(index, 1u)
     let ai = empty_archetype()
-    var arch & = ecs4_archetype(ai)
+    var arch & = ecs_archetype(ai)
     let row = arch_append_row(arch, index)
-    g_ecs4.entity_lookup[index] = EcsEntityInfo(generation = 1u, archetype = ai, row = row)
+    g_ecs.entity_lookup[index] = EcsEntityInfo(generation = 1u, archetype = ai, row = row)
     return e
 }
 
 def public ecs_is_alive(e : Entity) : bool {
     if (e == ECS_NULL_ENTITY) return false
     let index = ecs_entity_index(e)
-    if (index >= uint(g_ecs4.high_water)) return false
+    if (index >= uint(g_ecs.high_water)) return false
     let gen = ecs_entity_generation(e)
-    if (gen == 0u || g_ecs4.generations[index] != gen) return false
+    if (gen == 0u || g_ecs.generations[index] != gen) return false
     // A destroyed slot keeps the bumped generation but has no row; without this check the
     // "next" handle would read as alive while the slot still sits in the free list.
-    return g_ecs4.entity_lookup[index].archetype >= 0
+    return g_ecs.entity_lookup[index].archetype >= 0
 }
 
 // ---------------------------------------------------------------- structural queue helpers
@@ -461,58 +466,58 @@ def public ecs_is_alive(e : Entity) : bool {
 
 def private QueueComponentAdd(e : Entity; hash : uint64; stride : int; value : void?) {
     var p = EcsPending(kind = uint8(ECS_CMD_ADD), entity = uint64(*e), hash = hash,
-        stride = stride, data_at = length(g_ecs4.pending_data))
-    g_ecs4.pending_data |> resize(p.data_at + p.stride)
+        stride = stride, data_at = length(g_ecs.pending_data))
+    g_ecs.pending_data |> resize(p.data_at + p.stride)
     unsafe {
-        memcpy(addr(g_ecs4.pending_data[p.data_at]), value, p.stride)
+        memcpy(addr(g_ecs.pending_data[p.data_at]), value, p.stride)
     }
-    g_ecs4.pending |> push(p)
+    g_ecs.pending |> push(p)
 }
 
 def private QueueComponentRemove(e : Entity; hash : uint64) {
-    g_ecs4.pending |> push(EcsPending(kind = uint8(ECS_CMD_REMOVE), entity = uint64(*e), hash = hash))
+    g_ecs.pending |> push(EcsPending(kind = uint8(ECS_CMD_REMOVE), entity = uint64(*e), hash = hash))
 }
 
 def private QueueDestroy(e : Entity) {
-    g_ecs4.pending |> push(EcsPending(kind = uint8(ECS_CMD_DESTROY), entity = uint64(*e)))
+    g_ecs.pending |> push(EcsPending(kind = uint8(ECS_CMD_DESTROY), entity = uint64(*e)))
 }
 
 def private QueuePairAdd(e : Entity; rel : uint64; target : Entity; stride : int; value : void?) {
     var p = EcsPending(kind = uint8(ECS_CMD_PAIR_ADD), entity = uint64(*e), rel = rel,
-        target = uint64(*target), stride = stride, data_at = length(g_ecs4.pending_data))
-    g_ecs4.pending_data |> resize(p.data_at + p.stride)
+        target = uint64(*target), stride = stride, data_at = length(g_ecs.pending_data))
+    g_ecs.pending_data |> resize(p.data_at + p.stride)
     unsafe {
-        memcpy(addr(g_ecs4.pending_data[p.data_at]), value, p.stride)
+        memcpy(addr(g_ecs.pending_data[p.data_at]), value, p.stride)
     }
-    g_ecs4.pending |> push(p)
+    g_ecs.pending |> push(p)
 }
 
 def private QueuePairRemove(e : Entity; rel : uint64; target : Entity) {
-    g_ecs4.pending |> push(EcsPending(kind = uint8(ECS_CMD_PAIR_REMOVE), entity = uint64(*e),
+    g_ecs.pending |> push(EcsPending(kind = uint8(ECS_CMD_PAIR_REMOVE), entity = uint64(*e),
         rel = rel, target = uint64(*target)))
 }
 
 def public ecs_destroy(e : Entity) {
     //! Removes the entity from its archetype and recycles the slot. During a pass it is queued.
-    if (g_ecs4.in_pass != 0) {
+    if (g_ecs.in_pass != 0) {
         QueueDestroy(e)
         return
     }
     if (!ecs_is_alive(e)) return
     let slot = ecs_entity_index(e)
-    let info = g_ecs4.entity_lookup[slot]
-    var arch & = ecs4_archetype(info.archetype)
+    let info = g_ecs.entity_lookup[slot]
+    var arch & = ecs_archetype(info.archetype)
     arch_remove_row(arch, info.row)
-    g_ecs4.generations[slot] += 1u
-    g_ecs4.entity_lookup[slot] = EcsEntityInfo(generation = g_ecs4.generations[slot], archetype = -1, row = -1)
-    g_ecs4.free_indices |> push(slot)
-    g_ecs4.alive -= 1
-    g_ecs4.version += 1ul
+    g_ecs.generations[slot] += 1u
+    g_ecs.entity_lookup[slot] = EcsEntityInfo(generation = g_ecs.generations[slot], archetype = -1, row = -1)
+    g_ecs.free_indices |> push(slot)
+    g_ecs.alive -= 1
+    g_ecs.version += 1ul
 }
 
 def public ecs_entity_of_slot(slot : uint) : Entity {
     //! Handle of the live entity in a slot (used by query `eid` bindings).
-    return make_entity(slot, g_ecs4.generations[slot])
+    return make_entity(slot, g_ecs.generations[slot])
 }
 
 // ---------------------------------------------------------------- bulk
@@ -530,8 +535,8 @@ def public BulkSpawn(count : int) : array<Entity> {
 }
 
 def private BulkTargetTypes(var old_arch : EcsArchetype; add : bool; hash : uint64; stride : int) : int {
-    var hashes & = g_ecs4.scratch_h
-    var strides & = g_ecs4.scratch_s
+    var hashes & = g_ecs.scratch_h
+    var strides & = g_ecs.scratch_s
     hashes |> clear
     strides |> clear
     var inserted = false
@@ -554,10 +559,10 @@ def private BulkTargetTypes(var old_arch : EcsArchetype; add : bool; hash : uint
 }
 
 def private BulkMoveArchetype(ai : int; eids : array<Entity>; hash : uint64; stride : int; add : bool) : int {
-    var old_arch & = ecs4_archetype(ai)
+    var old_arch & = ecs_archetype(ai)
     var rows : table<int; bool>
     for (e in eids) {
-        let info = g_ecs4.entity_lookup[ecs_entity_index(e)]
+        let info = g_ecs.entity_lookup[ecs_entity_index(e)]
         if (info.archetype == ai) {
             rows[info.row] = true
         }
@@ -565,7 +570,7 @@ def private BulkMoveArchetype(ai : int; eids : array<Entity>; hash : uint64; str
     if (empty(rows)) return 0
     let new_idx = BulkTargetTypes(old_arch, add, hash, stride)
     if (new_idx == ai) return 0
-    var new_arch & = ecs4_archetype(new_idx)
+    var new_arch & = ecs_archetype(new_idx)
     var moved = 0
     for (row in range(old_arch.size)) {
         if (!(rows?[row] ?? false)) continue
@@ -574,7 +579,7 @@ def private BulkMoveArchetype(ai : int; eids : array<Entity>; hash : uint64; str
         for (ci in range(length(new_arch.columns))) {
             let h = new_arch.types[ci]
             if (add && h == hash) continue
-            let oi = ecs4_column_index(old_arch, h)
+            let oi = ecs_column_index(old_arch, h)
             if (oi < 0) continue
             unsafe {
                 memcpy(addr(new_arch.columns[ci].data[nrow * new_arch.columns[ci].stride]),
@@ -582,8 +587,8 @@ def private BulkMoveArchetype(ai : int; eids : array<Entity>; hash : uint64; str
                     new_arch.columns[ci].stride)
             }
         }
-        let gen = g_ecs4.entity_lookup[slot].generation
-        g_ecs4.entity_lookup[slot] = EcsEntityInfo(generation = gen, archetype = new_idx, row = nrow)
+        let gen = g_ecs.entity_lookup[slot].generation
+        g_ecs.entity_lookup[slot] = EcsEntityInfo(generation = gen, archetype = new_idx, row = nrow)
         moved += 1
     }
     // Compact the source: keep the rows that stayed, in their original relative order.
@@ -599,7 +604,7 @@ def private BulkMoveArchetype(ai : int; eids : array<Entity>; hash : uint64; str
                 }
             }
             old_arch.entities[write] = old_arch.entities[row]
-            g_ecs4.entity_lookup[old_arch.entities[write]].row = write
+            g_ecs.entity_lookup[old_arch.entities[write]].row = write
         }
         write += 1
     }
@@ -609,7 +614,7 @@ def private BulkMoveArchetype(ai : int; eids : array<Entity>; hash : uint64; str
         var c & = unsafe(old_arch.columns[ci])
         old_arch.columns[ci].data |> resize(write * c.stride)
     }
-    g_ecs4.version += 1ul
+    g_ecs.version += 1ul
     return moved
 }
 
@@ -617,10 +622,10 @@ def private BulkMove(eids : array<Entity>; hash : uint64; stride : int; add : bo
     var groups : table<int; array<Entity>>
     for (e in eids) {
         if (!ecs_is_alive(e)) continue
-        let ai = ecs4_entity_archetype(e)
+        let ai = ecs_entity_archetype(e)
         if (ai < 0) continue
-        var arch & = ecs4_archetype(ai)
-        let has = ecs4_column_index(arch, hash) >= 0
+        var arch & = ecs_archetype(ai)
+        let has = ecs_column_index(arch, hash) >= 0
         if (add == has) continue
         unsafe {
             var group & = groups[ai]
@@ -638,48 +643,48 @@ def private BulkMove(eids : array<Entity>; hash : uint64; stride : int; add : bo
 def public BulkAdd(eids : array<Entity>; comp : type<auto(T)>) : int {
     //! Adds a default-valued component to every entity that lacks it, one migration per
     //! source archetype.
-    return BulkMove(eids, ecs4_hash(type<T>), int(typeinfo sizeof(type<T -const>)), true)
+    return BulkMove(eids, ecs_hash(type<T>), int(typeinfo sizeof(type<T -const>)), true)
 }
 
 def public BulkRemove(eids : array<Entity>; comp : type<auto(T)>) : int {
     //! Removes a component from every entity that has it, one migration per source archetype.
-    return BulkMove(eids, ecs4_hash(type<T>), 0, false)
+    return BulkMove(eids, ecs_hash(type<T>), 0, false)
 }
 
 def public SetVersion(e : Entity; generation : uint) : Entity {
     //! Forces the slot to `generation` and makes it alive; used by snapshot/undo tooling.
-    if (g_ecs4.in_pass != 0) {
-        panic("ecs4: SetVersion inside a pass")
+    if (g_ecs.in_pass != 0) {
+        panic("ecs: SetVersion inside a pass")
     }
     if (generation == 0u) {
-        panic("ecs4: entity generation 0 is reserved")
+        panic("ecs: entity generation 0 is reserved")
     }
     let slot = ecs_entity_index(e)
-    while (uint(length(g_ecs4.generations)) <= slot) {
-        g_ecs4.generations |> push(0u)
-        g_ecs4.entity_lookup |> push(EcsEntityInfo(generation = 0u, archetype = -1, row = -1))
+    while (uint(length(g_ecs.generations)) <= slot) {
+        g_ecs.generations |> push(0u)
+        g_ecs.entity_lookup |> push(EcsEntityInfo(generation = 0u, archetype = -1, row = -1))
     }
-    if (int(slot) + 1 > g_ecs4.high_water) {
-        g_ecs4.high_water = int(slot) + 1
+    if (int(slot) + 1 > g_ecs.high_water) {
+        g_ecs.high_water = int(slot) + 1
     }
-    let cur = make_entity(slot, g_ecs4.generations[slot])
+    let cur = make_entity(slot, g_ecs.generations[slot])
     if (ecs_is_alive(cur)) {
-        if (g_ecs4.generations[slot] == generation) return cur
+        if (g_ecs.generations[slot] == generation) return cur
         Destroy(cur)
     }
-    for (i in range(length(g_ecs4.free_indices))) {
-        if (g_ecs4.free_indices[i] == slot) {
-            g_ecs4.free_indices |> erase(i)
+    for (i in range(length(g_ecs.free_indices))) {
+        if (g_ecs.free_indices[i] == slot) {
+            g_ecs.free_indices |> erase(i)
             break
         }
     }
-    g_ecs4.generations[slot] = generation
+    g_ecs.generations[slot] = generation
     let ai = empty_archetype()
-    var arch & = ecs4_archetype(ai)
+    var arch & = ecs_archetype(ai)
     let row = arch_append_row(arch, slot)
-    g_ecs4.entity_lookup[slot] = EcsEntityInfo(generation = generation, archetype = ai, row = row)
-    g_ecs4.alive += 1
-    g_ecs4.version += 1ul
+    g_ecs.entity_lookup[slot] = EcsEntityInfo(generation = generation, archetype = ai, row = row)
+    g_ecs.alive += 1
+    g_ecs.version += 1ul
     return make_entity(slot, generation)
 }
 
@@ -696,9 +701,9 @@ def private add_impl(var e : Entity; hash : uint64; stride : int; value : void?)
     //! one during a pass is queued for the barrier.
     if (!ecs_is_alive(e)) return
     let slot = ecs_entity_index(e)
-    let info = g_ecs4.entity_lookup[slot]
-    var old_arch & = ecs4_archetype(info.archetype)
-    let ci = ecs4_column_index(old_arch, hash)
+    let info = g_ecs.entity_lookup[slot]
+    var old_arch & = ecs_archetype(info.archetype)
+    let ci = ecs_column_index(old_arch, hash)
     if (ci >= 0) {
         let ci_stride = old_arch.columns[ci].stride
         var same = false
@@ -710,17 +715,17 @@ def private add_impl(var e : Entity; hash : uint64; stride : int; value : void?)
             memcpy(addr(old_arch.columns[ci].data[info.row * ci_stride]), value, ci_stride)
         }
         MarkChanged(e, hash)
-        g_ecs4.version += 1ul
+        g_ecs.version += 1ul
         return
     }
-    if (g_ecs4.in_pass != 0) {
+    if (g_ecs.in_pass != 0) {
         QueueComponentAdd(e, hash, stride, value)
         return
     }
     // Build the target set: old types + the new one, still sorted. The scratch arrays are
     // reused: a local `array` is not finalized at scope exit and would leak per migration.
-    var hashes & = g_ecs4.scratch_h
-    var strides & = g_ecs4.scratch_s
+    var hashes & = g_ecs.scratch_h
+    var strides & = g_ecs.scratch_s
     hashes |> clear
     strides |> clear
     var inserted = false
@@ -739,7 +744,7 @@ def private add_impl(var e : Entity; hash : uint64; stride : int; value : void?)
         strides |> push(stride)
     }
     let new_idx = archetype_make(hashes, strides)
-    var new_arch & = ecs4_archetype(new_idx)
+    var new_arch & = ecs_archetype(new_idx)
     let nrow = arch_append_row(new_arch, slot)
     for (c in new_arch.columns) {
         if (c.hash == hash) {
@@ -747,37 +752,37 @@ def private add_impl(var e : Entity; hash : uint64; stride : int; value : void?)
                 memcpy(addr(c.data[nrow * c.stride]), value, stride)
             }
         } else {
-            let oi = ecs4_column_index(old_arch, c.hash)
+            let oi = ecs_column_index(old_arch, c.hash)
             unsafe {
                 memcpy(addr(c.data[nrow * c.stride]), addr(old_arch.columns[oi].data[info.row * old_arch.columns[oi].stride]), c.stride)
             }
         }
     }
     arch_remove_row(old_arch, info.row)
-    g_ecs4.entity_lookup[slot] = EcsEntityInfo(generation = info.generation, archetype = new_idx, row = nrow)
-    g_ecs4.version += 1ul
+    g_ecs.entity_lookup[slot] = EcsEntityInfo(generation = info.generation, archetype = new_idx, row = nrow)
+    g_ecs.version += 1ul
 }
 
 [unsafe_operation]
-def public ecs4_add_any(e : Entity; t : type<auto(TT)>; value : void?) {
-    add_impl(e, ecs4_hash(type<TT>), int(typeinfo sizeof(type<TT -const>)), value)
+def public ecs_add_any(e : Entity; t : type<auto(TT)>; value : void?) {
+    add_impl(e, ecs_hash(type<TT>), int(typeinfo sizeof(type<TT -const>)), value)
 }
 
 def private remove_impl(var e : Entity; hash : uint64) {
     //! Removes a component; the entity migrates to the archetype without it. During a pass it
     //! is queued.
-    if (g_ecs4.in_pass != 0) {
+    if (g_ecs.in_pass != 0) {
         QueueComponentRemove(e, hash)
         return
     }
     if (!ecs_is_alive(e)) return
     let slot = ecs_entity_index(e)
-    let info = g_ecs4.entity_lookup[slot]
-    var old_arch & = ecs4_archetype(info.archetype)
-    let ci = ecs4_column_index(old_arch, hash)
+    let info = g_ecs.entity_lookup[slot]
+    var old_arch & = ecs_archetype(info.archetype)
+    let ci = ecs_column_index(old_arch, hash)
     if (ci < 0) return
-    var hashes & = g_ecs4.scratch_h
-    var strides & = g_ecs4.scratch_s
+    var hashes & = g_ecs.scratch_h
+    var strides & = g_ecs.scratch_s
     hashes |> clear
     strides |> clear
     for (i in range(length(old_arch.types))) {
@@ -787,43 +792,145 @@ def private remove_impl(var e : Entity; hash : uint64) {
         strides |> push(old_arch.columns[i].stride)
     }
     let new_idx = archetype_make(hashes, strides)
-    var new_arch & = ecs4_archetype(new_idx)
+    var new_arch & = ecs_archetype(new_idx)
     let nrow = arch_append_row(new_arch, slot)
     for (c in new_arch.columns) {
-        let oi = ecs4_column_index(old_arch, c.hash)
+        let oi = ecs_column_index(old_arch, c.hash)
         unsafe {
             memcpy(addr(c.data[nrow * c.stride]), addr(old_arch.columns[oi].data[info.row * old_arch.columns[oi].stride]), c.stride)
         }
     }
     arch_remove_row(old_arch, info.row)
-    g_ecs4.entity_lookup[slot] = EcsEntityInfo(generation = info.generation, archetype = new_idx, row = nrow)
-    g_ecs4.version += 1ul
+    g_ecs.entity_lookup[slot] = EcsEntityInfo(generation = info.generation, archetype = new_idx, row = nrow)
+    g_ecs.version += 1ul
 }
 
 [unsafe_operation]
-def public ecs4_remove_any(e : Entity; t : type<auto(TT)>) {
-    remove_impl(e, ecs4_hash(type<TT>))
+def public ecs_remove_any(e : Entity; t : type<auto(TT)>) {
+    remove_impl(e, ecs_hash(type<TT>))
 }
 
 [unsafe_operation]
-def public ecs4_has_any(t : type<auto(TT)>; e : Entity) : bool {
+def public ecs_has_any(t : type<auto(TT)>; e : Entity) : bool {
     if (!ecs_is_alive(e)) return false
-    let info = g_ecs4.entity_lookup[ecs_entity_index(e)]
-    var arch & = ecs4_archetype(info.archetype)
-    return ecs4_column_index(arch, ecs4_hash(type<TT>)) >= 0
+    let info = g_ecs.entity_lookup[ecs_entity_index(e)]
+    var arch & = ecs_archetype(info.archetype)
+    return ecs_column_index(arch, ecs_hash(type<TT>)) >= 0
 }
 
 [unsafe_operation]
-def public ecs4_get_into(t : type<auto(TT)>; e : Entity; var out : TT) {
+def public ecs_get_into(t : type<auto(TT)>; e : Entity; var out : TT) {
     //! Copies the component into `out`; leaves `out` untouched when the entity lacks it.
     if (!ecs_is_alive(e)) return
-    let info = g_ecs4.entity_lookup[ecs_entity_index(e)]
-    var arch & = ecs4_archetype(info.archetype)
-    let ci = ecs4_column_index(arch, ecs4_hash(type<TT>))
+    let info = g_ecs.entity_lookup[ecs_entity_index(e)]
+    var arch & = ecs_archetype(info.archetype)
+    let ci = ecs_column_index(arch, ecs_hash(type<TT>))
     if (ci < 0) return
     unsafe {
         memcpy(addr(out), addr(arch.columns[ci].data[info.row * arch.columns[ci].stride]), arch.columns[ci].stride)
     }
+}
+
+// ---------------------------------------------------------------- per-entity access
+//
+// One entity, one component, no query block: what an editor panel, a spawn callback or a
+// gameplay rule outside a system needs. A hot loop belongs in `query()` instead, which
+// resolves the column once per archetype.
+
+//! Raw 64-bit handle: the low half is the slot index, the high half the generation. Packing
+//! numbers instead of reinterpreting keeps the LLVM JIT happy and lets C++ take an entity id
+//! as a plain `uint64`.
+def public EcsRaw(e : EntityId) : uint64 {
+    return *e
+}
+
+def public EcsFromRaw(raw : uint64) : EntityId {
+    return Entity(raw)
+}
+
+//! True while the handle names a live entity.
+def public EcsIsAlive(e : EntityId) : bool {
+    return ecs_is_alive(e)
+}
+
+//! True when the entity carries the component `TT`.
+def public EcsHas(e : EntityId; t : type<auto(TT)>) : bool {
+    return unsafe(ecs_has_any(type<TT>, e))
+}
+
+//! Copy of the component; the default value when the entity does not carry it.
+def public EcsGet(e : EntityId; t : type<auto(TT)>) : TT {
+    var out := default<TT>
+    unsafe {
+        ecs_get_into(type<TT>, e, out)
+    }
+    return out
+}
+
+//! Address of the component inside archetype storage, null when the entity lacks it.
+//! Valid until the next structural change that moves the entity; the Inspector draws one
+//! value in place and never keeps the pointer.
+[unsafe_operation]
+def public EcsPtr(e : EntityId; t : type<auto(TT)>) : void? {
+    if (!ecs_is_alive(e)) return null
+    let info = g_ecs.entity_lookup[ecs_entity_index(e)]
+    var arch & = ecs_archetype(info.archetype)
+    let ci = ecs_column_index(arch, ecs_hash(type<TT>))
+    if (ci < 0) return null
+    return unsafe(addr(arch.columns[ci].data[info.row * arch.columns[ci].stride]))
+}
+
+//! Copies the component into `out`; false (and `out` untouched) when it is missing.
+def public EcsTryGet(e : EntityId; t : type<auto(TT)>; var out : TT) : bool {
+    if (!unsafe(ecs_has_any(type<TT>, e))) return false
+    unsafe {
+        ecs_get_into(type<TT>, e, out)
+    }
+    return true
+}
+
+//! Writes the component, adding it when the entity does not carry it yet. Immediate: a
+//! structural change inside a pass is refused, queue it with `EcsAdd` instead.
+def public EcsSet(e : EntityId; value : auto(TT)) {
+    unsafe {
+        ecs_add_any(e, type<TT>, unsafe(addr(value)))
+    }
+}
+
+//! Queues a component add with this value; `commit()` applies it.
+def public EcsAdd(e : EntityId; value : auto(TT)) {
+    unsafe {
+        ecs_queue_add(e, type<TT>, unsafe(addr(value)))
+    }
+}
+
+//! Adds the component with its default value when it is missing. Immediate, like `EcsSet`.
+def public EcsEnsure(e : EntityId; t : type<auto(TT)>) {
+    if (unsafe(ecs_has_any(type<TT>, e))) return
+    var v := default<TT>
+    unsafe {
+        ecs_add_any(e, type<TT>, addr(v))
+    }
+}
+
+//! Queues a component removal; `commit()` applies it.
+def public EcsRemove(e : EntityId; t : type<auto(TT)>) {
+    unsafe {
+        ecs_queue_remove(e, type<TT>)
+    }
+}
+
+//! Queues a component removal with a group count, for callers that remove several at once.
+def public EcsRemoveNow(e : EntityId; t : type<auto(TT)>) {
+    unsafe {
+        ecs_remove_any(e, type<TT>)
+    }
+}
+
+//! Applies the structural queue: the barrier between "I edited entities" and "queries see
+//! it". Value writes need no commit; adds, removals, destroys and pair changes do.
+def public commit() {
+    ecs_commit()
 }
 
 // ---------------------------------------------------------------- raw-id access
@@ -832,38 +939,38 @@ def public ecs4_get_into(t : type<auto(TT)>; e : Entity; var out : TT) {
 // entity, so one id is created per (relationship, target). These entry points take the hash
 // and stride directly and share the same archetype columns as typed components.
 
-def public ecs4_entity_archetype(e : Entity) : int {
+def public ecs_entity_archetype(e : Entity) : int {
     //! Archetype index of a live entity, -1 when the handle is dead.
     if (!ecs_is_alive(e)) return -1
-    return g_ecs4.entity_lookup[ecs_entity_index(e)].archetype
+    return g_ecs.entity_lookup[ecs_entity_index(e)].archetype
 }
 
 [unsafe_operation]
-def public ecs4_add_raw(e : Entity; hash : uint64; stride : int; value : void?) {
+def public ecs_add_raw(e : Entity; hash : uint64; stride : int; value : void?) {
     //! Adds or overwrites a component addressed by a synthetic id.
     add_impl(e, hash, stride, value)
 }
 
-def public ecs4_remove_raw(e : Entity; hash : uint64) {
+def public ecs_remove_raw(e : Entity; hash : uint64) {
     //! Removes a component addressed by a synthetic id.
     remove_impl(e, hash)
 }
 
-def public ecs4_has_raw(e : Entity; hash : uint64) : bool {
+def public ecs_has_raw(e : Entity; hash : uint64) : bool {
     //! True when the entity has the synthetic id.
     if (!ecs_is_alive(e)) return false
-    let info = g_ecs4.entity_lookup[ecs_entity_index(e)]
-    var arch & = ecs4_archetype(info.archetype)
-    return ecs4_column_index(arch, hash) >= 0
+    let info = g_ecs.entity_lookup[ecs_entity_index(e)]
+    var arch & = ecs_archetype(info.archetype)
+    return ecs_column_index(arch, hash) >= 0
 }
 
 [unsafe_operation]
-def public ecs4_get_raw_into(e : Entity; hash : uint64; out : void?) : bool {
+def public ecs_get_raw_into(e : Entity; hash : uint64; out : void?) : bool {
     //! Copies the synthetic-id component into `out`; false when the entity lacks it.
     if (!ecs_is_alive(e) || out == null) return false
-    let info = g_ecs4.entity_lookup[ecs_entity_index(e)]
-    var arch & = ecs4_archetype(info.archetype)
-    let ci = ecs4_column_index(arch, hash)
+    let info = g_ecs.entity_lookup[ecs_entity_index(e)]
+    var arch & = ecs_archetype(info.archetype)
+    let ci = ecs_column_index(arch, hash)
     if (ci < 0) return false
     unsafe {
         memcpy(out, addr(arch.columns[ci].data[info.row * arch.columns[ci].stride]), arch.columns[ci].stride)
@@ -877,27 +984,27 @@ def public ecs4_get_raw_into(e : Entity; hash : uint64; out : void?) : bool {
 
 def public ecs_begin_pass() {
     //! Marks the start of an iteration pass: immediate structural changes panic until `ecs_end_pass`.
-    g_ecs4.in_pass += 1
+    g_ecs.in_pass += 1
 }
 
 def public ecs_end_pass() {
-    g_ecs4.in_pass -= 1
-    if (g_ecs4.in_pass < 0) {
-        g_ecs4.in_pass = 0
-        panic("ecs4: ecs_end_pass without ecs_begin_pass")
+    g_ecs.in_pass -= 1
+    if (g_ecs.in_pass < 0) {
+        g_ecs.in_pass = 0
+        panic("ecs: ecs_end_pass without ecs_begin_pass")
     }
 }
 
 [unsafe_operation]
-def public ecs4_queue_add(e : Entity; t : type<auto(TT)>; value : void?) {
+def public ecs_queue_add(e : Entity; t : type<auto(TT)>; value : void?) {
     //! Queues a component add; applied by `ecs_commit` at the barrier, in call order.
-    QueueComponentAdd(e, ecs4_hash(type<TT>), int(typeinfo sizeof(type<TT -const>)), value)
+    QueueComponentAdd(e, ecs_hash(type<TT>), int(typeinfo sizeof(type<TT -const>)), value)
 }
 
 [unsafe_operation]
-def public ecs4_queue_remove(e : Entity; t : type<auto(TT)>) {
+def public ecs_queue_remove(e : Entity; t : type<auto(TT)>) {
     //! Queues a component remove.
-    QueueComponentRemove(e, ecs4_hash(type<TT>))
+    QueueComponentRemove(e, ecs_hash(type<TT>))
 }
 
 def public ecs_queue_destroy(e : Entity) {
@@ -906,28 +1013,28 @@ def public ecs_queue_destroy(e : Entity) {
 }
 
 [unsafe_operation]
-def public ecs4_queue_pair_add(e : Entity; rel : uint64; target : Entity; stride : int; value : void?) {
+def public ecs_queue_pair_add(e : Entity; rel : uint64; target : Entity; stride : int; value : void?) {
     //! Queues a pair add; the generated `AddPair` queues automatically during a pass.
     QueuePairAdd(e, rel, target, stride, value)
 }
 
-def public ecs4_queue_pair_remove(e : Entity; rel : uint64; target : Entity) {
+def public ecs_queue_pair_remove(e : Entity; rel : uint64; target : Entity) {
     //! Queues a pair remove.
     QueuePairRemove(e, rel, target)
 }
 
 def public ecs_queue_depth() : int {
-    return length(g_ecs4.pending)
+    return length(g_ecs.pending)
 }
 
 def public ecs_commit() {
     //! Applies the structural queue in order. Call it at the barrier, outside a pass.
-    if (g_ecs4.in_pass != 0) {
-        panic("ecs4: ecs_commit inside a pass; the barrier is after `ecs_end_pass`")
+    if (g_ecs.in_pass != 0) {
+        panic("ecs: ecs_commit inside a pass; the barrier is after `ecs_end_pass`")
     }
-    if (empty(g_ecs4.pending)) return
-    var queue <- g_ecs4.pending
-    var data <- g_ecs4.pending_data
+    if (empty(g_ecs.pending)) return
+    var queue <- g_ecs.pending
+    var data <- g_ecs.pending_data
     for (p in queue) {
         let e = Entity(p.entity)
         if (p.kind == uint8(ECS_CMD_ADD)) {
@@ -949,7 +1056,7 @@ def public ecs_commit() {
             RemovePairValue(e, p.rel, Entity(p.target))
         }
     }
-    g_ecs4.pending_data |> clear
+    g_ecs.pending_data |> clear
     delete queue
     delete data
 }
@@ -957,7 +1064,7 @@ def public ecs_commit() {
 def public ecs_barrier() {
     //! Commits the queue and runs notification hooks at the outermost pass boundary.
     //! Inside a system the barrier belongs to RunSystems, not to each query.
-    if (g_ecs4.in_pass == 0 && g_system_depth == 0) {
+    if (g_ecs.in_pass == 0 && g_system_depth == 0) {
         ecs_commit()
         for (f in g_barrier_hooks) {
             f |> invoke()
@@ -967,11 +1074,11 @@ def public ecs_barrier() {
 
 // ---------------------------------------------------------------- queries
 
-def public ecs4_query_archetypes(key : uint64; h0, h1, h2, h3 : uint64) : array<int>& {
+def public ecs_query_archetypes(key : uint64; h0, h1, h2, h3 : uint64) : array<int>& {
     //! Matching archetypes for a query, computed once and kept up to date by
     //! `archetype_register`. Up to four component hashes (zero = unused); a query with more
     //! components would need another argument or a builder, no caller needs it yet.
-    var found = g_ecs4.query_lookup?[key] ?? 0
+    var found = g_ecs.query_lookup?[key] ?? 0
     if (found == 0) {
         var entry <- new EcsQueryEntry()
         for (h in [h0, h1, h2, h3]) {
@@ -980,11 +1087,11 @@ def public ecs4_query_archetypes(key : uint64; h0, h1, h2, h3 : uint64) : array<
             }
         }
         entry.req |> sort
-        for (ai in range(length(g_ecs4.archetypes))) {
-            var arch & = ecs4_archetype(ai)
+        for (ai in range(length(g_ecs.archetypes))) {
+            var arch & = ecs_archetype(ai)
             var ok = true
             for (rt in entry.req) {
-                if (ecs4_column_index(arch, rt) < 0) {
+                if (ecs_column_index(arch, rt) < 0) {
                     ok = false
                     break
                 }
@@ -993,11 +1100,11 @@ def public ecs4_query_archetypes(key : uint64; h0, h1, h2, h3 : uint64) : array<
                 entry.archetypes |> push(ai)
             }
         }
-        found = length(g_ecs4.queries) + 1
-        g_ecs4.queries |> push(entry)
-        g_ecs4.query_lookup[key] = found
+        found = length(g_ecs.queries) + 1
+        g_ecs.queries |> push(entry)
+        g_ecs.query_lookup[key] = found
     }
-    var q & = unsafe(*(g_ecs4.queries[found - 1]))
+    var q & = unsafe(*(g_ecs.queries[found - 1]))
     unsafe {
         return <- q.archetypes
     }
@@ -1048,7 +1155,7 @@ def public QueryKey(components : array<uint64>) : uint64 {
 
 def public QueryWith(var q : Query; t : type<auto(TT)>) {
     //! Adds a required component. More than four components is rejected by `QueryRows`.
-    q.components |> push(ecs4_hash(type<TT>))
+    q.components |> push(ecs_hash(type<TT>))
 }
 
 def public QueryWithHash(var q : Query; hash : uint64) {
@@ -1063,14 +1170,14 @@ def public HasComponentWatchers(hash : uint64) : bool {
 
 def public QueryPair(var q : Query; t : type<auto(RR)>; target : Entity = ECS_NULL_ENTITY) {
     //! Adds a pair term: `(R, target)` when `target` is alive, `(R, *)` otherwise.
-    q.rel = ecs4_hash(type<RR>)
+    q.rel = ecs_hash(type<RR>)
     q.target = target
     q.has_pair = true
 }
 
 def private QueryHasComponents(var arch : EcsArchetype; var components : array<uint64>) : bool {
     for (c in components) {
-        if (ecs4_column_index(arch, c) < 0) return false
+        if (ecs_column_index(arch, c) < 0) return false
     }
     return true
 }
@@ -1089,15 +1196,15 @@ def public QueryRows(var q : Query) : array<QueryRow> {
     q.components |> sort
     if (!q.has_pair) {
         if (length(q.components) > 4) {
-            panic("ecs4: QueryRows supports at most four component terms")
+            panic("ecs: QueryRows supports at most four component terms")
         }
         let key = QueryKey(q.components)
         let h0 = length(q.components) > 0 ? q.components[0] : 0ul
         let h1 = length(q.components) > 1 ? q.components[1] : 0ul
         let h2 = length(q.components) > 2 ? q.components[2] : 0ul
         let h3 = length(q.components) > 3 ? q.components[3] : 0ul
-        for (ai in ecs4_query_archetypes(key, h0, h1, h2, h3)) {
-            var arch & = ecs4_archetype(ai)
+        for (ai in ecs_query_archetypes(key, h0, h1, h2, h3)) {
+            var arch & = ecs_archetype(ai)
             QueryPushRows(rows, arch, ai, 0ul, ECS_NULL_ENTITY)
         }
         return <- rows
@@ -1105,14 +1212,14 @@ def public QueryRows(var q : Query) : array<QueryRow> {
     if (q.target != ECS_NULL_ENTITY) {
         let pair = PairHash(q.rel, q.target)
         for (ai in PairArchetypes(pair)) {
-            var arch & = ecs4_archetype(ai)
+            var arch & = ecs_archetype(ai)
             if (!QueryHasComponents(arch, q.components)) continue
             QueryPushRows(rows, arch, ai, pair, q.target)
         }
         return <- rows
     }
     for (ai in RelArchetypes(q.rel)) {
-        var arch & = ecs4_archetype(ai)
+        var arch & = ecs_archetype(ai)
         if (!QueryHasComponents(arch, q.components)) continue
         for (id in arch.types) {
             if (!IsPairHash(id) || PairRelationship(id) != q.rel) continue
@@ -1125,8 +1232,8 @@ def public QueryRows(var q : Query) : array<QueryRow> {
 def public QueryRowGet(var row : QueryRow; t : type<auto(TT)>; var out : TT) : bool {
     //! Copies a component of this row into `out`.
     if (!ecs_is_alive(row.eid)) return false
-    var arch & = ecs4_archetype(row.arch)
-    let ci = ecs4_column_index(arch, ecs4_hash(type<TT>))
+    var arch & = ecs_archetype(row.arch)
+    let ci = ecs_column_index(arch, ecs_hash(type<TT>))
     if (ci < 0) return false
     unsafe {
         memcpy(addr(out), addr(arch.columns[ci].data[row.row * arch.columns[ci].stride]), arch.columns[ci].stride)
@@ -1137,9 +1244,9 @@ def public QueryRowGet(var row : QueryRow; t : type<auto(TT)>; var out : TT) : b
 def public QueryRowSet(var row : QueryRow; t : type<auto(TT)>; var value : TT) : bool {
     //! Writes a component back to this row; an unchanged value is not a change.
     if (!ecs_is_alive(row.eid)) return false
-    var arch & = ecs4_archetype(row.arch)
-    let hash = ecs4_hash(type<TT>)
-    let ci = ecs4_column_index(arch, hash)
+    var arch & = ecs_archetype(row.arch)
+    let hash = ecs_hash(type<TT>)
+    let ci = ecs_column_index(arch, hash)
     if (ci < 0) return false
     let stride = arch.columns[ci].stride
     var same = false
@@ -1157,8 +1264,8 @@ def public QueryRowSet(var row : QueryRow; t : type<auto(TT)>; var value : TT) :
 def public QueryRowGetPair(var row : QueryRow; t : type<auto(RR)>; var out : RR) : bool {
     //! Copies the matched pair's value into `out`.
     if (row.pair == 0ul) return false
-    var arch & = ecs4_archetype(row.arch)
-    let ci = ecs4_column_index(arch, row.pair)
+    var arch & = ecs_archetype(row.arch)
+    let ci = ecs_column_index(arch, row.pair)
     if (ci < 0) return false
     unsafe {
         memcpy(addr(out), addr(arch.columns[ci].data[row.row * arch.columns[ci].stride]), arch.columns[ci].stride)
@@ -1169,8 +1276,8 @@ def public QueryRowGetPair(var row : QueryRow; t : type<auto(RR)>; var out : RR)
 def public QueryRowSetPair(var row : QueryRow; t : type<auto(RR)>; var value : RR) : bool {
     //! Writes the matched pair's value back.
     if (row.pair == 0ul) return false
-    var arch & = ecs4_archetype(row.arch)
-    let ci = ecs4_column_index(arch, row.pair)
+    var arch & = ecs_archetype(row.arch)
+    let ci = ecs_column_index(arch, row.pair)
     if (ci < 0) return false
     unsafe {
         memcpy(addr(arch.columns[ci].data[row.row * arch.columns[ci].stride]), addr(value), arch.columns[ci].stride)
@@ -1179,7 +1286,7 @@ def public QueryRowSetPair(var row : QueryRow; t : type<auto(RR)>; var value : R
 }
 
 [unsafe_operation]
-def public ecs4_view_ro(t : type<auto(TT)>; var col : EcsColumn; size : int) : array<TT -const -& -#> const {
+def public ecs_view_ro(t : type<auto(TT)>; var col : EcsColumn; size : int) : array<TT -const -& -#> const {
     //! Const view for read-only query arguments; the `for` iterator binds const references.
     var v : array<TT -const -& -#>
     if (size == 0) return <- v
@@ -1190,7 +1297,7 @@ def public ecs4_view_ro(t : type<auto(TT)>; var col : EcsColumn; size : int) : a
 }
 
 [unsafe_operation]
-def public ecs4_entities_view(var arch : EcsArchetype) : array<uint -const -& -#> const {
+def public ecs_entities_view(var arch : EcsArchetype) : array<uint -const -& -#> const {
     //! Entity slots of an archetype, for the `eid` query argument.
     var v : array<uint -const -& -#>
     if (arch.size == 0) return <- v
@@ -1201,7 +1308,7 @@ def public ecs4_entities_view(var arch : EcsArchetype) : array<uint -const -& -#
 }
 
 [unsafe_operation]
-def public ecs4_view(t : type<auto(TT)>; var col : EcsColumn; size : int) : array<TT -const -& -#> {
+def public ecs_view(t : type<auto(TT)>; var col : EcsColumn; size : int) : array<TT -const -& -#> {
     //! Non-owning typed view over a column, `size` rows.
     var v : array<TT -const -& -#>
     if (size == 0) return <- v
@@ -1235,24 +1342,24 @@ def private ResolveEcsRef(var r : EcsRef) {
     r.arch = -1
     r.row = -1
     r.col = -1
-    r.version = g_ecs4.version
+    r.version = g_ecs.version
     if (!ecs_is_alive(r.eid)) return
-    let info = g_ecs4.entity_lookup[ecs_entity_index(r.eid)]
+    let info = g_ecs.entity_lookup[ecs_entity_index(r.eid)]
     r.arch = info.archetype
     r.row = info.row
-    var arch & = ecs4_archetype(r.arch)
-    r.col = ecs4_column_index(arch, r.hash)
+    var arch & = ecs_archetype(r.arch)
+    r.col = ecs_column_index(arch, r.hash)
     r.valid = r.col >= 0
 }
 
 def private TouchEcsRef(var r : EcsRef) {
-    if (r.version != g_ecs4.version) {
+    if (r.version != g_ecs.version) {
         ResolveEcsRef(r)
     }
 }
 
 def public MakeEcsRef(e : Entity; comp : type<auto(T)>) : EcsRef {
-    var r = EcsRef(eid = e, hash = ecs4_hash(type<T>))
+    var r = EcsRef(eid = e, hash = ecs_hash(type<T>))
     ResolveEcsRef(r)
     return r
 }
@@ -1272,10 +1379,10 @@ def public EcsRefGet(var r : EcsRef; comp : type<auto(T)>) : T {
     //! Copy of the component through the cached row; panics when the entity lost it.
     //! A write goes through `EcsRefSet`, so a ref cannot dangle across a migration.
     TouchEcsRef(r)
-    if (!r.valid) panic("ecs4: EcsRef is invalid")
-    var arch & = ecs4_archetype(r.arch)
+    if (!r.valid) panic("ecs: EcsRef is invalid")
+    var arch & = ecs_archetype(r.arch)
     var col & = unsafe(arch.columns[r.col])
-    var out : T
+    var out := default<T>
     unsafe {
         memcpy(addr(out), addr(col.data[r.row * col.stride]), int(typeinfo sizeof(type<T -const>)))
     }
@@ -1285,8 +1392,8 @@ def public EcsRefGet(var r : EcsRef; comp : type<auto(T)>) : T {
 def public EcsRefSet(var r : EcsRef; comp : type<auto(T)>; value : T) {
     //! Writes the value through the cached row and marks `[on_change]` subscribers.
     TouchEcsRef(r)
-    if (!r.valid) panic("ecs4: EcsRef is invalid")
-    var arch & = ecs4_archetype(r.arch)
+    if (!r.valid) panic("ecs: EcsRef is invalid")
+    var arch & = ecs_archetype(r.arch)
     var col & = unsafe(arch.columns[r.col])
     unsafe {
         memcpy(addr(col.data[r.row * col.stride]), addr(value), int(typeinfo sizeof(type<T -const>)))
@@ -1334,7 +1441,7 @@ struct public EcsStats {
 
 def public ecs_snapshot() : EcsSnapshot {
     var snap : EcsSnapshot
-    for (a in g_ecs4.archetypes) {
+    for (a in g_ecs.archetypes) {
         if (a == null) continue
         unsafe {
             var arch & = *a
@@ -1348,11 +1455,11 @@ def public ecs_snapshot() : EcsSnapshot {
             snap.data |> emplace(cols)
         }
     }
-    snap.generations := g_ecs4.generations
-    snap.free_indices := g_ecs4.free_indices
-    snap.high_water = g_ecs4.high_water
-    snap.alive = g_ecs4.alive
-    snap.version = g_ecs4.version
+    snap.generations := g_ecs.generations
+    snap.free_indices := g_ecs.free_indices
+    snap.high_water = g_ecs.high_water
+    snap.alive = g_ecs.alive
+    snap.version = g_ecs.version
     for (id, info in keys(g_pairs), values(g_pairs)) {
         snap.pair_ids |> push(id)
         snap.pair_rels |> push(info.rel)
@@ -1365,13 +1472,13 @@ def public ecs_snapshot() : EcsSnapshot {
 def public ecs_restore(var snap : EcsSnapshot) {
     //! Restores a snapshot taken on a world with the same archetype set. Rebuilds the
     //! slot -> (archetype, row) map and the pair indexes from the restored bytes.
-    if (length(snap.keys) != length(g_ecs4.archetypes)) {
-        panic("ecs4: snapshot has {length(snap.keys)} archetypes, the world has {length(g_ecs4.archetypes)}")
+    if (length(snap.keys) != length(g_ecs.archetypes)) {
+        panic("ecs: snapshot has {length(snap.keys)} archetypes, the world has {length(g_ecs.archetypes)}")
     }
     for (i in range(length(snap.keys))) {
-        var arch & = ecs4_archetype(i)
+        var arch & = ecs_archetype(i)
         if (arch.key != snap.keys[i]) {
-            panic("ecs4: snapshot archetype {i} does not match the world")
+            panic("ecs: snapshot archetype {i} does not match the world")
         }
         arch.size = snap.sizes[i]
         arch.entities := snap.entities[i]
@@ -1379,24 +1486,24 @@ def public ecs_restore(var snap : EcsSnapshot) {
             arch.columns[ci].data := snap.data[i][ci]
         }
     }
-    g_ecs4.generations := snap.generations
-    g_ecs4.free_indices := snap.free_indices
-    g_ecs4.high_water = snap.high_water
-    g_ecs4.alive = snap.alive
-    clear(g_ecs4.pending)
-    clear(g_ecs4.pending_data)
-    g_ecs4.entity_lookup |> resize(length(g_ecs4.generations))
-    for (i in range(length(g_ecs4.generations))) {
-        g_ecs4.entity_lookup[i] = EcsEntityInfo(generation = g_ecs4.generations[i], archetype = -1, row = -1)
+    g_ecs.generations := snap.generations
+    g_ecs.free_indices := snap.free_indices
+    g_ecs.high_water = snap.high_water
+    g_ecs.alive = snap.alive
+    clear(g_ecs.pending)
+    clear(g_ecs.pending_data)
+    g_ecs.entity_lookup |> resize(length(g_ecs.generations))
+    for (i in range(length(g_ecs.generations))) {
+        g_ecs.entity_lookup[i] = EcsEntityInfo(generation = g_ecs.generations[i], archetype = -1, row = -1)
     }
     // Rows moved since the snapshot was taken, so the slot map is rebuilt, not restored.
-    for (ai in range(length(g_ecs4.archetypes))) {
-        var arch & = ecs4_archetype(ai)
+    for (ai in range(length(g_ecs.archetypes))) {
+        var arch & = ecs_archetype(ai)
         for (row in range(arch.size)) {
             let slot = arch.entities[row]
-            if (slot < uint(length(g_ecs4.generations))) {
-                g_ecs4.entity_lookup[slot] = EcsEntityInfo(
-                    generation = g_ecs4.generations[slot], archetype = ai, row = row)
+            if (slot < uint(length(g_ecs.generations))) {
+                g_ecs.entity_lookup[slot] = EcsEntityInfo(
+                    generation = g_ecs.generations[slot], archetype = ai, row = row)
             }
         }
     }
@@ -1412,19 +1519,19 @@ def public ecs_restore(var snap : EcsSnapshot) {
             target = Entity(snap.pair_targets[i]), stride = snap.pair_strides[i])
     }
     g_has_pairs = !empty(g_pairs)
-    for (ai in range(length(g_ecs4.archetypes))) {
+    for (ai in range(length(g_ecs.archetypes))) {
         IndexArchetype(ai)
     }
-    g_ecs4.version += 1ul
+    g_ecs.version += 1ul
 }
 
 def public ecs_stats() : EcsStats {
-    var st = EcsStats(alive = g_ecs4.alive, slots = g_ecs4.high_water,
-        archetypes = length(g_ecs4.archetypes), queries = length(g_ecs4.queries),
-        pairs = length(g_pairs), pending = length(g_ecs4.pending))
+    var st = EcsStats(alive = g_ecs.alive, slots = g_ecs.high_water,
+        archetypes = length(g_ecs.archetypes), queries = length(g_ecs.queries),
+        pairs = length(g_pairs), pending = length(g_ecs.pending))
     var seen : array<uint64>
     var bytes = 0
-    for (a in g_ecs4.archetypes) {
+    for (a in g_ecs.archetypes) {
         if (a == null) continue
         unsafe {
             var arch & = *a
@@ -1452,13 +1559,13 @@ def public ecs_stats() : EcsStats {
 
 def public ecs_dump() : string {
     return build_string() $(var w) {
-        w |> write("ecs4: {g_ecs4.alive} alive, {g_ecs4.high_water} slots, {length(g_ecs4.archetypes)} archetypes\n")
-        for (qi in range(length(g_ecs4.queries))) {
-            var q & = unsafe(*(g_ecs4.queries[qi]))
+        w |> write("ecs: {g_ecs.alive} alive, {g_ecs.high_water} slots, {length(g_ecs.archetypes)} archetypes\n")
+        for (qi in range(length(g_ecs.queries))) {
+            var q & = unsafe(*(g_ecs.queries[qi]))
             w |> write("  query {qi}: {length(q.req)} types -> {length(q.archetypes)} archetypes\n")
         }
-        for (ai in range(length(g_ecs4.archetypes))) {
-            var arch & = ecs4_archetype(ai)
+        for (ai in range(length(g_ecs.archetypes))) {
+            var arch & = ecs_archetype(ai)
             w |> write("  archetype {ai}: {length(arch.types)} types, {arch.size} entities\n")
         }
     }
@@ -1467,11 +1574,11 @@ def public ecs_dump() : string {
 // ---------------------------------------------------------------- script layer
 //
 // The script layer: typed Ref handles, script registry, events, and relationship
-// pairs. It lives in the same module as the storage so `ecs4` is one import.
+// pairs. It lives in the same module as the storage so `ecs` is one import.
 
 [template_structure(T), safe_when_uninitialized]
 struct template Ref {
-    //! Typed entity handle: an ecs4 entity handle plus a phantom script/component type.
+    //! Typed entity handle: an ecs entity handle plus a phantom script/component type.
     //! It is not a component and is not stored in the world; it lives on the stack.
     eid : Entity
 }
@@ -1667,7 +1774,7 @@ def FlushEvents() {
     //! Delivers the current FIFO in global order; events emitted by handlers wait for the next call.
     if (empty(g_events)) return
     var events <- g_events
-    let nested = g_ecs4.in_pass != 0
+    let nested = g_ecs.in_pass != 0
     if (!nested) {
         ecs_begin_pass()
     }
@@ -1682,7 +1789,7 @@ def FlushEvents() {
 }
 
 [init]
-def ecs4_register_event_barrier() {
+def ecs_register_event_barrier() {
     RegisterBarrierHook(@() {
         FlushEvents()
     })
@@ -1724,7 +1831,7 @@ def public EndSystem() {
     g_system_depth -= 1
     if (g_system_depth < 0) {
         g_system_depth = 0
-        panic("ecs4: EndSystem without BeginSystem")
+        panic("ecs: EndSystem without BeginSystem")
     }
 }
 
@@ -1733,7 +1840,7 @@ def public RegisterSystem(name : string; phase : string; after : string; before 
     //! Called from the generated [init] of every [system].
     for (r in g_systems) {
         if (r.name == name) {
-            panic("ecs4: duplicate system '{name}'")
+            panic("ecs: duplicate system '{name}'")
         }
     }
     g_systems |> push(SystemRecord(name = name, phase = phase, after = after, before = before,
@@ -1763,12 +1870,12 @@ def public RunSystems(phase : string) {
     for (i in idxs) {
         for (dep in SystemNames(g_systems[i].after)) {
             if (!key_exists(phaseNames, dep)) {
-                panic("ecs4: system '{g_systems[i].name}' waits for unknown system '{dep}' in phase '{phase}'")
+                panic("ecs: system '{g_systems[i].name}' waits for unknown system '{dep}' in phase '{phase}'")
             }
         }
         for (dep in SystemNames(g_systems[i].before)) {
             if (!key_exists(phaseNames, dep)) {
-                panic("ecs4: system '{g_systems[i].name}' must run before unknown system '{dep}' in phase '{phase}'")
+                panic("ecs: system '{g_systems[i].name}' must run before unknown system '{dep}' in phase '{phase}'")
             }
         }
     }
@@ -1808,7 +1915,7 @@ def public RunSystems(phase : string) {
             }
         }
         if (picked < 0) {
-            panic("ecs4: system order cycle in phase '{phase}'")
+            panic("ecs: system order cycle in phase '{phase}'")
         }
         BeginSystem()
         g_systems[picked].fn |> invoke()
@@ -1830,9 +1937,9 @@ def public HasHash(eid : Entity; hash : uint64) : bool {
     //! True when the entity has the component type with this hash.
     if (!ecs_is_alive(eid)) return false
     let slot = ecs_entity_index(eid)
-    let info = g_ecs4.entity_lookup[slot]
-    var arch & = ecs4_archetype(info.archetype)
-    return ecs4_column_index(arch, hash) >= 0
+    let info = g_ecs.entity_lookup[slot]
+    var arch & = ecs_archetype(info.archetype)
+    return ecs_column_index(arch, hash) >= 0
 }
 
 def public HasScript(eid : Entity; script : uint64) : bool {
@@ -1850,16 +1957,16 @@ def Spawn() : Entity {
 // synthetic id in the entity's type, so an entity can have many targets of the same
 // relationship, every target is its own archetype, and `has` is a column lookup.
 //
-//     PairHash(rel, target) = mix(rel, target) | ECS4_SYNTHETIC_BIT
+//     PairHash(rel, target) = mix(rel, target) | ECS_SYNTHETIC_BIT
 //
 // The target is part of the id, so a reused slot with a new generation never matches an old
 // pair. The archetype is shared by every source that has the same `(rel, target)` pair; pair
 // data, if any, is a POD value stored in the pair's column (migration copies it like any
 // component).
 
-let public ECS4_ON_DELETE_REMOVE : uint8 = 0
-let public ECS4_ON_DELETE_DELETE : uint8 = 1
-let public ECS4_ON_DELETE_PANIC : uint8 = 2
+let public ECS_ON_DELETE_REMOVE : uint8 = 0
+let public ECS_ON_DELETE_DELETE : uint8 = 1
+let public ECS_ON_DELETE_PANIC : uint8 = 2
 
 struct RelationshipInfo {
     //! Static behavior of one relationship type.
@@ -1912,11 +2019,11 @@ def public PairHash(rel : uint64; target : Entity) : uint64 {
     var h = 0xcbf2_9ce4_8422_2325ul
     h = (h ^ rel) * 0x0000_0100_0000_01b3ul
     h = (h ^ uint64(*target)) * 0x0000_0100_0000_01b3ul
-    return h | ECS4_SYNTHETIC_BIT
+    return h | ECS_SYNTHETIC_BIT
 }
 
 def public IsPairHash(id : uint64) : bool {
-    return (id & ECS4_SYNTHETIC_BIT) != 0ul
+    return (id & ECS_SYNTHETIC_BIT) != 0ul
 }
 
 def public RelationshipOf(rel : uint64) : RelationshipInfo {
@@ -1924,7 +2031,7 @@ def public RelationshipOf(rel : uint64) : RelationshipInfo {
     if (key_exists(g_relationships, rel)) {
         return g_relationships[rel]
     }
-    return RelationshipInfo(name = "?", oneof = false, on_delete_target = ECS4_ON_DELETE_REMOVE)
+    return RelationshipInfo(name = "?", oneof = false, on_delete_target = ECS_ON_DELETE_REMOVE)
 }
 
 def public RegisterRelationship(rel : uint64; name : string; exclusive : bool; transitive : bool;
@@ -1974,10 +2081,10 @@ def private PushUniqueEntity(var values : array<Entity>; value : Entity) {
 }
 
 def public IndexArchetype(ai : int) {
-    //! Teaches the pair indexes about a newly created archetype. Registered as an ecs4
+    //! Teaches the pair indexes about a newly created archetype. Registered as an ecs
     //! observer, so a pair survives migration into a new component set automatically.
     if (!g_has_pairs || ai < 0) return
-    var arch & = ecs4_archetype(ai)
+    var arch & = ecs_archetype(ai)
     for (id in arch.types) {
         if (!IsPairHash(id)) continue
         if (!key_exists(g_pairs, id)) continue
@@ -2047,7 +2154,7 @@ def private DispatchNotifications() {
 }
 
 [init]
-def ecs4_register_notification_barrier() {
+def ecs_register_notification_barrier() {
     RegisterBarrierHook(@() {
         DispatchNotifications()
     })
@@ -2121,7 +2228,7 @@ def public RemoveAllPairs(rel : uint64) : int {
     var eids : array<Entity>
     var targets : array<Entity>
     for (ai in RelArchetypes(rel)) {
-        var arch & = ecs4_archetype(ai)
+        var arch & = ecs_archetype(ai)
         for (id in arch.types) {
             if (!IsPairHash(id)) continue
             if (!key_exists(g_pairs, id)) continue
@@ -2142,9 +2249,9 @@ def public RemoveAllPairs(rel : uint64) : int {
 def public DeleteWithHash(hash : uint64) : int {
     //! Destroys every entity that has the component (or pair) id.
     var eids : array<Entity>
-    for (ai in range(length(g_ecs4.archetypes))) {
-        var arch & = ecs4_archetype(ai)
-        if (ecs4_column_index(arch, hash) < 0) continue
+    for (ai in range(length(g_ecs.archetypes))) {
+        var arch & = ecs_archetype(ai)
+        if (ecs_column_index(arch, hash) < 0) continue
         for (row in range(arch.size)) {
             eids |> push(ecs_entity_of_slot(arch.entities[row]))
         }
@@ -2156,7 +2263,7 @@ def public DeleteWithHash(hash : uint64) : int {
 }
 
 def public DeleteWith(comp : type<auto(T)>) : int {
-    return DeleteWithHash(ecs4_hash(type<T>))
+    return DeleteWithHash(ecs_hash(type<T>))
 }
 
 def public DeleteWithScript(script : uint64) : int {
@@ -2182,8 +2289,8 @@ def public RemoveAll(e : Entity) : int {
     if (!ecs_is_alive(e)) return 0
     DetachAllScripts(e)
     var hashes : array<uint64>
-    let ai = ecs4_entity_archetype(e)
-    var arch & = ecs4_archetype(ai)
+    let ai = ecs_entity_archetype(e)
+    var arch & = ecs_archetype(ai)
     for (id in arch.types) {
         hashes |> push(id)
     }
@@ -2202,8 +2309,8 @@ def public SourcesOfPair(pair : uint64) : array<Entity> {
     //! Entities that have this exact pair. One entity lives in one archetype, so no duplicates.
     var res : array<Entity>
     for (ai in PairArchetypes(pair)) {
-        var arch & = ecs4_archetype(ai)
-        let ci = ecs4_column_index(arch, pair)
+        var arch & = ecs_archetype(ai)
+        let ci = ecs_column_index(arch, pair)
         if (ci < 0) continue
         for (row in range(arch.size)) {
             res |> push(ecs_entity_of_slot(arch.entities[row]))
@@ -2215,9 +2322,9 @@ def public SourcesOfPair(pair : uint64) : array<Entity> {
 def public TargetsOfHash(eid : Entity; rel : uint64) : array<Entity> {
     //! Stored targets of `rel` on one entity, in archetype type order.
     var res : array<Entity>
-    let ai = ecs4_entity_archetype(eid)
+    let ai = ecs_entity_archetype(eid)
     if (ai < 0) return <- res
-    var arch & = ecs4_archetype(ai)
+    var arch & = ecs_archetype(ai)
     for (id in arch.types) {
         if (!IsPairHash(id)) continue
         if (!key_exists(g_pairs, id)) continue
@@ -2230,9 +2337,9 @@ def public TargetsOfHash(eid : Entity; rel : uint64) : array<Entity> {
 
 def public TargetOfHash(eid : Entity; rel : uint64) : Entity {
     //! First stored target of `rel`; `ECS_NULL_ENTITY` when there is none.
-    let ai = ecs4_entity_archetype(eid)
+    let ai = ecs_entity_archetype(eid)
     if (ai < 0) return ECS_NULL_ENTITY
-    var arch & = ecs4_archetype(ai)
+    var arch & = ecs_archetype(ai)
     for (id in arch.types) {
         if (!IsPairHash(id)) continue
         if (!key_exists(g_pairs, id)) continue
@@ -2242,9 +2349,9 @@ def public TargetOfHash(eid : Entity; rel : uint64) : Entity {
 }
 
 def public HasPairAny(eid : Entity; rel : uint64) : bool {
-    let ai = ecs4_entity_archetype(eid)
+    let ai = ecs_entity_archetype(eid)
     if (ai < 0) return false
-    var arch & = ecs4_archetype(ai)
+    var arch & = ecs_archetype(ai)
     for (id in arch.types) {
         if (!IsPairHash(id)) continue
         if (!key_exists(g_pairs, id)) continue
@@ -2257,13 +2364,13 @@ def public HasPair(eid : Entity; rel : uint64; target : Entity) : bool {
     if (rel == 0ul) return false
     if (eid == target && RelationshipOf(rel).reflexive && ecs_is_alive(eid)) return true
     if (!ecs_is_alive(eid)) return false
-    return ecs4_has_raw(eid, PairHash(rel, target))
+    return ecs_has_raw(eid, PairHash(rel, target))
 }
 
 def public GetPairValue(eid : Entity; rel : uint64; target : Entity; out : void?) : bool {
     //! Copies the pair's POD value into `out`; false when the pair is absent.
     if (!ecs_is_alive(eid)) return false
-    return unsafe(ecs4_get_raw_into(eid, PairHash(rel, target), out))
+    return unsafe(ecs_get_raw_into(eid, PairHash(rel, target), out))
 }
 
 def public WouldCycle(rel : uint64; source : Entity; target : Entity) : bool {
@@ -2302,18 +2409,18 @@ def public WouldCycle(rel : uint64; source : Entity; target : Entity) : bool {
 def public AddPairValue(eid : Entity; rel : uint64; target : Entity; stride : int; value : void?) {
     //! Adds one `(rel, target)` pair; the generated typed `AddPair` calls this.
     if (!ecs_is_alive(eid)) {
-        panic("ecs4: AddPair on a dead entity")
+        panic("ecs: AddPair on a dead entity")
     }
     if (target == ECS_NULL_ENTITY || !ecs_is_alive(target)) {
-        panic("ecs4: AddPair with a dead target")
+        panic("ecs: AddPair with a dead target")
     }
-    if (g_ecs4.in_pass != 0) {
+    if (g_ecs.in_pass != 0) {
         QueuePairAdd(eid, rel, target, stride, value)
         return
     }
     let info = RelationshipOf(rel)
     if (info.oneof && !IsStaticEntity(target)) {
-        panic("ecs4: relationship '{info.name}' is oneof; target must be a type entity")
+        panic("ecs: relationship '{info.name}' is oneof; target must be a type entity")
     }
     if (info.exclusive) {
         let old <- TargetsOfHash(eid, rel)
@@ -2324,13 +2431,13 @@ def public AddPairValue(eid : Entity; rel : uint64; target : Entity; stride : in
         }
     }
     if (info.acyclic && WouldCycle(rel, eid, target)) {
-        panic("ecs4: relationship '{info.name}' is acyclic; adding ({eid} -> {target}) would close a cycle")
+        panic("ecs: relationship '{info.name}' is acyclic; adding ({eid} -> {target}) would close a cycle")
     }
     let pair = PairHash(rel, target)
-    let existed = ecs4_has_raw(eid, pair)
+    let existed = ecs_has_raw(eid, pair)
     RegisterPair(pair, rel, target, stride)
     unsafe {
-        ecs4_add_raw(eid, pair, stride, value)
+        ecs_add_raw(eid, pair, stride, value)
     }
     if (!existed) {
         PushPairChange(eid, target, rel, true)
@@ -2347,23 +2454,23 @@ def public AddPairValue(eid : Entity; rel : uint64; target : Entity; stride : in
         let rev = PairHash(rel, eid)
         RegisterPair(rev, rel, eid, stride)
         unsafe {
-            ecs4_add_raw(target, rev, stride, value)
+            ecs_add_raw(target, rev, stride, value)
         }
     }
 }
 
 def public RemovePairValue(eid : Entity; rel : uint64; target : Entity) {
     //! Removes one `(rel, target)` pair; a symmetric relationship also drops the reverse.
-    if (g_ecs4.in_pass != 0) {
+    if (g_ecs.in_pass != 0) {
         QueuePairRemove(eid, rel, target)
         return
     }
     let info = RelationshipOf(rel)
     let pair = PairHash(rel, target)
-    let existed = ecs4_has_raw(eid, pair)
-    ecs4_remove_raw(eid, pair)
+    let existed = ecs_has_raw(eid, pair)
+    ecs_remove_raw(eid, pair)
     if (info.symmetric && ecs_is_alive(target) && target != eid) {
-        ecs4_remove_raw(target, PairHash(rel, eid))
+        ecs_remove_raw(target, PairHash(rel, eid))
     }
     if (existed) {
         PushPairChange(eid, target, rel, false)
@@ -2405,7 +2512,7 @@ def public ReachableSources(rel : uint64; target : Entity) : array<Entity> {
 def ForEachRelation(rel : type<auto(RR)>; target : Entity;
                     blk : block<(eid : Entity; target : Entity) : void>) {
     //! Typed reverse query: every entity that reaches `target` through this relationship.
-    let h = ecs4_hash(type<RR>)
+    let h = ecs_hash(type<RR>)
     var hits <- ReachableSources(h, target)
     for (e in hits) {
         blk(e, target)
@@ -2444,12 +2551,12 @@ def private CleanupTargets(target : Entity) {
         let rel = PairRelationship(pair)
         let info = RelationshipOf(rel)
         let sources <- SourcesOfPair(pair)
-        if (info.on_delete_target == ECS4_ON_DELETE_DELETE) {
+        if (info.on_delete_target == ECS_ON_DELETE_DELETE) {
             for (src in sources) {
                 if (src == target) continue
                 Destroy(src)
             }
-        } elif (info.on_delete_target == ECS4_ON_DELETE_PANIC) {
+        } elif (info.on_delete_target == ECS_ON_DELETE_PANIC) {
             var liveSources = 0
             for (src in sources) {
                 if (src != target) {
@@ -2457,7 +2564,7 @@ def private CleanupTargets(target : Entity) {
                 }
             }
             if (liveSources != 0) {
-                panic("ecs4: entity {target} is the target of relationship '{info.name}' with on_delete_target = panic")
+                panic("ecs: entity {target} is the target of relationship '{info.name}' with on_delete_target = panic")
             }
         } else {
             for (src in sources) {
@@ -2480,11 +2587,11 @@ def private ClearPairIndexes() {
 }
 
 [init]
-def ecs4_relationship_index_init() {
-    ecs4_on_archetype(@(ai : int) {
+def ecs_relationship_index_init() {
+    ecs_on_archetype(@(ai : int) {
         IndexArchetype(ai)
     })
-    ecs4_on_reset(@() {
+    ecs_on_reset(@() {
         ClearPairIndexes()
     })
 }
@@ -2494,9 +2601,9 @@ def Destroy(eid : Entity) {
     //! and destroys the row in one archetype removal. During a pass it is queued.
     if (!ecs_is_alive(eid)) return
     if (IsStaticEntity(eid)) {
-        panic("ecs4: Destroy on a type entity; type ids live as long as the world")
+        panic("ecs: Destroy on a type entity; type ids live as long as the world")
     }
-    if (g_ecs4.in_pass != 0) {
+    if (g_ecs.in_pass != 0) {
         QueueDestroy(eid)
         return
     }
@@ -2522,7 +2629,7 @@ def Destroy(eid : Entity) {
 // ---------------------------------------------------------------- type entities
 //
 // In flecs a pair target is an entity, and component/tag ids are entities too, so `(LockedBy,
-// Door)` works. ecs4 has no entity per component type, so `TypeEntity` materializes one on
+// Door)` works. ecs has no entity per component type, so `TypeEntity` materializes one on
 // demand: a static entity with no components, one per component hash. It lives in the empty
 // archetype, is skipped by `DeleteWith`, and cannot be destroyed while the world is alive.
 
@@ -2532,8 +2639,8 @@ var g_static_entities : table<uint64; bool>
 def public TypeEntityHash(hash : uint64) : Entity {
     let found = g_type_entities?[hash] ?? ECS_NULL_ENTITY
     if (found != ECS_NULL_ENTITY && ecs_is_alive(found)) return found
-    if (g_ecs4.in_pass != 0) {
-        panic("ecs4: TypeEntity cannot be created inside a pass; resolve type ids before it")
+    if (g_ecs.in_pass != 0) {
+        panic("ecs: TypeEntity cannot be created inside a pass; resolve type ids before it")
     }
     let e = ecs_create()
     g_type_entities[hash] = e
@@ -2543,7 +2650,7 @@ def public TypeEntityHash(hash : uint64) : Entity {
 
 def public TypeEntity(comp : type<auto(T)>) : Entity {
     //! Stable entity id of a component/tag type, usable as a pair target: `(Rel, TypeEntity)`.
-    return TypeEntityHash(ecs4_hash(type<T>))
+    return TypeEntityHash(ecs_hash(type<T>))
 }
 
 def public IsStaticEntity(e : Entity) : bool {
@@ -2618,13 +2725,13 @@ def public ChildIndexIn(parent : Entity; child : Entity) : int {
 }
 
 def private WriteChildIndex(parent : Entity; child : Entity; index : uint) {
-    let ai = ecs4_entity_archetype(child)
+    let ai = ecs_entity_archetype(child)
     if (ai < 0) return
-    var arch & = ecs4_archetype(ai)
+    var arch & = ecs_archetype(ai)
     let pair = PairHash(g_childof, parent)
-    let ci = ecs4_column_index(arch, pair)
+    let ci = ecs_column_index(arch, pair)
     if (ci < 0) return
-    let row = g_ecs4.entity_lookup[ecs_entity_index(child)].row
+    let row = g_ecs.entity_lookup[ecs_entity_index(child)].row
     var v = index
     unsafe {
         memcpy(addr(arch.columns[ci].data[row * arch.columns[ci].stride]), addr(v),
@@ -2636,10 +2743,10 @@ def public AddChild(parent : Entity; child : Entity) : void {
     //! Appends `child` to `parent` at the end of the sibling order. Exclusive: the child is
     //! detached from its previous parent. A cycle panics.
     if (!ecs_is_alive(parent) || !ecs_is_alive(child)) {
-        panic("ecs4: AddChild on a dead entity")
+        panic("ecs: AddChild on a dead entity")
     }
     if (parent == child) {
-        panic("ecs4: AddChild with itself")
+        panic("ecs: AddChild with itself")
     }
     if (HasPair(child, g_childof, parent)) return
     var v = ChildOf(index = uint(NextChildIndex(parent)))
@@ -2825,7 +2932,7 @@ def public GetTargetForHash(e : Entity; rel : uint64; hash : uint64) : Entity {
     while (head < length(queue)) {
         let cur = queue[head]
         head += 1
-        if (ecs4_has_raw(cur, hash)) return cur
+        if (ecs_has_raw(cur, hash)) return cur
         for (t in TargetsOfHash(cur, rel)) {
             let key = uint64(*t)
             if (!(seen?[key] ?? false)) {
@@ -2838,14 +2945,14 @@ def public GetTargetForHash(e : Entity; rel : uint64; hash : uint64) : Entity {
 }
 
 def public GetTargetFor(e : Entity; rel : uint64; comp : type<auto(T)>) : Entity {
-    return GetTargetForHash(e, rel, ecs4_hash(type<T>))
+    return GetTargetForHash(e, rel, ecs_hash(type<T>))
 }
 
 def public TryGetComponent(e : Entity; comp : type<auto(T)>; var out : T) : bool {
     //! Copies the component into `out`; false when absent (non-POD components are not in the
     //! archetype and always report false here).
     unsafe {
-        return ecs4_get_raw_into(e, ecs4_hash(type<T>), addr(out))
+        return ecs_get_raw_into(e, ecs_hash(type<T>), addr(out))
     }
 }
 
@@ -2859,9 +2966,9 @@ def public TryGetInherited(e : Entity; comp : type<auto(T)>; var out : T) : bool
 
 // ---------------------------------------------------------------- prefab / IsA
 
-let public ECS4_ON_INSTANTIATE_COPY : uint8 = 0
-let public ECS4_ON_INSTANTIATE_INHERIT : uint8 = 1
-let public ECS4_ON_INSTANTIATE_DONT_INHERIT : uint8 = 2
+let public ECS_ON_INSTANTIATE_COPY : uint8 = 0
+let public ECS_ON_INSTANTIATE_INHERIT : uint8 = 1
+let public ECS_ON_INSTANTIATE_DONT_INHERIT : uint8 = 2
 
 var g_on_instantiate : table<uint64; uint8>
 
@@ -2871,7 +2978,7 @@ def public RegisterOnInstantiate(hash : uint64; policy : uint8) {
 }
 
 def public OnInstantiatePolicy(hash : uint64) : uint8 {
-    return g_on_instantiate?[hash] ?? ECS4_ON_INSTANTIATE_COPY
+    return g_on_instantiate?[hash] ?? ECS_ON_INSTANTIATE_COPY
 }
 
 def public MarkPrefab(e : Entity) {
@@ -2879,7 +2986,7 @@ def public MarkPrefab(e : Entity) {
     if (!ecs_is_alive(e)) return
     unsafe {
         var p = Prefab(pad = 0)
-        ecs4_add_any(e, type<Prefab>, addr(p))
+        ecs_add_any(e, type<Prefab>, addr(p))
     }
 }
 
@@ -2892,7 +2999,7 @@ def public MarkFinal(e : Entity) {
     if (!ecs_is_alive(e)) return
     unsafe {
         var p = Final(pad = 0)
-        ecs4_add_any(e, type<Final>, addr(p))
+        ecs_add_any(e, type<Final>, addr(p))
     }
 }
 
@@ -2901,10 +3008,10 @@ def public IsFinal(e : Entity) : bool {
 }
 
 def private CopyComponents(from : Entity; to : Entity; var protected : table<uint64; bool>) {
-    let ai = ecs4_entity_archetype(from)
+    let ai = ecs_entity_archetype(from)
     if (ai < 0) return
-    var arch & = ecs4_archetype(ai)
-    let row = g_ecs4.entity_lookup[ecs_entity_index(from)].row
+    var arch & = ecs_archetype(ai)
+    let row = g_ecs.entity_lookup[ecs_entity_index(from)].row
     for (ci in range(length(arch.columns))) {
         var c & = unsafe(arch.columns[ci])
         let hash = c.hash
@@ -2917,15 +3024,15 @@ def private CopyComponents(from : Entity; to : Entity; var protected : table<uin
             if (rel == g_childof || rel == g_isa) continue
         }
         // Inherit means "not copied": read it through GetTargetFor(e, IsA, type<T>).
-        if (OnInstantiatePolicy(hash) != ECS4_ON_INSTANTIATE_COPY) continue
+        if (OnInstantiatePolicy(hash) != ECS_ON_INSTANTIATE_COPY) continue
         unsafe {
-            ecs4_add_raw(to, hash, c.stride, addr(c.data[row * c.stride]))
+            ecs_add_raw(to, hash, c.stride, addr(c.data[row * c.stride]))
         }
     }
     // Non-POD components live in side tables, not in archetype columns.
     for (r in g_nonpod) {
         if (protected?[r.hash] ?? false) continue
-        if (OnInstantiatePolicy(r.hash) != ECS4_ON_INSTANTIATE_COPY) continue
+        if (OnInstantiatePolicy(r.hash) != ECS_ON_INSTANTIATE_COPY) continue
         if (!(r.has |> invoke(from))) continue
         unsafe {
             r.copy |> invoke(from, to)
@@ -2947,7 +3054,7 @@ def private CopyScriptFields(from : Entity; to : Entity) {
 }
 
 def private CopyInheritance(from : Entity; to : Entity; depth : int; var protected : table<uint64; bool>) {
-    if (depth > 64) panic("ecs4: IsA chain is too deep")
+    if (depth > 64) panic("ecs: IsA chain is too deep")
     for (base in TargetsOfHash(from, g_isa)) {
         CopyInheritance(base, to, depth + 1, protected)
     }
@@ -2984,12 +3091,12 @@ def private InstantiateInto(e : Entity; prefab : Entity; depth : int) {
 def public Instantiate(prefab : Entity) : Entity {
     //! Creates an instance: copies the prefab's component chain, attaches its scripts and
     //! rebuilds the child subtree. Pair callbacks are suppressed; use a query afterwards.
-    if (g_ecs4.in_pass != 0) {
-        panic("ecs4: Instantiate inside a pass; spawn before or after the query")
+    if (g_ecs.in_pass != 0) {
+        panic("ecs: Instantiate inside a pass; spawn before or after the query")
     }
-    if (!ecs_is_alive(prefab)) panic("ecs4: Instantiate of a dead entity")
-    if (!IsPrefab(prefab)) panic("ecs4: Instantiate expects an entity tagged Prefab")
-    if (IsFinal(prefab)) panic("ecs4: prefab is Final and cannot be instantiated")
+    if (!ecs_is_alive(prefab)) panic("ecs: Instantiate of a dead entity")
+    if (!IsPrefab(prefab)) panic("ecs: Instantiate expects an entity tagged Prefab")
+    if (IsFinal(prefab)) panic("ecs: prefab is Final and cannot be instantiated")
     let e = ecs_create()
     let saved = g_suppress_pair_changes
     g_suppress_pair_changes += 1
@@ -3008,15 +3115,15 @@ def public InstantiateMany(prefab : Entity; count : int) : array<Entity> {
 
 def public InheritFrom(e : Entity; base : Entity) {
     //! Adds `(IsA, base)` to an existing entity and fills in the components it lacks.
-    if (g_ecs4.in_pass != 0) {
-        panic("ecs4: InheritFrom inside a pass")
+    if (g_ecs.in_pass != 0) {
+        panic("ecs: InheritFrom inside a pass")
     }
-    if (!ecs_is_alive(e) || !ecs_is_alive(base)) panic("ecs4: InheritFrom on a dead entity")
-    if (e == base) panic("ecs4: InheritFrom with itself")
-    if (IsFinal(base)) panic("ecs4: IsA base is Final")
+    if (!ecs_is_alive(e) || !ecs_is_alive(base)) panic("ecs: InheritFrom on a dead entity")
+    if (e == base) panic("ecs: InheritFrom with itself")
+    if (IsFinal(base)) panic("ecs: IsA base is Final")
     var prot : table<uint64; bool>
-    let ai = ecs4_entity_archetype(e)
-    var arch & = ecs4_archetype(ai)
+    let ai = ecs_entity_archetype(e)
+    var arch & = ecs_archetype(ai)
     for (t in arch.types) {
         prot[t] = true
     }
@@ -3110,7 +3217,7 @@ def public SpawnTemplate(var t : EcsTemplate) : array<Entity> {
     //! Creates every entity first, then writes components/scripts and finally links
     //! `ChildOf`, so a parent may come after its child in the plan. Pair callbacks are
     //! suppressed, like prefab instantiation.
-    if (g_ecs4.in_pass != 0) panic("ecs4: SpawnTemplate inside a pass")
+    if (g_ecs.in_pass != 0) panic("ecs: SpawnTemplate inside a pass")
     var ids : array<Entity>
     for (n in t.nodes) {
         ids |> push(ecs_create())
@@ -3157,9 +3264,9 @@ def private CaptureNode(var t : EcsTemplate; eid : Entity; parent : int) : int {
     unsafe {
         (*t.nodes[idx]).eid = eid
     }
-    let ai = ecs4_entity_archetype(eid)
+    let ai = ecs_entity_archetype(eid)
     if (ai >= 0) {
-        var arch & = ecs4_archetype(ai)
+        var arch & = ecs_archetype(ai)
         for (h in arch.types) {
             if (IsPairHash(h)) continue
             if (key_exists(g_component_capture, h)) {
@@ -3201,10 +3308,10 @@ def public CaptureTemplate(root : Entity) : EcsTemplate {
     }
     for (i in range(length(t.nodes))) {
         let eid = unsafe((*t.nodes[i]).eid)
-        let ai = ecs4_entity_archetype(eid)
+        let ai = ecs_entity_archetype(eid)
         if (ai < 0) continue
-        var arch & = ecs4_archetype(ai)
-        let row = g_ecs4.entity_lookup[ecs_entity_index(eid)].row
+        var arch & = ecs_archetype(ai)
+        let row = g_ecs.entity_lookup[ecs_entity_index(eid)].row
         for (ci in range(length(arch.columns))) {
             let h = arch.types[ci]
             if (!IsPairHash(h) || !key_exists(g_pairs, h)) continue
@@ -3231,14 +3338,14 @@ def public CaptureTemplate(root : Entity) : EcsTemplate {
 }
 
 [init]
-def ecs4_hierarchy_init() {
-    g_childof = ecs4_hash(type<ChildOf>)
-    g_isa = ecs4_hash(type<IsA>)
-    g_prefab_hash = ecs4_hash(type<Prefab>)
-    g_final_hash = ecs4_hash(type<Final>)
-    RegisterRelationship(g_childof, "ChildOf", true, false, false, false, true, false, ECS4_ON_DELETE_DELETE)
-    RegisterRelationship(g_isa, "IsA", false, false, false, false, true, false, ECS4_ON_DELETE_DELETE)
-    ecs4_on_reset(@() {
+def ecs_hierarchy_init() {
+    g_childof = ecs_hash(type<ChildOf>)
+    g_isa = ecs_hash(type<IsA>)
+    g_prefab_hash = ecs_hash(type<Prefab>)
+    g_final_hash = ecs_hash(type<Final>)
+    RegisterRelationship(g_childof, "ChildOf", true, false, false, false, true, false, ECS_ON_DELETE_DELETE)
+    RegisterRelationship(g_isa, "IsA", false, false, false, false, true, false, ECS_ON_DELETE_DELETE)
+    ecs_on_reset(@() {
         clear(g_type_entities)
         clear(g_static_entities)
     })

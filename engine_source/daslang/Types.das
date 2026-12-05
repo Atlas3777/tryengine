@@ -3,19 +3,29 @@ options relaxed_assign = false
 
 module Types shared public
 
-require daslib/decs_boost
-require tryengine/EcsMacro
-require tryengine/ConfigFormatBoost
-require tryengine/Serializable
+//! The engine component set.
+//!
+//! A component is a struct, and the struct *is* the identity: there is no component name to
+//! keep in step with a type, and `%ecs("name", type<T>)` is gone. `[Component]` turns a
+//! struct into a component and generates everything the layers above need (template helpers,
+//! text I/O, the Inspector catalog entry). `[Script]` turns a struct into a gameplay script
+//! whose data fields become components of their own (`Door__open`, ...).
+//!
+//! Everything is saved and shown unless it says otherwise:
+//!  * `hidden` — the Inspector does not draw it and "Add component" does not list it;
+//!  * `transient` — scenes and prefabs neither write nor read it.
 
-// Authored appearance of one entity, one component. `mesh` is the imported mesh guide per
-// primitive; `material` is an optional override to an authoritative `.mat`, addressed by the
-// uid from its sidecar — a derived (imported) material is reached through its mesh artifact
-// default, never addressed from authored content. 0 means "the material the mesh artifact
-// carries by default".
+require tryengine/Ecs
+require tryengine/EcsMacros
+
+// Authored appearance of one entity. `mesh` is the imported mesh guide per primitive;
+// `material` is an optional override to an authoritative `.mat`, addressed by the uid from
+// its sidecar — a derived (imported) material is reached through its mesh artifact default,
+// never addressed from authored content. 0 means "the material the mesh artifact carries by
+// default".
 // The pair of pointers a draw call needs lives in the runtime-only `mesh`/`material`
 // components, resolved once at entity creation — the frame loop never loads anything.
-[DecsSerializable]
+[Component]
 struct ModelRender {
     mesh     : uint64 = 0ul
     @asset = "data:mat"
@@ -26,51 +36,37 @@ struct ModelRender {
 // authored geometry and the transform keeps the object pose, so a tool can size a primitive
 // without turning the authoring size into a transform scale. 1,1,1 is the mesh as imported.
 // ProBuilder stores box dimensions here (its mesh is a unit cube, so the scale is metres).
-[DecsSerializable]
+[Component]
 struct MeshScale {
     scale : float3 = float3(1.0f, 1.0f, 1.0f)
 }
 
-// A [decs_template] component: one group in the Inspector, one component per field
-// (`PointLight_color`, ...). Fields are saved by their own types, so the struct needs no
-// [DecsSerializable]; the group is declared with %ecs at the bottom of this file.
-[decs_template]
-struct PointLight {
-    color     : float3
-    @min = 0.0
-    intensity : float
-    @min = 0.0
-    radius    : float
-}
-
-// Authored local transform, one component named "transform". [DecsSerializable] is the
-// physical ability to write the value; %ecs below makes it a component and leaves both flags
-// at their defaults, so it is saved and shown.
-//
-// The derived world transform is the same type under the component name "_world": a second
-// struct would only duplicate the three fields and the composition code. It is transient and
-// hidden, so it never reaches a scene, a prefab or the Inspector — TransformSystem writes it
-// and Render reads it.
-[DecsSerializable]
+// Authored local transform. The derived world transform is a separate type on purpose:
+// `WorldTransform` is transient and hidden, so it never reaches a scene, a prefab or the
+// Inspector, and the two cannot be confused at a call site — TransformSystem writes the
+// world one and Render reads it.
+[Component]
 struct Transform {
     position : float3 = float3(0.0f, 0.0f, 0.0f)
     rotation : float4 = float4(0.0f, 0.0f, 0.0f, 1.0f)
     scale    : float3 = float3(1.0f, 1.0f, 1.0f)
 }
 
-// Relationship, one component named "relationship". Derived from the authored hierarchy
-// (`parentLocalId` in scenes and prefabs), so it is transient; the Inspector still shows it
-// through a custom draw.
-struct Relationship {
-    parent      : EntityId = INVALID_ENTITY_ID
-    first_child : EntityId = INVALID_ENTITY_ID
-    prev        : EntityId = INVALID_ENTITY_ID
-    next        : EntityId = INVALID_ENTITY_ID
+[Component(hidden, transient)]
+struct WorldTransform {
+    position : float3 = float3(0.0f, 0.0f, 0.0f)
+    rotation : float4 = float4(0.0f, 0.0f, 0.0f, 1.0f)
+    scale    : float3 = float3(1.0f, 1.0f, 1.0f)
 }
 
-let public RELATIONSHIP_FIELD : string = "relationship"
+// Free-form label of an entity. Not a gameplay component: the editor and the tools use it to
+// name a node, and it survives a scene save because it is authored data.
+[Component]
+struct Tag {
+    value : string = ""
+}
 
-[decs_template]
+[Component]
 struct Camera {
     @min = 1.0
     @max = 179.0
@@ -81,15 +77,19 @@ struct Camera {
     far_plane   : float = 1000.0f
 }
 
-// The engine component set. %ecs declares one named value; %ecs_template declares a
-// [decs_template] component, whose type is also its name. Everything is saved and shown
-// unless it says otherwise.
-%ecs~("model", type<ModelRender>) %%
-%ecs~("meshScale", type<MeshScale>) %%
-%ecs~("transform", type<Transform>) %%
-%ecs~("_world", type<Transform>, hidden = true, transient = true) %%
-%ecs~("relationship", type<Relationship>, transient = true) %%
-%ecs_template~(type<Camera>) %%
-%ecs_template~(type<PointLight>) %%
-%ecs~("HP", type<uint>) %%
-%ecs~("tag", type<string>) %%
+[Component]
+struct PointLight {
+    color     : float3 = float3(1.0f, 1.0f, 1.0f)
+    @min = 0.0
+    intensity : float = 1.0f
+    @min = 0.0
+    radius    : float = 10.0f
+}
+
+// Editor-only marker of the editor camera. It lives here, not in the editor, because the
+// render pass of the engine has to tell the two cameras apart: the game camera is every
+// `Camera` without this marker. Never saved and never drawn.
+[Component(hidden, transient)]
+struct EditorCameraTag {
+    enabled : bool = true
+}

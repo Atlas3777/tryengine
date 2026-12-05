@@ -3,13 +3,13 @@ options no_aot
 options relaxed_assign = false
 options gc
 
-//! ecs4 prototype on the ecs4 typed archetype world.
+//! ecs prototype on the ecs typed archetype world.
 //! A script struct is a handle + methods; its data fields become separate components.
-//! Run with the project file: daslang -project project.das_project experiments/ecs4/probe.das
+//! Run with the project file: daslang -project project.das_project tools/tests/ecs_core.das
 
-require ecs4
-require ecs4_macros
-require ecs4_io
+require tryengine/Ecs
+require tryengine/EcsMacros
+require tryengine/EcsIO
 
 var g_script_order : array<string>
 var g_event_order : array<string>
@@ -17,8 +17,8 @@ var g_system_order : array<string>
 var g_pair_added = 0
 var g_change_calls = 0
 var g_auto_rows = 0
-var g_auto_pair = ecs4::ECS_NULL_ENTITY
-var g_barrier_eid = ecs4::ECS_NULL_ENTITY
+var g_auto_pair = Ecs::ECS_NULL_ENTITY
+var g_barrier_eid = Ecs::ECS_NULL_ENTITY
 var g_barrier_seen = 0
 
 [Component]
@@ -85,7 +85,7 @@ struct PrefabBody {
 
 [Event]
 struct Interact {
-    actor : ecs4::Entity = ecs4::ECS_NULL_ENTITY
+    actor : Ecs::Entity = Ecs::ECS_NULL_ENTITY
 }
 
 [Script, uses(trans = Transform, health = Health, inv = Inventory), reads(Transform), writes(Health)]
@@ -149,7 +149,7 @@ struct GlobalOrder {
 [Script]
 struct PairWatcher {
     [on_pair(ChildOf, added)]
-    def OnChildAdded(ev : ecs4::PairEvent) {
+    def OnChildAdded(ev : Ecs::PairEvent) {
         if (ev.source == entity.eid) {
             g_pair_added += 1
         }
@@ -184,12 +184,12 @@ struct AutoScript {}
 
 [system(phase = "barrier_test")]
 def BarrierSystem() {
-    query() $(eid : ecs4::Entity; h : Health) {
+    query() $(eid : Ecs::Entity; h : Health) {
         if (eid == g_barrier_eid) {
             Destroy(eid)
         }
     }
-    query() $(eid : ecs4::Entity; h : Health) {
+    query() $(eid : Ecs::Entity; h : Health) {
         if (eid == g_barrier_eid) {
             g_barrier_seen += 1
         }
@@ -197,7 +197,7 @@ def BarrierSystem() {
 }
 
 [system(phase = "auto_test", reads = "Health", writes = "Health")]
-def AutoSystem(eid : ecs4::Entity; var h : Health; g : AutoScript; p : ChildOf__Pair) {
+def AutoSystem(eid : Ecs::Entity; var h : Health; g : AutoScript; p : ChildOf__Pair) {
     g_auto_rows += 1
     if (g.entity.eid != eid) {
         print("FAIL: auto system script handle\n")
@@ -213,7 +213,7 @@ def Sense() {
 
 [export]
 def main() : int {
-    ecs4::ecs_reset()
+    Ecs::ecs_reset()
     let eid = Spawn()
     AttachDoor(eid)
 
@@ -260,18 +260,18 @@ def main() : int {
         print("FAIL: script block round-trip open={restoredRef.open} locked={restoredRef.locked} title='{restoredRef.title}' tags={length(restoredRef.tags)} block='{doorBlock.title}' blockTags={length(doorBlock.tags)}\n")
         return 1
     }
-    if (ecs4::ScriptName(ecs4::ecs4_hash(type<Door>)) != "Door"
-        || ecs4::ScriptDataHash(ecs4::ecs4_hash(type<Door>)) == 0ul) {
+    if (Ecs::ScriptName(Ecs::ecs_hash(type<Door>)) != "Door"
+        || Ecs::ScriptDataHash(Ecs::ecs_hash(type<Door>)) == 0ul) {
         print("FAIL: script block metadata\n")
         return 1
     }
 
     // ---- template: component closures + script blocks + ChildOf ----
-    var tpl <- ecs4::EcsTemplate()
-    let tplParent = ecs4::AddTemplateNode(tpl)
+    var tpl <- Ecs::EcsTemplate()
+    let tplParent = Ecs::AddTemplateNode(tpl)
     var tplTransform = Transform(position = float3(7.0, 0.0, 0.0), rotation = float3(0.0, 0.0, 0.0))
     AddTransformToTemplate(tpl, tplParent, tplTransform)
-    let tplChild = ecs4::AddTemplateNode(tpl, tplParent)
+    let tplChild = Ecs::AddTemplateNode(tpl, tplParent)
     var tplHealth = Health(hp = 12, max_hp = 12)
     AddHealthToTemplate(tpl, tplChild, tplHealth)
     var tplDoor <- default<Door__Data>
@@ -286,7 +286,7 @@ def main() : int {
         print("FAIL: template relation records {length(tpl.relations)}\n")
         return 1
     }
-    var tplIds <- ecs4::SpawnTemplate(tpl)
+    var tplIds <- Ecs::SpawnTemplate(tpl)
     if (length(tplIds) != 2 || ParentOf(tplIds[1]) != tplIds[0]
         || !HasPair(tplIds[0], type<Likes>, tplIds[1])) {
         print("FAIL: template hierarchy/relation\n")
@@ -299,11 +299,11 @@ def main() : int {
     }
     var tplT : Transform
     unsafe {
-        ecs4::ecs4_get_into(type<Transform>, tplIds[0], tplT)
+        Ecs::ecs_get_into(type<Transform>, tplIds[0], tplT)
     }
     var tplH : Health
     unsafe {
-        ecs4::ecs4_get_into(type<Health>, tplIds[1], tplH)
+        Ecs::ecs_get_into(type<Health>, tplIds[1], tplH)
     }
     var tplD = MakeRef(tplIds[1], type<Door>)
     if (tplT.position.x != 7.0 || tplH.hp != 12 || !tplD.open || tplD.locked
@@ -313,8 +313,8 @@ def main() : int {
     }
     tplD.inv.note := "tpl inv"
     tplD.inv.items := ["i1", "i2"]
-    var capturedTpl <- ecs4::CaptureTemplate(tplIds[0])
-    var capturedIds <- ecs4::SpawnTemplate(capturedTpl)
+    var capturedTpl <- Ecs::CaptureTemplate(tplIds[0])
+    var capturedIds <- Ecs::SpawnTemplate(capturedTpl)
     if (length(capturedIds) != 2 || ParentOf(capturedIds[1]) != capturedIds[0]
         || !HasPair(capturedIds[0], type<Likes>, capturedIds[1])) {
         print("FAIL: captured template hierarchy/relation\n")
@@ -361,7 +361,7 @@ def main() : int {
     }
     var toApple = 0
     ForEachPairTo(apples) $(src, rel) {
-        if (src == bob && rel == ecs4::ecs4_hash(type<Likes>)) {
+        if (src == bob && rel == Ecs::ecs_hash(type<Likes>)) {
             toApple += 1
         }
     }
@@ -385,7 +385,7 @@ def main() : int {
         print("FAIL: exclusive relationship did not replace the target\n")
         return 1
     }
-    if (length(ecs4::TargetsOfHash(child, ecs4::ChildOfRel())) != 1) {
+    if (length(Ecs::TargetsOfHash(child, Ecs::ChildOfRel())) != 1) {
         print("FAIL: exclusive relationship kept two targets\n")
         return 1
     }
@@ -407,7 +407,7 @@ def main() : int {
     }
 
     // Acyclic: adding the reverse edge would close a cycle.
-    if (!ecs4::WouldCycle(ecs4::ecs4_hash(type<ChildOf>), parentB, child)) {
+    if (!Ecs::WouldCycle(Ecs::ecs_hash(type<ChildOf>), parentB, child)) {
         print("FAIL: WouldCycle missed a child-parent cycle\n")
         return 1
     }
@@ -533,7 +533,7 @@ def main() : int {
     AddPair(owner2, Owns(count = 5), item2)
     unsafe {
         var h = Health(hp = 1, max_hp = 2)
-        ecs4::ecs4_add_any(owner2, type<Health>, addr(h))
+        Ecs::ecs_add_any(owner2, type<Health>, addr(h))
     }
     var owned2 : Owns
     if (!GetPair(owner2, type<Owns>, item2, owned2) || owned2.count != 5) {
@@ -569,10 +569,10 @@ def main() : int {
     let dying = Spawn()
     let watcher = Spawn()
     AddPair(watcher, Likes(), dying)
-    let dyingIndex = ecs4::ecs_entity_index(dying)
+    let dyingIndex = Ecs::ecs_entity_index(dying)
     Destroy(dying)
     let reused = Spawn()
-    if (ecs4::ecs_entity_index(reused) == dyingIndex && HasPair(watcher, type<Likes>, reused)) {
+    if (Ecs::ecs_entity_index(reused) == dyingIndex && HasPair(watcher, type<Likes>, reused)) {
         print("FAIL: a reused entity slot matched an old pair\n")
         return 1
     }
@@ -583,12 +583,12 @@ def main() : int {
     let stageChild = Spawn()
     let stageNewParent = Spawn()
     AddChild(stageParent, stageChild)
-    ecs4::ecs_begin_pass()
+    Ecs::ecs_begin_pass()
     Destroy(doomed)
     AddChild(stageNewParent, stageChild)
     unsafe {
         var h = Health(hp = 3, max_hp = 9)
-        ecs4::ecs4_add_any(stageChild, type<Health>, addr(h))
+        Ecs::ecs_add_any(stageChild, type<Health>, addr(h))
     }
     if (!IsAlive(doomed)) {
         print("FAIL: destroy was immediate during a pass\n")
@@ -598,12 +598,12 @@ def main() : int {
         print("FAIL: pair add was immediate during a pass\n")
         return 1
     }
-    if (unsafe(ecs4::ecs4_has_any(type<Health>, stageChild))) {
+    if (unsafe(Ecs::ecs_has_any(type<Health>, stageChild))) {
         print("FAIL: component add was immediate during a pass\n")
         return 1
     }
-    ecs4::ecs_end_pass()
-    ecs4::ecs_barrier()
+    Ecs::ecs_end_pass()
+    Ecs::ecs_barrier()
     if (IsAlive(doomed)) {
         print("FAIL: queued destroy was not applied\n")
         return 1
@@ -612,7 +612,7 @@ def main() : int {
         print("FAIL: queued pair was not applied\n")
         return 1
     }
-    if (!unsafe(ecs4::ecs4_has_any(type<Health>, stageChild))) {
+    if (!unsafe(Ecs::ecs_has_any(type<Health>, stageChild))) {
         print("FAIL: queued component was not applied\n")
         return 1
     }
@@ -623,12 +623,12 @@ def main() : int {
     let qOther = Spawn()
     unsafe {
         var qh = Health(hp = 11, max_hp = 11)
-        ecs4::ecs4_add_any(qChild, type<Health>, addr(qh))
+        Ecs::ecs_add_any(qChild, type<Health>, addr(qh))
     }
     AddChild(qParent, qChild)
     AddPair(qChild, Owns(count = 4), qOther)
     var queryRows = 0
-    query() $(eid : ecs4::Entity; h : Health; childOf : Pair(type<ChildOf>)) {
+    query() $(eid : Ecs::Entity; h : Health; childOf : Pair(type<ChildOf>)) {
         if (eid == qChild && childOf.target == qParent && h.hp == 11) {
             queryRows += 1
             h.hp := 12
@@ -640,14 +640,14 @@ def main() : int {
     }
     var qh2 : Health
     unsafe {
-        ecs4::ecs4_get_into(type<Health>, qChild, qh2)
+        Ecs::ecs_get_into(type<Health>, qChild, qh2)
     }
     if (qh2.hp != 12) {
         print("FAIL: query writeback {qh2.hp}\n")
         return 1
     }
     var exactRows = 0
-    query(qOther) $(eid : ecs4::Entity; owns : Pair(type<Owns>)) {
+    query(qOther) $(eid : Ecs::Entity; owns : Pair(type<Owns>)) {
         if (eid == qChild && owns.value.count == 4) {
             exactRows += 1
         }
@@ -658,7 +658,7 @@ def main() : int {
     }
 
     // ---- system order: phase -> after/before -> declaration ----
-    ecs4::RunSystems("order_test")
+    Ecs::RunSystems("order_test")
     if (length(g_system_order) != 3 || g_system_order[0] != "C" || g_system_order[1] != "A"
         || g_system_order[2] != "B") {
         print("FAIL: system order {g_system_order}\n")
@@ -669,9 +669,9 @@ def main() : int {
     let ordered = Spawn()
     AttachOrderB(ordered)
     AttachOrderA(ordered)
-    var scriptOrder <- ecs4::ScriptsOn(ordered)
-    if (length(scriptOrder) != 2 || scriptOrder[0] != ecs4::ecs4_hash(type<OrderB>)
-        || scriptOrder[1] != ecs4::ecs4_hash(type<OrderA>)) {
+    var scriptOrder <- Ecs::ScriptsOn(ordered)
+    if (length(scriptOrder) != 2 || scriptOrder[0] != Ecs::ecs_hash(type<OrderB>)
+        || scriptOrder[1] != Ecs::ecs_hash(type<OrderA>)) {
         print("FAIL: ScriptsOn attach order\n")
         return 1
     }
@@ -693,7 +693,7 @@ def main() : int {
     }
     clear(g_event_order)
     emit(globalOrder, EventA())
-    ecs4::ecs_barrier()
+    Ecs::ecs_barrier()
     if (length(g_event_order) != 1 || g_event_order[0] != "A") {
         print("FAIL: barrier did not flush events {g_event_order}\n")
         return 1
@@ -703,32 +703,32 @@ def main() : int {
     let pairParent = Spawn()
     AttachPairWatcher(pairWatcher)
     AddChild(pairParent, pairWatcher)
-    ecs4::ecs_barrier()
+    Ecs::ecs_barrier()
     if (g_pair_added != 1) {
         print("FAIL: pair added callback {g_pair_added}\n")
         return 1
     }
     RemoveChild(pairParent, pairWatcher)
-    ecs4::ecs_barrier()
+    Ecs::ecs_barrier()
 
     let changeWatcher = Spawn()
     AttachChangeWatcher(changeWatcher)
     unsafe {
         var h = Health(hp = 1, max_hp = 1)
-        ecs4::ecs4_add_any(changeWatcher, type<Health>, addr(h))
+        Ecs::ecs_add_any(changeWatcher, type<Health>, addr(h))
     }
-    ecs4::ecs_barrier()
+    Ecs::ecs_barrier()
     if (g_change_calls != 0) {
         print("FAIL: add was reported as change {g_change_calls}\n")
         return 1
     }
     unsafe {
         var h = Health(hp = 2, max_hp = 2)
-        ecs4::ecs4_add_any(changeWatcher, type<Health>, addr(h))
+        Ecs::ecs_add_any(changeWatcher, type<Health>, addr(h))
         var h2 = Health(hp = 3, max_hp = 3)
-        ecs4::ecs4_add_any(changeWatcher, type<Health>, addr(h2))
+        Ecs::ecs_add_any(changeWatcher, type<Health>, addr(h2))
     }
-    ecs4::ecs_barrier()
+    Ecs::ecs_barrier()
     if (g_change_calls != 1) {
         print("FAIL: change coalescing {g_change_calls}\n")
         return 1
@@ -738,12 +738,12 @@ def main() : int {
     let barrierEid = Spawn()
     unsafe {
         var bh = Health(hp = 1, max_hp = 1)
-        ecs4::ecs4_add_any(barrierEid, type<Health>, addr(bh))
+        Ecs::ecs_add_any(barrierEid, type<Health>, addr(bh))
     }
     g_barrier_eid = barrierEid
-    ecs4::RunSystems("barrier_test")
-    if (g_barrier_seen != 1 || ecs4::IsAlive(barrierEid)) {
-        print("FAIL: per-system barrier seen={g_barrier_seen} alive={ecs4::IsAlive(barrierEid)}\n")
+    Ecs::RunSystems("barrier_test")
+    if (g_barrier_seen != 1 || Ecs::IsAlive(barrierEid)) {
+        print("FAIL: per-system barrier seen={g_barrier_seen} alive={Ecs::IsAlive(barrierEid)}\n")
         return 1
     }
 
@@ -754,18 +754,18 @@ def main() : int {
     AttachChangeWatcher(autoEid)
     unsafe {
         var ah = Health(hp = 5, max_hp = 5)
-        ecs4::ecs4_add_any(autoEid, type<Health>, addr(ah))
+        Ecs::ecs_add_any(autoEid, type<Health>, addr(ah))
     }
     AddChild(autoParent, autoEid)
     g_change_calls = 0
-    ecs4::RunSystems("auto_test")
+    Ecs::RunSystems("auto_test")
     if (g_auto_rows != 1 || g_auto_pair != autoParent) {
         print("FAIL: auto system rows {g_auto_rows} pair {g_auto_pair}\n")
         return 1
     }
     var autoHealth : Health
     unsafe {
-        ecs4::ecs4_get_into(type<Health>, autoEid, autoHealth)
+        Ecs::ecs_get_into(type<Health>, autoEid, autoHealth)
     }
     if (autoHealth.hp != 6) {
         print("FAIL: auto system ref write {autoHealth.hp}\n")
@@ -780,16 +780,16 @@ def main() : int {
     let usesEid = Spawn()
     unsafe {
         var h = Health(hp = 77, max_hp = 99)
-        ecs4::ecs4_add_any(usesEid, type<Health>, addr(h))
+        Ecs::ecs_add_any(usesEid, type<Health>, addr(h))
     }
     AttachDoor(usesEid)
-    if (!unsafe(ecs4::ecs4_has_any(type<Transform>, usesEid))) {
+    if (!unsafe(Ecs::ecs_has_any(type<Transform>, usesEid))) {
         print("FAIL: uses did not add Transform\n")
         return 1
     }
     var usesHealth : Health
     unsafe {
-        ecs4::ecs4_get_into(type<Health>, usesEid, usesHealth)
+        Ecs::ecs_get_into(type<Health>, usesEid, usesHealth)
     }
     if (usesHealth.hp != 77 || usesHealth.max_hp != 99) {
         print("FAIL: uses overwrote Health {usesHealth.hp}/{usesHealth.max_hp}\n")
@@ -812,7 +812,7 @@ def main() : int {
 
     var openComp : Door__open
     unsafe {
-        ecs4::ecs4_get_into(type<Door__open>, eid, openComp)
+        Ecs::ecs_get_into(type<Door__open>, eid, openComp)
     }
     if (!openComp.value) {
         print("FAIL: Door__open component was not written\n")
@@ -822,13 +822,13 @@ def main() : int {
     AttachWeapon(eid)
     let weapon = MakeRef(eid, type<Weapon>)
     weapon.cooldown := true
-    if (!unsafe(ecs4::ecs4_has_any(type<Weapon__cooldown>, eid))) {
+    if (!unsafe(Ecs::ecs_has_any(type<Weapon__cooldown>, eid))) {
         print("FAIL: second script component was not added\n")
         return 1
     }
 
     DetachDoor(eid)
-    if (unsafe(ecs4::ecs4_has_any(type<Door__open>, eid))) {
+    if (unsafe(Ecs::ecs_has_any(type<Door__open>, eid))) {
         print("FAIL: DetachDoor left Door__open on the entity\n")
         return 1
     }
@@ -836,26 +836,26 @@ def main() : int {
     entity.title := "again"
 
     // Generation / tombstone: destroy, reuse the slot, old handle must be dead.
-    let genBefore = ecs4::ecs_entity_generation(eid)
+    let genBefore = Ecs::ecs_entity_generation(eid)
     Destroy(eid)
-    if (ecs4::IsAlive(eid)) {
+    if (Ecs::IsAlive(eid)) {
         print("FAIL: destroyed entity is still alive\n")
         return 1
     }
     let eid2 = Spawn()
-    if (ecs4::ecs_entity_index(eid2) != ecs4::ecs_entity_index(eid)) {
+    if (Ecs::ecs_entity_index(eid2) != Ecs::ecs_entity_index(eid)) {
         print("note: slot was not reused\n")
     }
-    if (ecs4::ecs_entity_generation(eid2) == genBefore) {
+    if (Ecs::ecs_entity_generation(eid2) == genBefore) {
         print("FAIL: generation did not change on reuse\n")
         return 1
     }
-    if (ecs4::IsAlive(eid)) {
+    if (Ecs::IsAlive(eid)) {
         print("FAIL: old handle became alive again\n")
         return 1
     }
     let entity2 = MakeRef(eid2, type<Door>)
-    if (entity2.title != "" || entity2.inv.note != "" || unsafe(ecs4::ecs4_has_any(type<Weapon__cooldown>, eid2))) {
+    if (entity2.title != "" || entity2.inv.note != "" || unsafe(Ecs::ecs_has_any(type<Weapon__cooldown>, eid2))) {
         print("FAIL: Destroy left side-table entries for the dead entity\n")
         return 1
     }
@@ -867,7 +867,7 @@ def main() : int {
     let hGrand = Spawn()
     unsafe {
         var ht = Transform(position = float3(4.0, 5.0, 6.0), rotation = float3(0.0, 0.0, 0.0))
-        ecs4::ecs4_add_any(hRoot, type<Transform>, addr(ht))
+        Ecs::ecs_add_any(hRoot, type<Transform>, addr(ht))
     }
     AddChild(hRoot, hA)
     AddChild(hRoot, hB)
@@ -912,19 +912,19 @@ def main() : int {
         print("FAIL: ForEachDescendant rows={bfsRows} depth={bfsDepth}\n")
         return 1
     }
-    let transformOwner = ecs4::GetTargetFor(hGrand, ecs4::ChildOfRel(), type<Transform>)
+    let transformOwner = Ecs::GetTargetFor(hGrand, Ecs::ChildOfRel(), type<Transform>)
     if (transformOwner != hRoot) {
         print("FAIL: GetTargetFor found {transformOwner}\n")
         return 1
     }
     var parentTransform : Transform
-    if (!ecs4::TryGetComponent(transformOwner, type<Transform>, parentTransform)
+    if (!Ecs::TryGetComponent(transformOwner, type<Transform>, parentTransform)
         || parentTransform.position.x != 4.0) {
         print("FAIL: TryGetComponent from parent\n")
         return 1
     }
     var childOfRows = 0
-    query() $(eid : ecs4::Entity; p : Pair(type<ChildOf>)) {
+    query() $(eid : Ecs::Entity; p : Pair(type<ChildOf>)) {
         if (eid == hB && p.target == hRoot && p.value.index == 2) {
             childOfRows += 1
         }
@@ -940,7 +940,7 @@ def main() : int {
     let massB = Spawn()
     AddPair(massA, Likes(), massTarget)
     AddPair(massB, Likes(), massTarget)
-    if (ecs4::RemoveAllPairsTo(ecs4::ecs4_hash(type<Likes>), massTarget) != 2) {
+    if (Ecs::RemoveAllPairsTo(Ecs::ecs_hash(type<Likes>), massTarget) != 2) {
         print("FAIL: RemoveAllPairsTo count\n")
         return 1
     }
@@ -950,12 +950,12 @@ def main() : int {
     }
     AddPair(massA, Likes(), massTarget)
     AddPair(massA, Likes(), massB)
-    if (ecs4::RemoveAllOn(massA, ecs4::ecs4_hash(type<Likes>)) != 2) {
+    if (Ecs::RemoveAllOn(massA, Ecs::ecs_hash(type<Likes>)) != 2) {
         print("FAIL: RemoveAllOn count\n")
         return 1
     }
     AddPair(massA, Allies(), massB)
-    let allyPairs = ecs4::RemoveAllPairs(ecs4::ecs4_hash(type<Allies>))
+    let allyPairs = Ecs::RemoveAllPairs(Ecs::ecs_hash(type<Allies>))
     if (allyPairs != 2 || HasPair(massA, type<Allies>, massB) || HasPair(massB, type<Allies>, massA)) {
         print("FAIL: RemoveAllPairs count={allyPairs}\n")
         return 1
@@ -963,16 +963,16 @@ def main() : int {
     let massDoomed = Spawn()
     unsafe {
         var sh = Secret(value = 1)
-        ecs4::ecs4_add_any(massDoomed, type<Secret>, addr(sh))
+        Ecs::ecs_add_any(massDoomed, type<Secret>, addr(sh))
     }
-    let deleted = ecs4::DeleteWith(type<Secret>)
+    let deleted = Ecs::DeleteWith(type<Secret>)
     if (deleted < 1 || IsAlive(massDoomed)) {
         print("FAIL: DeleteWith count={deleted}\n")
         return 1
     }
     let massScripted = Spawn()
     AttachPrefabTag(massScripted)
-    if (ecs4::DeleteWithScript(ecs4::ecs4_hash(type<PrefabTag>)) < 1 || IsAlive(massScripted)) {
+    if (Ecs::DeleteWithScript(Ecs::ecs_hash(type<PrefabTag>)) < 1 || IsAlive(massScripted)) {
         print("FAIL: DeleteWithScript\n")
         return 1
     }
@@ -980,70 +980,70 @@ def main() : int {
     AddChild(hRoot, massClear)
     unsafe {
         var mh = Health(hp = 1, max_hp = 1)
-        ecs4::ecs4_add_any(massClear, type<Health>, addr(mh))
+        Ecs::ecs_add_any(massClear, type<Health>, addr(mh))
     }
-    ecs4::RemoveAll(massClear)
-    if (!IsAlive(massClear) || unsafe(ecs4::ecs4_has_any(type<Health>, massClear))
-        || ParentOf(massClear) != ecs4::ECS_NULL_ENTITY) {
+    Ecs::RemoveAll(massClear)
+    if (!IsAlive(massClear) || unsafe(Ecs::ecs_has_any(type<Health>, massClear))
+        || ParentOf(massClear) != Ecs::ECS_NULL_ENTITY) {
         print("FAIL: RemoveAll\n")
         return 1
     }
 
     // ---- bulk spawn/add/remove: one migration per archetype ----
-    var bulk <- ecs4::BulkSpawn(64)
+    var bulk <- Ecs::BulkSpawn(64)
     if (length(bulk) != 64) {
         print("FAIL: BulkSpawn count {length(bulk)}\n")
         return 1
     }
-    if (ecs4::BulkAdd(bulk, type<Transform>) != 64) {
+    if (Ecs::BulkAdd(bulk, type<Transform>) != 64) {
         print("FAIL: BulkAdd Transform count\n")
         return 1
     }
     for (i in range(64)) {
         var bt = Transform(position = float3(float(i), 0.0, 0.0), rotation = float3(0.0, 0.0, 0.0))
         unsafe {
-            ecs4::ecs4_add_any(bulk[i], type<Transform>, addr(bt))
+            Ecs::ecs_add_any(bulk[i], type<Transform>, addr(bt))
         }
     }
-    if (ecs4::BulkAdd(bulk, type<Health>) != 64) {
+    if (Ecs::BulkAdd(bulk, type<Health>) != 64) {
         print("FAIL: BulkAdd count\n")
         return 1
     }
-    if (ecs4::BulkAdd(bulk, type<Health>) != 0) {
+    if (Ecs::BulkAdd(bulk, type<Health>) != 0) {
         print("FAIL: BulkAdd repeated component count\n")
         return 1
     }
-    let bulkArch = ecs4::ecs4_entity_archetype(bulk[0])
+    let bulkArch = Ecs::ecs_entity_archetype(bulk[0])
     for (e in bulk) {
-        if (ecs4::ecs4_entity_archetype(e) != bulkArch
-            || !unsafe(ecs4::ecs4_has_any(type<Health>, e))) {
+        if (Ecs::ecs_entity_archetype(e) != bulkArch
+            || !unsafe(Ecs::ecs_has_any(type<Health>, e))) {
             print("FAIL: BulkAdd left an entity outside the shared archetype\n")
             return 1
         }
     }
-    if (ecs4::BulkRemove(bulk, type<Health>) != 64) {
+    if (Ecs::BulkRemove(bulk, type<Health>) != 64) {
         print("FAIL: BulkRemove count\n")
         return 1
     }
     for (i in range(64)) {
         var bt2 : Transform
         unsafe {
-            ecs4::ecs4_get_into(type<Transform>, bulk[i], bt2)
+            Ecs::ecs_get_into(type<Transform>, bulk[i], bt2)
         }
-        if (unsafe(ecs4::ecs4_has_any(type<Health>, bulk[i])) || bt2.position.x != float(i)) {
+        if (unsafe(Ecs::ecs_has_any(type<Health>, bulk[i])) || bt2.position.x != float(i)) {
             print("FAIL: BulkRemove corrupted the kept component\n")
             return 1
         }
     }
     let deadHandle = Spawn()
-    let deadSlot = ecs4::ecs_entity_index(deadHandle)
+    let deadSlot = Ecs::ecs_entity_index(deadHandle)
     Destroy(deadHandle)
-    if (ecs4::IsAlive(deadHandle)) {
+    if (Ecs::IsAlive(deadHandle)) {
         print("FAIL: dead handle is alive\n")
         return 1
     }
-    let revived = ecs4::MakeAlive(deadHandle)
-    if (!ecs4::IsAlive(revived) || ecs4::ecs_entity_index(revived) != deadSlot) {
+    let revived = Ecs::MakeAlive(deadHandle)
+    if (!Ecs::IsAlive(revived) || Ecs::ecs_entity_index(revived) != deadSlot) {
         print("FAIL: MakeAlive\n")
         return 1
     }
@@ -1052,41 +1052,41 @@ def main() : int {
     let refE = Spawn()
     unsafe {
         var rh0 = Health(hp = 1, max_hp = 9)
-        ecs4::ecs4_add_any(refE, type<Health>, addr(rh0))
+        Ecs::ecs_add_any(refE, type<Health>, addr(rh0))
     }
-    var href <- ecs4::MakeEcsRef(refE, type<Health>)
-    if (!ecs4::EcsRefValid(href)) {
+    var href <- Ecs::MakeEcsRef(refE, type<Health>)
+    if (!Ecs::EcsRefValid(href)) {
         print("FAIL: EcsRef invalid after make\n")
         return 1
     }
     unsafe {
         var rt = Transform(position = float3(0.0, 0.0, 0.0), rotation = float3(0.0, 0.0, 0.0))
-        ecs4::ecs4_add_any(refE, type<Transform>, addr(rt))
+        Ecs::ecs_add_any(refE, type<Transform>, addr(rt))
     }
-    var rhref = ecs4::EcsRefGet(href, type<Health>)
+    var rhref = Ecs::EcsRefGet(href, type<Health>)
     if (rhref.hp != 1) {
         print("FAIL: EcsRef lost the row after migration\n")
         return 1
     }
-    ecs4::EcsRefSet(href, type<Health>, Health(hp = 5, max_hp = 9))
+    Ecs::EcsRefSet(href, type<Health>, Health(hp = 5, max_hp = 9))
     var refHealth : Health
     unsafe {
-        ecs4::ecs4_get_into(type<Health>, refE, refHealth)
+        Ecs::ecs_get_into(type<Health>, refE, refHealth)
     }
     if (refHealth.hp != 5) {
         print("FAIL: EcsRef write\n")
         return 1
     }
-    ecs4::EcsRefSet(href, type<Health>, Health(hp = 6, max_hp = 9))
+    Ecs::EcsRefSet(href, type<Health>, Health(hp = 6, max_hp = 9))
     unsafe {
-        ecs4::ecs4_get_into(type<Health>, refE, refHealth)
+        Ecs::ecs_get_into(type<Health>, refE, refHealth)
     }
     if (refHealth.hp != 6) {
         print("FAIL: EcsRefSet\n")
         return 1
     }
-    var pairRef <- ecs4::MakePairRef(hRoot, ecs4::ChildOfRel(), hRoot)
-    if (ecs4::EcsRefValid(pairRef)) {
+    var pairRef <- Ecs::MakePairRef(hRoot, Ecs::ChildOfRel(), hRoot)
+    if (Ecs::EcsRefValid(pairRef)) {
         print("FAIL: pair ref matched a non-existent pair\n")
         return 1
     }
@@ -1106,8 +1106,8 @@ def main() : int {
 
     // ---- type-entity targets and oneof ----
     let door = Spawn()
-    let healthType = ecs4::TypeEntity(type<Health>)
-    if (ecs4::TypeEntity(type<Health>) != healthType || !ecs4::IsStaticEntity(healthType)) {
+    let healthType = Ecs::TypeEntity(type<Health>)
+    if (Ecs::TypeEntity(type<Health>) != healthType || !Ecs::IsStaticEntity(healthType)) {
         print("FAIL: TypeEntity is not stable\n")
         return 1
     }
@@ -1119,16 +1119,16 @@ def main() : int {
 
     // ---- prefab / IsA / OnInstantiate ----
     let prefab = Spawn()
-    ecs4::MarkPrefab(prefab)
+    Ecs::MarkPrefab(prefab)
     unsafe {
         var ph = Health(hp = 10, max_hp = 20)
-        ecs4::ecs4_add_any(prefab, type<Health>, addr(ph))
+        Ecs::ecs_add_any(prefab, type<Health>, addr(ph))
         var ps = Secret(value = 3)
-        ecs4::ecs4_add_any(prefab, type<Secret>, addr(ps))
+        Ecs::ecs_add_any(prefab, type<Secret>, addr(ps))
         var pt = SharedTag(value = 4)
-        ecs4::ecs4_add_any(prefab, type<SharedTag>, addr(pt))
+        Ecs::ecs_add_any(prefab, type<SharedTag>, addr(pt))
         var pp = Transform(position = float3(9.0, 8.0, 7.0), rotation = float3(0.0, 0.0, 0.0))
-        ecs4::ecs4_add_any(prefab, type<Transform>, addr(pp))
+        Ecs::ecs_add_any(prefab, type<Transform>, addr(pp))
     }
     AttachPrefabTag(prefab)
     var prefabTag = MakeRef(prefab, type<PrefabTag>)
@@ -1143,42 +1143,42 @@ def main() : int {
     let prefabChild = Spawn()
     unsafe {
         var ct = Transform(position = float3(1.0, 2.0, 3.0), rotation = float3(0.0, 0.0, 0.0))
-        ecs4::ecs4_add_any(prefabChild, type<Transform>, addr(ct))
+        Ecs::ecs_add_any(prefabChild, type<Transform>, addr(ct))
     }
     AddChild(prefab, prefabChild)
-    let inst = ecs4::Instantiate(prefab)
-    if (ecs4::IsPrefab(inst)) {
+    let inst = Ecs::Instantiate(prefab)
+    if (Ecs::IsPrefab(inst)) {
         print("FAIL: instance inherited the Prefab tag\n")
         return 1
     }
-    if (!HasPair(inst, ecs4::IsARel(), prefab)) {
+    if (!HasPair(inst, Ecs::IsARel(), prefab)) {
         print("FAIL: instance has no (IsA, prefab)\n")
         return 1
     }
     var instHealth : Health
     unsafe {
-        ecs4::ecs4_get_into(type<Health>, inst, instHealth)
+        Ecs::ecs_get_into(type<Health>, inst, instHealth)
     }
     if (instHealth.hp != 10) {
         print("FAIL: prefab Health not copied\n")
         return 1
     }
-    if (unsafe(ecs4::ecs4_has_any(type<Secret>, inst))) {
+    if (unsafe(Ecs::ecs_has_any(type<Secret>, inst))) {
         print("FAIL: dont_inherit component was copied\n")
         return 1
     }
-    if (unsafe(ecs4::ecs4_has_any(type<SharedTag>, inst))) {
+    if (unsafe(Ecs::ecs_has_any(type<SharedTag>, inst))) {
         print("FAIL: inherit component was copied\n")
         return 1
     }
     var instShared : SharedTag
-    if (!ecs4::TryGetInherited(inst, type<SharedTag>, instShared) || instShared.value != 4) {
+    if (!Ecs::TryGetInherited(inst, type<SharedTag>, instShared) || instShared.value != 4) {
         print("FAIL: TryGetInherited through IsA\n")
         return 1
     }
-    var instScripts <- ecs4::ScriptsOn(inst)
-    if (length(instScripts) != 2 || instScripts[0] != ecs4::ecs4_hash(type<PrefabTag>)
-        || instScripts[1] != ecs4::ecs4_hash(type<PrefabBody>)) {
+    var instScripts <- Ecs::ScriptsOn(inst)
+    if (length(instScripts) != 2 || instScripts[0] != Ecs::ecs_hash(type<PrefabTag>)
+        || instScripts[1] != Ecs::ecs_hash(type<PrefabBody>)) {
         print("FAIL: prefab scripts were not attached to the instance\n")
         return 1
     }
@@ -1209,7 +1209,7 @@ def main() : int {
     }
     var instChildTransform : Transform
     unsafe {
-        ecs4::ecs4_get_into(type<Transform>, instKids[0], instChildTransform)
+        Ecs::ecs_get_into(type<Transform>, instKids[0], instChildTransform)
     }
     if (instChildTransform.position.x != 1.0) {
         print("FAIL: prefab child components\n")
@@ -1219,30 +1219,30 @@ def main() : int {
     EnsureInventory(ownInv)
     var ownInvRef = MakeRef(ownInv, type<Inventory>)
     ownInvRef.note := "own"
-    ecs4::InheritFrom(ownInv, prefab)
+    Ecs::InheritFrom(ownInv, prefab)
     if (ownInvRef.note != "own") {
         print("FAIL: InheritFrom overwrote an existing non-POD component\n")
         return 1
     }
     let base2 = Spawn()
-    ecs4::MarkPrefab(base2)
+    Ecs::MarkPrefab(base2)
     unsafe {
         var bh = Health(hp = 33, max_hp = 44)
-        ecs4::ecs4_add_any(base2, type<Health>, addr(bh))
+        Ecs::ecs_add_any(base2, type<Health>, addr(bh))
     }
     let derived = Spawn()
-    ecs4::InheritFrom(derived, base2)
+    Ecs::InheritFrom(derived, base2)
     var derivedHealth : Health
     unsafe {
-        ecs4::ecs4_get_into(type<Health>, derived, derivedHealth)
+        Ecs::ecs_get_into(type<Health>, derived, derivedHealth)
     }
-    if (derivedHealth.hp != 33 || !HasPair(derived, ecs4::IsARel(), base2)) {
+    if (derivedHealth.hp != 33 || !HasPair(derived, Ecs::IsARel(), base2)) {
         print("FAIL: InheritFrom\n")
         return 1
     }
 
     // ---- stats ----
-    let stats = ecs4::ecs_stats()
+    let stats = Ecs::ecs_stats()
     if (stats.alive <= 0 || stats.archetypes <= 0 || stats.pairs <= 0 || stats.bytes <= 0) {
         print("FAIL: ecs_stats alive={stats.alive} archetypes={stats.archetypes} pairs={stats.pairs}\n")
         return 1
@@ -1253,13 +1253,13 @@ def main() : int {
     let snapT = Spawn()
     AddPair(snapE, Likes(), snapT)
     AddChild(snapT, snapE)
-    var snap <- ecs4::ecs_snapshot()
+    var snap <- Ecs::ecs_snapshot()
     Destroy(snapE)
     if (HasPair(snapT, type<Likes>, snapE) || IsAlive(snapE)) {
         print("FAIL: snapshot mutation did not apply\n")
         return 1
     }
-    ecs4::ecs_restore(snap)
+    Ecs::ecs_restore(snap)
     if (!IsAlive(snapE) || !HasPair(snapE, type<Likes>, snapT)) {
         print("FAIL: snapshot restore lost a pair\n")
         return 1
@@ -1284,13 +1284,13 @@ def main() : int {
     let templateRoot = Spawn()
     var rootTr = Transform(position = float3(1.0, 2.0, 3.0), rotation = float3(0.0, 0.0, 90.0))
     unsafe {
-        ecs4::ecs4_add_any(templateRoot, type<Transform>, addr(rootTr))
+        Ecs::ecs_add_any(templateRoot, type<Transform>, addr(rootTr))
     }
     let templateChild = Spawn()
     AddChild(templateRoot, templateChild)
     var childHp = Health(hp = 7, max_hp = 9)
     unsafe {
-        ecs4::ecs4_add_any(templateChild, type<Health>, addr(childHp))
+        Ecs::ecs_add_any(templateChild, type<Health>, addr(childHp))
     }
     EnsureInventory(templateChild)
     var invRef = MakeRef(templateChild, type<Inventory>)
@@ -1304,22 +1304,22 @@ def main() : int {
     AddPair(templateRoot, Likes(), templateChild)
     AddPair(templateRoot, Owns(count = 3), templateChild)
 
-    let text = ecs4_io::WriteTemplate(templateRoot, ecs4_io::EcsTemplateKind.Prefab, "test")
+    let text = EcsIO::WriteTemplate(templateRoot, EcsIO::EcsTemplateKind.Prefab, "test")
     print("---- template text ----\n{text}---- end ----\n")
-    var readTpl <- ecs4_io::ReadTemplate(text)
-    let ids <- ecs4::SpawnTemplate(readTpl)
+    var readTpl <- EcsIO::ReadTemplate(text)
+    let ids <- Ecs::SpawnTemplate(readTpl)
     if (length(ids) != 2 || ParentOf(ids[1]) != ids[0]) {
         print("FAIL: template text did not restore the hierarchy\n")
         return 1
     }
-    let text2 = ecs4_io::WriteTemplate(ids[0], ecs4_io::EcsTemplateKind.Prefab, "test")
+    let text2 = EcsIO::WriteTemplate(ids[0], EcsIO::EcsTemplateKind.Prefab, "test")
     if (text2 != text) {
         print("FAIL: write -> read -> spawn -> write changed the text\n--- expected ---\n{text}\n--- got ---\n{text2}\n")
         return 1
     }
     var spawnedTr : Transform
     unsafe {
-        ecs4::ecs4_get_into(type<Transform>, ids[0], spawnedTr)
+        Ecs::ecs_get_into(type<Transform>, ids[0], spawnedTr)
     }
     if (spawnedTr.position.x != 1.0 || spawnedTr.position.y != 2.0 || spawnedTr.position.z != 3.0) {
         print("FAIL: template Transform position was not restored\n")
@@ -1327,7 +1327,7 @@ def main() : int {
     }
     var spawnedHp : Health
     unsafe {
-        ecs4::ecs4_get_into(type<Health>, ids[1], spawnedHp)
+        Ecs::ecs_get_into(type<Health>, ids[1], spawnedHp)
     }
     if (spawnedHp.hp != 7 || spawnedHp.max_hp != 9) {
         print("FAIL: template Health was not restored\n")
@@ -1338,7 +1338,7 @@ def main() : int {
         print("FAIL: template non-POD component was not restored\n")
         return 1
     }
-    if (!HasScript(ids[1], ecs4::ecs4_hash(type<Door>))) {
+    if (!HasScript(ids[1], Ecs::ecs_hash(type<Door>))) {
         print("FAIL: template script block was not attached\n")
         return 1
     }
@@ -1365,21 +1365,21 @@ def main() : int {
     manual += "  \{ parent: i32 = -1, components: Component[] = [], scripts: Script[] = [] \}\n"
     manual += "]\n"
     manual += "relations: Relation[] = []\n"
-    var manualTpl <- ecs4_io::ReadTemplate(manual)
-    let manualIds <- ecs4::SpawnTemplate(manualTpl)
+    var manualTpl <- EcsIO::ReadTemplate(manual)
+    let manualIds <- Ecs::SpawnTemplate(manualTpl)
     if (length(manualIds) != 2 || ParentOf(manualIds[0]) != manualIds[1]) {
         print("FAIL: a parent after its child did not link\n")
         return 1
     }
     var manualHp : Health
     unsafe {
-        ecs4::ecs4_get_into(type<Health>, manualIds[0], manualHp)
+        Ecs::ecs_get_into(type<Health>, manualIds[0], manualHp)
     }
     if (manualHp.hp != 5 || manualHp.max_hp != 6) {
         print("FAIL: hand-written component was not decoded\n")
         return 1
     }
 
-    print("OK gen {genBefore} -> {ecs4::ecs_entity_generation(eid2)}\n")
+    print("OK gen {genBefore} -> {Ecs::ecs_entity_generation(eid2)}\n")
     return 0
 }

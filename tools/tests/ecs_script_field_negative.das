@@ -6,10 +6,10 @@ options relaxed_assign = false
 //! Negative test: a script field is a separate component, so it is not a field of the
 //! script struct and `self.field := ...` must not compile. Expected: error[30928].
 //!
-//! Run: daslang -project project.das_project experiments/ecs4/self_negative.das
+//! Run: daslang -project project.das_project tools/tests/ecs_script_field_negative.das
 
-require ecs4
-require ecs4_macros
+require tryengine/Ecs
+require tryengine/EcsMacros
 
 [Script]
 struct S {

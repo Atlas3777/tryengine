@@ -2,7 +2,7 @@ options gen2
 options no_aot
 options relaxed_assign = false
 
-module ecs4_io public
+module EcsIO shared public
 
 //! Text I/O for scenes and prefabs. ConfigFormat is only transport:
 //!
@@ -37,7 +37,7 @@ module ecs4_io public
 //! a component, script or pair value carries its real struct name (`Transform`, `Door`,
 //! `Owns`). `parent` is the special hierarchy field (`ChildOf` stays out of `relations`).
 
-require ecs4
+require tryengine/Ecs public
 require math
 require daslib/strings_boost
 require tryengine/ConfigFormat public
@@ -61,17 +61,17 @@ struct ValueIO {
     //! One component or script type: decode a value into a template node / encode a live
     //! entity. `write` returns null when the value is absent.
     name  : string
-    read  : lambda<(var cfg : ConfigFormat::StructField?; var t : ecs4::EcsTemplate; idx : int) : void>
-    write : lambda<(eid : ecs4::Entity) : IoText>
+    read  : lambda<(var cfg : ConfigFormat::StructField?; var t : Ecs::EcsTemplate; idx : int) : void>
+    write : lambda<(eid : Ecs::Entity) : IoText>
 }
 
 struct RelationIO {
     //! One relationship type: decode a pair value into the template tail / encode a live
     //! pair. `write` returns null when the pair is absent and "" for a tag relationship.
     name  : string
-    read  : lambda<(var cfg : ConfigFormat::StructField?; var t : ecs4::EcsTemplate;
+    read  : lambda<(var cfg : ConfigFormat::StructField?; var t : Ecs::EcsTemplate;
                     source : int; target : int) : void>
-    write : lambda<(eid : ecs4::Entity; target : ecs4::Entity) : IoText>
+    write : lambda<(eid : Ecs::Entity; target : Ecs::Entity) : IoText>
 }
 
 var g_io_components : table<uint64; ValueIO>
@@ -82,8 +82,8 @@ var g_io_relations : table<uint64; RelationIO>
 
 def public RegisterComponentIO(hash : uint64; name : string;
                                read : lambda<(var cfg : ConfigFormat::StructField?;
-                                 var t : ecs4::EcsTemplate; idx : int) : void>;
-                               write : lambda<(eid : ecs4::Entity) : IoText>) {
+                                 var t : Ecs::EcsTemplate; idx : int) : void>;
+                               write : lambda<(eid : Ecs::Entity) : IoText>) {
     //! Called from the generated `[init]` of every `[Component]`.
     g_io_components[hash] = ValueIO(name = name, read = read, write = write)
     g_io_component_names[name] = hash
@@ -91,8 +91,8 @@ def public RegisterComponentIO(hash : uint64; name : string;
 
 def public RegisterScriptIO(hash : uint64; name : string;
                             read : lambda<(var cfg : ConfigFormat::StructField?;
-                              var t : ecs4::EcsTemplate; idx : int) : void>;
-                            write : lambda<(eid : ecs4::Entity) : IoText>) {
+                              var t : Ecs::EcsTemplate; idx : int) : void>;
+                            write : lambda<(eid : Ecs::Entity) : IoText>) {
     //! Called from the generated `[init]` of every `[Script]`.
     g_io_scripts[hash] = ValueIO(name = name, read = read, write = write)
     g_io_script_names[name] = hash
@@ -100,10 +100,10 @@ def public RegisterScriptIO(hash : uint64; name : string;
 
 def public RegisterRelationshipIO(rel : uint64; name : string;
                                   read : lambda<(var cfg : ConfigFormat::StructField?;
-                                    var t : ecs4::EcsTemplate;
+                                    var t : Ecs::EcsTemplate;
                                     source : int; target : int) : void>;
-                                  write : lambda<(eid : ecs4::Entity;
-                                    target : ecs4::Entity) : IoText>) {
+                                  write : lambda<(eid : Ecs::Entity;
+                                    target : Ecs::Entity) : IoText>) {
     //! Called from the generated `[init]` of every `[Relationship]`.
     g_io_relations[rel] = RelationIO(name = name, read = read, write = write)
 }
@@ -312,11 +312,11 @@ def private WriteEntry(var w : StringBuilderWriter; name : string; text : string
     w |> write("\}")
 }
 
-def public WriteTemplate(root : ecs4::Entity; kind : EcsTemplateKind = EcsTemplateKind.Scene;
+def public WriteTemplate(root : Ecs::Entity; kind : EcsTemplateKind = EcsTemplateKind.Scene;
                          name : string = "") : string {
     //! Serializes a live subtree. Components are sorted by type name, scripts keep attach
     //! order, object fields are sorted by key: the same world always gives the same text.
-    var tpl <- ecs4::CaptureTemplate(root)
+    var tpl <- Ecs::CaptureTemplate(root)
     var componentHashes : array<uint64>
     for (h in keys(g_io_components)) {
         componentHashes |> push(h)
@@ -367,7 +367,7 @@ def public WriteTemplate(root : ecs4::Entity; kind : EcsTemplateKind = EcsTempla
                     w |> write("]\n")
                 }
                 var scriptEntries : array<EntryText>
-                for (s in ecs4::ScriptsOn(n.eid)) {
+                for (s in Ecs::ScriptsOn(n.eid)) {
                     if (!key_exists(g_io_scripts, s)) continue
                     let r = g_io_scripts[s].write(n.eid)
                     if (r.present) {
@@ -463,16 +463,16 @@ def private CfgInt(var obj : table<string; ConfigFormat::StructField?>; name : s
     return result
 }
 
-def private ParseValues(cf : ConfigFormat::StructField?; var t : ecs4::EcsTemplate; idx : int;
+def private ParseValues(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate; idx : int;
                         scripts : bool) {
     if (cf == null || !(cf.value is _array)) {
-        panic("ecs4: a node value list is not an array")
+        panic("ecs: a node value list is not an array")
     }
     var arr := cf.value as _array
     for (i in range(length(arr))) {
         var e = arr[i]
         if (e == null || !(e.value is _object)) {
-            panic("ecs4: a component/script entry is not an object")
+            panic("ecs: a component/script entry is not an object")
         }
         var obj := e.value as _object
         let typeName = CfgString(obj, "type")
@@ -482,30 +482,30 @@ def private ParseValues(cf : ConfigFormat::StructField?; var t : ecs4::EcsTempla
         }
         if (scripts) {
             if (!key_exists(g_io_script_names, typeName)) {
-                panic("ecs4: unknown script '{typeName}'")
+                panic("ecs: unknown script '{typeName}'")
             }
             g_io_scripts[g_io_script_names[typeName]].read(valueCfg, t, idx)
         } else {
             if (!key_exists(g_io_component_names, typeName)) {
-                panic("ecs4: unknown component '{typeName}'")
+                panic("ecs: unknown component '{typeName}'")
             }
             g_io_components[g_io_component_names[typeName]].read(valueCfg, t, idx)
         }
     }
 }
 
-def private ParseNodes(cf : ConfigFormat::StructField?; var t : ecs4::EcsTemplate) {
+def private ParseNodes(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate) {
     if (cf == null || !(cf.value is _array)) {
-        panic("ecs4: 'nodes' is not an array")
+        panic("ecs: 'nodes' is not an array")
     }
     var arr := cf.value as _array
     for (ni in range(length(arr))) {
         var n = arr[ni]
         if (n == null || !(n.value is _object)) {
-            panic("ecs4: a node is not an object")
+            panic("ecs: a node is not an object")
         }
         var nodeObj := n.value as _object
-        let idx = ecs4::AddTemplateNode(t, CfgInt(nodeObj, "parent", -1))
+        let idx = Ecs::AddTemplateNode(t, CfgInt(nodeObj, "parent", -1))
         if (key_exists(nodeObj, "components")) {
             var comps = nodeObj["components"]
             ParseValues(comps, t, idx, false)
@@ -517,32 +517,32 @@ def private ParseNodes(cf : ConfigFormat::StructField?; var t : ecs4::EcsTemplat
     }
 }
 
-def private ParseRelations(cf : ConfigFormat::StructField?; var t : ecs4::EcsTemplate) {
+def private ParseRelations(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate) {
     if (cf == null || !(cf.value is _array)) {
-        panic("ecs4: 'relations' is not an array")
+        panic("ecs: 'relations' is not an array")
     }
     var arr := cf.value as _array
     for (ri in range(length(arr))) {
         var r = arr[ri]
         if (r == null || !(r.value is _object)) {
-            panic("ecs4: a relation is not an object")
+            panic("ecs: a relation is not an object")
         }
         var relObj := r.value as _object
         let relName = CfgString(relObj, "rel")
-        let rel = ecs4::FindRelationship(relName)
+        let rel = Ecs::FindRelationship(relName)
         if (rel == 0ul) {
-            panic("ecs4: unknown relationship '{relName}'")
+            panic("ecs: unknown relationship '{relName}'")
         }
-        if (rel == ecs4::ChildOfRel()) {
-            panic("ecs4: ChildOf is stored as 'parent', not in 'relations'")
+        if (rel == Ecs::ChildOfRel()) {
+            panic("ecs: ChildOf is stored as 'parent', not in 'relations'")
         }
         let source = CfgInt(relObj, "source", 0)
         if (!key_exists(relObj, "target")) {
-            panic("ecs4: relation has no 'target'")
+            panic("ecs: relation has no 'target'")
         }
         var targetCf = relObj["target"]
         if (targetCf == null || !(targetCf.value is _object)) {
-            panic("ecs4: relation target is not an object")
+            panic("ecs: relation target is not an object")
         }
         var targetObj := targetCf.value as _object
         let target = CfgInt(targetObj, "node", 0)
@@ -551,43 +551,43 @@ def private ParseRelations(cf : ConfigFormat::StructField?; var t : ecs4::EcsTem
             valueCfg = relObj["value"]
         }
         if (!key_exists(g_io_relations, rel)) {
-            panic("ecs4: relationship '{relName}' has no text reader")
+            panic("ecs: relationship '{relName}' has no text reader")
         }
         g_io_relations[rel].read(valueCfg, t, source, target)
     }
     for (i in range(length(t.relations))) {
         var r & = unsafe(*(t.relations[i]))
         if (r.source < 0 || r.source >= length(t.nodes)) {
-            panic("ecs4: relation source index is out of range")
+            panic("ecs: relation source index is out of range")
         }
         if (r.target < 0 || r.target >= length(t.nodes)) {
-            panic("ecs4: relation target index is out of range")
+            panic("ecs: relation target index is out of range")
         }
     }
 }
 
-def public ReadTemplate(text : string) : ecs4::EcsTemplate {
+def public ReadTemplate(text : string) : Ecs::EcsTemplate {
     //! Text -> spawn plan. The only entry point that parses text; the runtime holds the
     //! template and never touches ConfigFormat again.
     var error : string
     var root <- read_config(text, error)
     if (root == null) {
-        panic("ecs4: {error}")
+        panic("ecs: {error}")
     }
     if (!(root.value is _object)) {
-        panic("ecs4: template root is not an object")
+        panic("ecs: template root is not an object")
     }
     var rootObj := root.value as _object
-    var t <- default<ecs4::EcsTemplate>
+    var t <- default<Ecs::EcsTemplate>
     if (!key_exists(rootObj, "nodes")) {
-        panic("ecs4: template has no 'nodes'")
+        panic("ecs: template has no 'nodes'")
     }
     var nodesCf = rootObj["nodes"]
     ParseNodes(nodesCf, t)
     for (i in range(length(t.nodes))) {
         var n & = unsafe(*(t.nodes[i]))
         if (n.parent < -1 || n.parent >= length(t.nodes) || n.parent == i) {
-            panic("ecs4: node {i} has an invalid parent index")
+            panic("ecs: node {i} has an invalid parent index")
         }
     }
     if (key_exists(rootObj, "relations")) {
