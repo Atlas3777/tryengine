@@ -1497,7 +1497,7 @@ def IsAlive(eid : Entity) : bool {
 struct ScriptRecord {
     //! One script type: its type hash, marker, attach (marker + default fields + uses),
     //! full detach, fast cleanup, a copy of its non-POD field tables and the block payload
-    //! the document layer stores (`<Script>__Data`: the original fields, not the components).
+    //! the text layer stores (`<Script>__Data`: the original fields, not the components).
     script    : uint64
     marker    : uint64
     attach    : lambda<(eid : Entity) : void>
@@ -3042,7 +3042,7 @@ def public InheritFrom(e : Entity; base : Entity) {
 
 // ---------------------------------------------------------------- templates
 //
-// A template is a spawn plan, not a document: every component and every script block is a
+// A template is a spawn plan: every component and every script block is a
 // closure that writes one entity. `[Component]` and `[Script]` generate the helpers, so the
 // template itself has no annotation of its own. Nodes are heap objects because a node owns
 // arrays of closures and is not copyable.

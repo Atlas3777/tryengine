@@ -9,7 +9,7 @@ options gc
 
 require ecs4
 require ecs4_macros
-require ecs4_doc
+require ecs4_io
 
 var g_script_order : array<string>
 var g_event_order : array<string>
@@ -1280,103 +1280,93 @@ def main() : int {
     }
 
 
-    // ---- document writer/reader ----
-    let docRoot = Spawn()
+    // ---- text writer/reader ----
+    let templateRoot = Spawn()
     var rootTr = Transform(position = float3(1.0, 2.0, 3.0), rotation = float3(0.0, 0.0, 90.0))
     unsafe {
-        ecs4::ecs4_add_any(docRoot, type<Transform>, addr(rootTr))
+        ecs4::ecs4_add_any(templateRoot, type<Transform>, addr(rootTr))
     }
-    let docChild = Spawn()
-    AddChild(docRoot, docChild)
+    let templateChild = Spawn()
+    AddChild(templateRoot, templateChild)
     var childHp = Health(hp = 7, max_hp = 9)
     unsafe {
-        ecs4::ecs4_add_any(docChild, type<Health>, addr(childHp))
+        ecs4::ecs4_add_any(templateChild, type<Health>, addr(childHp))
     }
-    EnsureInventory(docChild)
-    var invRef = MakeRef(docChild, type<Inventory>)
+    EnsureInventory(templateChild)
+    var invRef = MakeRef(templateChild, type<Inventory>)
     invRef.items := ["a", "b"]
     invRef.note := "pack"
-    AttachDoor(docChild)
-    var doorRef = MakeRef(docChild, type<Door>)
+    AttachDoor(templateChild)
+    var doorRef = MakeRef(templateChild, type<Door>)
     doorRef.open := true
     doorRef.title := "front"
     doorRef.tags := ["x"]
-    AddPair(docRoot, Likes(), docChild)
-    AddPair(docRoot, Owns(count = 3), docChild)
+    AddPair(templateRoot, Likes(), templateChild)
+    AddPair(templateRoot, Owns(count = 3), templateChild)
 
-    var doc <- ecs4_doc::CaptureDocument(docRoot, ecs4_doc::EcsDocKind.Prefab, "doc_test")
-    let docText = ecs4_doc::WriteDocument(doc)
-    print("---- document ----\n{docText}---- end ----\n")
-    var parsedDoc <- ecs4_doc::ParseDocument(docText)
-    let parsedText = ecs4_doc::WriteDocument(parsedDoc)
-    if (parsedText != docText) {
-        print("FAIL: document round-trip changed the text\n--- expected ---\n{docText}\n--- got ---\n{parsedText}\n")
+    let text = ecs4_io::WriteTemplate(templateRoot, ecs4_io::EcsTemplateKind.Prefab, "test")
+    print("---- template text ----\n{text}---- end ----\n")
+    var readTpl <- ecs4_io::ReadTemplate(text)
+    let ids <- ecs4::SpawnTemplate(readTpl)
+    if (length(ids) != 2 || ParentOf(ids[1]) != ids[0]) {
+        print("FAIL: template text did not restore the hierarchy\n")
         return 1
     }
-    if (parsedDoc.kind != ecs4_doc::EcsDocKind.Prefab || parsedDoc.name != "doc_test") {
-        print("FAIL: document header was not preserved\n")
+    let text2 = ecs4_io::WriteTemplate(ids[0], ecs4_io::EcsTemplateKind.Prefab, "test")
+    if (text2 != text) {
+        print("FAIL: write -> read -> spawn -> write changed the text\n--- expected ---\n{text}\n--- got ---\n{text2}\n")
         return 1
     }
-    if (length(parsedDoc.nodes) != 2 || length(parsedDoc.relations) != 2) {
-        print("FAIL: document nodes={length(parsedDoc.nodes)} relations={length(parsedDoc.relations)}\n")
-        return 1
-    }
-    var docIds <- ecs4_doc::SpawnDocument(parsedDoc)
-    if (length(docIds) != 2 || ParentOf(docIds[1]) != docIds[0]) {
-        print("FAIL: document hierarchy was not spawned\n")
-        return 1
-    }
-    var docTr : Transform
+    var spawnedTr : Transform
     unsafe {
-        ecs4::ecs4_get_into(type<Transform>, docIds[0], docTr)
+        ecs4::ecs4_get_into(type<Transform>, ids[0], spawnedTr)
     }
-    if (docTr.position.x != 1.0 || docTr.position.y != 2.0 || docTr.position.z != 3.0) {
-        print("FAIL: document Transform position was not preserved\n")
+    if (spawnedTr.position.x != 1.0 || spawnedTr.position.y != 2.0 || spawnedTr.position.z != 3.0) {
+        print("FAIL: template Transform position was not restored\n")
         return 1
     }
-    var docHp : Health
+    var spawnedHp : Health
     unsafe {
-        ecs4::ecs4_get_into(type<Health>, docIds[1], docHp)
+        ecs4::ecs4_get_into(type<Health>, ids[1], spawnedHp)
     }
-    if (docHp.hp != 7 || docHp.max_hp != 9) {
-        print("FAIL: document Health was not preserved\n")
+    if (spawnedHp.hp != 7 || spawnedHp.max_hp != 9) {
+        print("FAIL: template Health was not restored\n")
         return 1
     }
-    var docInv = MakeRef(docIds[1], type<Inventory>)
-    if (docInv.note != "pack" || length(docInv.items) != 2 || docInv.items[0] != "a") {
-        print("FAIL: document non-POD component was not preserved\n")
+    var spawnedInv = MakeRef(ids[1], type<Inventory>)
+    if (spawnedInv.note != "pack" || length(spawnedInv.items) != 2 || spawnedInv.items[0] != "a") {
+        print("FAIL: template non-POD component was not restored\n")
         return 1
     }
-    if (!HasScript(docIds[1], ecs4::ecs4_hash(type<Door>))) {
-        print("FAIL: document script block was not attached\n")
+    if (!HasScript(ids[1], ecs4::ecs4_hash(type<Door>))) {
+        print("FAIL: template script block was not attached\n")
         return 1
     }
-    var docDoor = MakeRef(docIds[1], type<Door>)
-    if (!docDoor.open || docDoor.title != "front" || length(docDoor.tags) != 1) {
-        print("FAIL: document script block fields were not preserved\n")
+    var spawnedDoor = MakeRef(ids[1], type<Door>)
+    if (!spawnedDoor.open || spawnedDoor.title != "front" || length(spawnedDoor.tags) != 1) {
+        print("FAIL: template script block fields were not restored\n")
         return 1
     }
-    if (!HasPair(docIds[0], type<Likes>, docIds[1])) {
-        print("FAIL: document tag relationship was not spawned\n")
+    if (!HasPair(ids[0], type<Likes>, ids[1])) {
+        print("FAIL: template tag relationship was not restored\n")
         return 1
     }
-    var docOwns : Owns
-    if (!GetPair(docIds[0], type<Owns>, docIds[1], docOwns) || docOwns.count != 3) {
-        print("FAIL: document data relationship was not spawned\n")
+    var spawnedOwns : Owns
+    if (!GetPair(ids[0], type<Owns>, ids[1], spawnedOwns) || spawnedOwns.count != 3) {
+        print("FAIL: template data relationship was not restored\n")
         return 1
     }
 
-
-    // A hand-written document: the parent is listed after its child, indices still resolve.
+    // A hand-written template: the parent is listed after its child, indices still resolve.
     var manual = "version: u32 = 1\n"
     manual += "kind: string = \"scene\"\n"
-    manual += "nodes: OBJ[] = [\n"
-    manual += "  \{ parent: i32 = 1, components: OBJ[] = [ \{ type: string = \"Health\", value: OBJ = \{ hp: i32 = 5, max_hp: i32 = 6 \} \} ], scripts: OBJ[] = [] \},\n"
-    manual += "  \{ parent: i32 = -1, components: OBJ[] = [], scripts: OBJ[] = [] \}\n"
+    manual += "nodes: Node[] = [\n"
+    manual += "  \{ parent: i32 = 1, components: Component[] = [ \{ type: string = \"Health\", value: Health = \{ hp: i32 = 5, max_hp: i32 = 6 \} \} ], scripts: Script[] = [] \},\n"
+    manual += "  \{ parent: i32 = -1, components: Component[] = [], scripts: Script[] = [] \}\n"
     manual += "]\n"
-    manual += "relations: OBJ[] = []\n"
-    var manualDoc <- ecs4_doc::ParseDocument(manual)
-    var manualIds <- ecs4_doc::SpawnDocument(manualDoc)
+    manual += "relations: Relation[] = []\n"
+    var manualTpl <- ecs4_io::ReadTemplate(manual)
+    let manualIds <- ecs4::SpawnTemplate(manualTpl)
     if (length(manualIds) != 2 || ParentOf(manualIds[0]) != manualIds[1]) {
         print("FAIL: a parent after its child did not link\n")
         return 1
@@ -1389,6 +1379,7 @@ def main() : int {
         print("FAIL: hand-written component was not decoded\n")
         return 1
     }
+
     print("OK gen {genBefore} -> {ecs4::ecs_entity_generation(eid2)}\n")
     return 0
 }

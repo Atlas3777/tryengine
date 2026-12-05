@@ -852,70 +852,61 @@ struct EcsTemplateRelation {
 хвосту. `CaptureTemplate` собирает отношения, у которых цель внутри поддерева; внешние
 цели (asset/type) — следующий шаг.
 
-### 3.8 Слой документа: CF только как транспорт
+### 3.8 Текст сцены/префаба: CF только как транспорт
 
-ConfigFormat — не модель сцены. Сцена/префаб в памяти — `EcsDocument`; текст читает и
-пишет только `ecs4_doc.das`, единственный модуль, который требует ConfigFormat.
+ConfigFormat — не модель сцены. В памяти сцена и префаб — это `EcsTemplate` (план
+спавна). Текст читает и пишет только `ecs4_io.das`, единственный модуль, который требует
+ConfigFormat:
 
 ```
-EcsDocument
-  kind      : Scene | Prefab
-  name      : string                     // метаданные файла/редактора, не идентичность
-  nodes     : array<EcsDocNode?>         // pre-order
-  relations : array<EcsDocRelation?>     // плоский хвост
-EcsDocNode { parent : int; components : array<EcsDocValue?>; scripts : array<EcsDocValue?> }
-EcsDocValue { hash; name; saved : string; spawn : lambda<(var t; idx) : void> }
-EcsDocRelation { source; target; rel; name; saved : string; spawn : lambda<(var t; s; tgt) : void> }
+текст --ReadTemplate--> EcsTemplate --SpawnTemplate--> мир
+мир   --WriteTemplate--> текст
 ```
 
-* `saved` — уже сериализованный текст значения (поля компонента, блок скрипта, значение
-  пары). Его пишет `[Component]`/`[Script]`/`[Relationship]` через `ecs4_doc::WriteValue`,
-  поэтому запись документа ничего не пере-сериализует. Для тега `saved` пустой;
-* `spawn` держит типизированное значение и пишет его в `EcsTemplate`; парсинг текста
-  происходит один раз, при чтении, и спавн никогда не читает CF;
-* `EcsDocument` — это и есть объект сцены/префаба: `SpawnDocument`, `CaptureDocument`,
-  `WriteDocument`, `ParseDocument`. `EcsTemplate` остаётся чистым планом спавна и о
-  документе не знает;
-* `[Component]`, `[Script]`, `[Relationship]` в своём `[init]` регистрируют две стороны:
-  `read` (CF-узел → значение) и `snapshot` (живая сущность → значение). Отдельного
-  `[EcsTemplate]`-макроса по-прежнему нет.
+Отдельного объекта-документа нет: `EcsTemplate` — то, что держит рантайм и что получает
+читатель. `[Component]`, `[Script]` и `[Relationship]` в своём `[init]` регистрируют две
+стороны: `read` (CF-узел → значение в план) и `write` (живая сущность → текст значения).
+Тип остаётся на месте вызова, слой формата его не видит.
 
-Формат:
+Формат типизирован: узлы, блоки и цели имеют известные имена, а значение называет свою
+структуру.
 
 ```
 version: u32 = 1
 kind: string = "scene"
 name: string = "test"
-nodes: OBJ[] = [
+nodes: Node[] = [
     {
         parent: i32 = -1
-        components: OBJ[] = [
-            { type: string = "Transform", value: OBJ = { position: f32x3 = [1 2 3] } }
+        components: Component[] = [
+            { type: string = "Transform", value: Transform = { position: f32x3 = [1 2 3] } }
         ]
-        scripts: OBJ[] = [
-            { type: string = "Door", value: OBJ = { open: bool = true } }
+        scripts: Script[] = [
+            { type: string = "Door", value: Door = { open: bool = true } }
         ]
     }
 ]
-relations: OBJ[] = [
-    { source: i32 = 0, rel: string = "Owns", target: OBJ = { node: i32 = 1 },
-      value: OBJ = { count: i32 = 3 } }
+relations: Relation[] = [
+    { source: i32 = 0, rel: string = "Owns", target: NodeRef = { node: i32 = 1 },
+      value: Owns = { count: i32 = 3 } }
 ]
 ```
 
+* `Node`, `Component`, `Script`, `Relation` и `NodeRef` — известные типы формата;
+  `Transform`, `Door`, `Owns` — настоящие имена структур. Тип известен в точке
+  генерации, поэтому fallback-имена движка в файл не попадают;
+* тег-отношение не пишет `value` (в примере `Likes`);
 * `parent` — локальный индекс узла; читатель принимает индекс на любой узел, спавн всё
-  равно создаёт сущности до связывания `ChildOf`. Поэтому pre-order не обязателен для
-  чтения, но writer пишет его;
+  равно создаёт сущности до связывания `ChildOf`;
 * цель отношения — объект (`{ node: ... }`), чтобы `type`/`asset`/`external` добавлялись
   без смены формата;
-* компоненты в узле writer сортирует по имени, скрипты сохраняют порядок attach, ключи
-  объектов сортируются: один и тот же мир даёт один и тот же текст;
-* пустые массивы пишутся как `[]`; строки экранируются, `OBJ_DEPRECATED` нормализуется в
-  `OBJ`.
+* writer сортирует ключи объектов и блоки компонентов, сохраняет порядок attach скриптов,
+  экранирует строки; пустые массивы пишет как `[]`.
 
-Ограничения прототипа: поддерживаются только node-цели; незнакомый тип/отношение —
-`panic`; `transient`-компонентов ещё нет (в документ попадает всё зарегистрированное);
-`Entity`-поля в компонентах не сериализуются — ссылки только отношениями.
+Ограничения прототипа: только node-цели; незнакомый тип/отношение — `panic`;
+`transient`-компонентов ещё нет; `Entity`-поля не сериализуются (ссылки только
+отношениями); вложенное struct-поле внутри значения пока получает fallback-имя CF —
+для него нужен генератор writer'а по полям.
 
 ---
 
