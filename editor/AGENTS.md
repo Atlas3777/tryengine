@@ -73,9 +73,11 @@
   glTF-импортёр пишет суб-ассеты тем же `WriteMaterialConfig`. Меняется содержимое
   артефактов — поднимай `GltfImporter::GetVersion()`, иначе старые JSON-артефакты
   останутся на диске.
-- Материал в `data/` — файл без `.meta`/GUID. Его id — uid из sidecar-файла `<файл>.uid`
-  рядом с файлом (десятичное число; пишет редактор, хранится в git). Все файлы авторитетных
-  доменов регистрирует `AssetPipeline::BuildTreeFromDisk` (`AssetRegistry::RegisterAuthoritative`),
+- Авторитетный материал лежит в `game/data/materials` (игровые) или
+  `editor/assets/materials` (материалы инструментов редактора: `grid.mat`, `default.mat`) —
+  файл без `.meta`/GUID. Его id — uid из sidecar-файла `<файл>.uid` рядом с файлом
+  (десятичное число; пишет редактор, хранится в git). Все файлы авторитетных доменов
+  регистрирует `AssetPipeline::BuildTreeFromDisk` (`AssetRegistry::RegisterAuthoritative`),
   поэтому `ResolvePath` находит материал без ручной регистрации, а
   `AssetRegistry::RegisterAuthoritative` заводит `.uid` файлу, у которого его нет.
   `RegisterMaterialFile` / `ReloadMaterialFile` резолвят путь (fallback — регистрация) и грузят `.mat`;
@@ -149,16 +151,16 @@
   `@hide`, `@min`, `@max`, `@speed`, `@readonly` и `@asset = "kind:ext"`.
 - Asset picker задаётся аннотацией самого поля, а не типом значения:
   `@asset = "data:mat"` над обычным `string`. `kind` — домен хранения
-  (`engine`/`game`/`content`/`data`/`engine_shaders`/`game_shaders`), а не подпапка; `ext`
-  фильтрует всё дерево домена,
+  (`engine`/`game`/`content`/`data`/`engine_shaders`/`game_shaders`/`editor`), а не подпапка;
+  `ext` фильтрует всё дерево домена,
   поэтому сцены и префабы ищутся по всему `content`. Точка в `ext` необязательна:
   `data:mat` и `data:.mat` — одно и то же. Разбор аннотации — `tryengine/content/AssetKind`
   (`ParseAssetField` -> `AssetFieldInfo`), сам список — `tryeditor/panels/assets/AssetPicker`, который
   рисует input с кнопкой `...`. Отдельного реестра видов и привязки «имя компонента ->
   kind» нет; malformed-аннотация выводится текстом вместо виджета. Picker принимает
   несколько доменов (`domains`) и несколько расширений (`ext_keys`), поэтому текстуры
-  ищутся сразу в game и engine; `AssetPickerSelectionGuid` отдаёт guid импортируемого
-  ассета.
+  ищутся сразу в game и engine; материальный пикер добавляет `editor` (там лежат материалы
+  инструментов). `AssetPickerSelectionGuid` отдаёт guid импортируемого ассета.
 - Обёрток-структур (`MaterialRef`, `SceneRef`, `PrefabRef`) больше нет: ссылка на ассет —
   это id. `model.material` (`tryengine/ecs/Types`) — `uint64`, uid авторитетного `.mat`,
   ноль означает материал по умолчанию из артефакта меша. Поле помечено `@asset = "data:mat"`,
@@ -253,9 +255,10 @@
   `kStorageRoots` (`editor/include/editor/AssetPipeline.hpp`). Ассеты: `game/assets` и
   `engine_content/assets`, а также шейдеры в `game/shaders` и `engine_content/shaders` —
   `.meta` с guid, артефакты импорта (у шейдеров и у остальных ассетов они лежат в общем
-  `artifacts/` своего слоя). Авторитетные файлы: `game/content` (сцены, префабы) и
-  `game/data` (материалы и прочие атомы) — у них нет ни `.meta`, ни guid, ни артефактов,
-  дерево строится одним `AssetScanner::ScanDirectory` без конвейера импорта.
+  `artifacts/` своего слоя). Авторитетные файлы: `game/content` (сцены, префабы),
+  `game/data` (материалы и прочие атомы) и `editor/assets` (меши и прочее, что принадлежит
+  инструментам редактора) — у них нет ни `.meta`, ни guid, ни артефактов, дерево строится
+  одним `AssetScanner::ScanDirectory` без конвейера импорта.
   `shader_modules` — вообще не домен: модули не импортируются и в деревья не попадают.
 - Файл в asset-домене без зарегистрированного по расширению импортёра (README, служебный
   файл) — не ассет: конвейер его пропускает, а не считает битым ассетом. `.meta` без
@@ -268,7 +271,7 @@
   в кеше держит только индексы узлов, поэтому кеш не может пережить свои строки.
 - Файлового вотчера ещё нет (`FileWatcher` — заглушка): новые файлы появляются в деревьях
   только после `rebuild_asset_trees()` (кнопка Refresh в Asset Browser, обёртка
-  `RefreshAssetTrees()`), которая заново сканирует все шесть доменов. `int(StorageDomain)`
+  `RefreshAssetTrees()`), которая заново сканирует все семь доменов. `int(StorageDomain)`
   используется как индекс в скриптовых таблицах, поэтому новые домены добавляются только в
   конец перечисления.
 
@@ -387,14 +390,14 @@
   поэтому `AssetPipeline` регистрирует их как `PathId(путь)` (`RegisterEditorArtifactPaths`)
   из `res.artifacts`/штампа импорта, в том числе на старте без реимпорта. Без этой
   регистрации `Assets::RequestText` не находит путь и префаб-артефакт не спавнится.
-- `tryengine/world/Prefab.das` — единственный парсер/спавнер префаба. В файле нет `eid`,
-  `relationship` и других runtime-компонентов: хранятся только `localId` и `parentLocalId`
-  у узлов с родителем (корень поля не пишет), а `first_child`/`prev`/`next` выводятся из
-  порядка массива. Проверяются один корень,
-  уникальность `localId` и то, что родитель записан раньше ребёнка. `transform` в префабе
-  локальный; мировые TRS компонуются при компиляции и едут в шаблоне готовыми
-  компонентами (`_world`). `relationship` — одна структура `Relationship` на сущность,
-  а не четыре `Relationship_*` компонента: спавн пишет её одним `set_direct_at`.
+- `tryengine/world/Prefab.das` — единственный парсер/спавнер префаба. Формат — текст
+  `EcsIO::ReadTemplate` (`version: u32 = 2`, `nodes: Node[]`), в узле нет `eid`,
+  `relationship` и других runtime-компонентов: пишутся `parent: i32` (индекс узла в массиве,
+  у корня поля нет) и `components: Component[]`, а `first_child`/`prev`/`next` выводятся из
+  порядка массива. Проверяется, что родитель записан раньше ребёнка. `transform` в префабе
+  локальный; мировые TRS компонуются при компиляции и едут в шаблоне готовыми компонентами
+  (`_world`). `relationship` — одна структура `Relationship` на сущность, а не четыре
+  `Relationship_*` компонента: спавн пишет её одним `set_direct_at`.
 - Формат сцены хранит только авторские компоненты и `parentLocalId` — индекс сущности в
   массиве `entities`, как в префабе; корневая сущность поля не пишет, и его отсутствие
   означает корень. `eid` не пишется (DECS всё равно выдаёт новый при
@@ -555,10 +558,10 @@
   после спавна, без прохода. Сцена после `commit()` зовёт `UpdateWorldTransforms()` сама:
   редактор грузит сцену уже после `EngineUpdate`, иначе дети один кадр показывались бы в
   локальных позах.
-- Формат префаба — `version: u32 = 7`, трансформ узла пишется как `transform: Transform = {
-  position: ..., rotation: ..., scale: ... }`, внешность — `model: ModelRender = { mesh: ...,
-  material: 0ul }` (uid авторитетного материала, ноль — дефолт меша). Импортёр glTF (`GetVersion() == 13`) пишет тот же формат и
-  печёт материал по умолчанию в шапку меш-артефакта, поэтому старые артефакты
+- Формат префаба — `EcsIO::TEMPLATE_VERSION` (`version: u32 = 2`), узел несёт
+  `components: Component[]` с `Tag`, `Transform` и `ModelRender` (uid авторитетного материала,
+  ноль — дефолт меша). Импортёр glTF (`GetVersion() == 14`) пишет префаб-артефакт в том же
+  формате и печёт материал по умолчанию в шапку меш-артефакта, поэтому старые артефакты
   переимпортируются. `Prefab::BuildPrefabTextFromEntity` обнуляет `transform.position`
   корня, rotation/scale сохраняет.
 - Профиль прохода на 10 000 сущностях (JIT): скан двумя `query` ~0.08 µs/сущность, обход с
@@ -722,7 +725,7 @@
 
 - Панель — `editor/daslang/panels/scene/ProBuilder.das`. Инструмент — режим вьюпорта: `B` включает/выключает,
   `Esc` снимает; в Play он принудительно выключается из `EditorUpdate`.
-- **Размер коробки не в `Transform.scale`.** Unit-куб `game/data/meshes/unit_box.mesh`
+- **Размер коробки не в `Transform.scale`.** Unit-куб `editor/assets/meshes/unit_box.mesh`
   (MeshBinary v4, 24 вершины, 36 индексов, позиции в `[-0.5, 0.5]`) масштабируется
   компонентом `meshScale : MeshScale` (`scale : float3` в `Types.das`). `Render.das` умножает
   его на `_world.scale` при сборке матрицы отрисовки, поэтому `Transform` остаётся позой
@@ -757,7 +760,7 @@
   один клик и ставил бы коробку, и выбирал/тянул объект за ней. Порядок в `DrawEditor` важен:
   `DrawProBuilder` → `DrawSceneViewPort` → `UpdateProBuilderPlacement`; `DrawEditor` идёт из
   `ImGuiPass::Collect`, а `PickingPass` собирается позже.
-- Материал — `game/data/materials/grid.mat`, шейдер — `engine_content/shaders/
+- Материал — `editor/assets/materials/grid.mat`, шейдер — `engine_content/shaders/
   GridMaterial.slang` (обязательный `.meta` с guid; шейдер импортируется на старте редактора).
   Вершинный путь и push constants он берёт из `engine.geometry` / `engine.opaque`, а не
   копирует из `Standard.slang`.
@@ -768,12 +771,46 @@
   1 м имеет видимые верхнюю/нижнюю линии, хотя промежуточной горизонтальной клетки у неё нет.
   Параметры `albedo_color`, `line_color`, `cell_size`, `line_width` редактируются панелью
   Material.
-- Меш лежит в `data`, а не в `assets`: это авторитетный файл без импортёра, id — его uid
-  (`game/data/meshes/unit_box.mesh.uid`). Пересоздать его —
-  `python3 tools/agent/make-unit-box.py`; файл коммитится, потому что авторитетный домен не
-  импортируется. Меняешь `MeshVersion` — обнови и скрипт.
+- Меш лежит в `editor/assets`, а не в `assets` и не в `game/data`: это авторитетный файл
+  без импортёра, но принадлежит инструменту редактора. id — uid из sidecar
+  (`editor/assets/meshes/unit_box.mesh.uid`). Все меши кита пересоздаёт
+  `python3 tools/agent/make-primitives.py`; файлы коммитятся, потому что авторитетный домен
+  не импортируется. Проверка без GUI — `tools/agent/mesh-probe.sh`. Меняешь `MeshVersion` —
+  обнови скрипт и probe.
 - Прогрев ассетов — `ProBuilderStart()` из `EditorStart`, не `[init]`: module init выполняется
   и под CLI-гейтом, где нативные биндинги `tryResources` не имеют `TryengineContext`.
 - `MeshScale` — сохраняемый компонент, поэтому старые сцены без него читаются (коробки с
   `Transform.scale` продолжают работать), а новые сцены требуют пересборки `script_pak` для
   `game_client`: редактор грузит `Render.das` из исходников, игра — из пака.
+
+
+## Меши и примитивы: политика
+
+- Меш — это геометрия, а не композиция. Импортированная модель живёт в `game/assets`/`.glb`
+  (`.meta` + артефакты), авторский меш — авторитетный файл без импортёра, id — uid из
+  `<файл>.uid`. Авторский меш кладётся туда, кому он принадлежит: игровые меши — в
+  `game/data/meshes`, меши инструментов редактора — в `editor/assets/meshes` (новый домен
+  `StorageDomain.Editor`, тот же scan, что у `Content`/`Data`).
+- `editor/assets` не является asset-доменом: у файлов нет `.meta`, импортёр их не трогает, а
+  `RegisterAuthoritative` заводит `.uid` при первом сканировании. Сцены адресуют меш uid,
+  поэтому перенос файла вместе с `.uid` id сохраняет; сборка пака находит его через
+  `ReadAssetBytes` по uid, как любой авторитетный ресурс.
+- Кит примитивов — `editor/daslang/panels/scene/Primitives.das`: куб, сфера, капсула,
+  цилиндр, плоскость. Меши — unit-размера в `editor/assets/meshes` (куб 1 м, сфера диаметром
+  1 м, капсула 1x2 м, цилиндр 1x1 м, плоскость 1x1 м), материал —
+  `editor/assets/materials/default.mat`. Создание даёт обычную сущность `Tag` + `Transform` +
+  `ModelRender` (+ коллайдер) и пишется в историю. Вход — верхнее меню **Create** (Cube,
+  Sphere, Capsule, Cylinder, Plane, Point Light); отдельной панели у кита нет. Пункт меню
+  ставит примитив в центре вьюпорта на полу, поднимая его на половину высоты.
+- Пустой/новый сцен (`Scene::Create`) получает `Point Light` в `Editor.OnSceneLoaded`:
+  пустая сцена иначе рендерится без света, пока автор не добавит его руками.
+- Инспектор для `ModelRender` показывает производные данные меша: путь, маску атрибутов
+  (`DescribeMeshAttributes(GetMeshAttributeFlags(...))`) и материал по умолчанию из шапки
+  артефакта. Поле `mesh` остаётся uid: по маске видно, какой материал можно повесить
+  (фильтрация пикера — `MaterialCompat`).
+- Префаб-артефакт glTF (`artifacts/editor/<guid>/11`) — это текст `EcsIO::ReadTemplate`, а не
+  старый формат `localId/tag/model`. Версия — `EcsIO::TEMPLATE_VERSION` (2), записывается
+  `components[]` с `Tag`/`Transform`/`ModelRender`; C++-зеркало — `kPrefabTemplateVersion` в
+  `GltfImporter.cpp`. Меняешь шаблон — поднимай обе константы и `GltfImporter::GetVersion()`
+  (сейчас 14), иначе drag&drop модели в вьюпорт читает пустой план; `tools/tests/prefab_version.das`
+  держит версию, `tools/agent/gltf-probe.sh` — импорт без GUI.

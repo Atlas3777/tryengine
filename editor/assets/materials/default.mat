@@ -1,0 +1,9 @@
+name: string = "Default"
+shader: u64 = 13732156250205846749
+params: Params = {
+	albedo_color: f32x4 = [0.78 0.78 0.8 1]
+	roughness: f32 = 0.6
+	metallic: f32 = 0
+}
+textures: Textures = {
+}

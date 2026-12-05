@@ -66,14 +66,14 @@ def ResetMouse(){
 // camera looks along its local +Y with +Z up (see Mover and GetEditorCamera), so the
 // ray is built in that basis. When the camera looks above the horizon there is no
 // ground hit; spawn a bit in front of the camera instead of failing the drop.
-def private GetViewportDropPoint() : float3 {
+def private DropPointAt(viewport_pos : float2; viewport_size : float2) : float3 {
     var origin = float3(0.0f, 0.0f, 0.0f)
     var direction = float3(0.0f, 1.0f, 0.0f)
 
     query() $(world : WorldTransform; camera : Camera; editorCameraTag : EditorCameraTag) {
-        let size = float2(max(scene_viewport_size.x, 1.0f), max(scene_viewport_size.y, 1.0f))
-        let ndc_x = scene_viewport_mouse.pos.x / size.x * 2.0f - 1.0f
-        let ndc_y = 1.0f - scene_viewport_mouse.pos.y / size.y * 2.0f
+        let size = float2(max(viewport_size.x, 1.0f), max(viewport_size.y, 1.0f))
+        let ndc_x = viewport_pos.x / size.x * 2.0f - 1.0f
+        let ndc_y = 1.0f - viewport_pos.y / size.y * 2.0f
         let half_tan = tan(radians(camera.fov) * 0.5f)
 
         let forward = quat_mul_vec(world.rotation, float3(0.0f, 1.0f, 0.0f))
@@ -91,6 +91,26 @@ def private GetViewportDropPoint() : float3 {
         }
     }
     return origin + direction * 10.0f
+}
+
+//! Ground point under the cursor, used by drag&drop and by the primitive kit.
+def public GetViewportDropPoint() : float3 {
+    return DropPointAt(scene_viewport_mouse.pos, scene_viewport_size)
+}
+
+//! Ground point at the centre of the scene viewport. Tools that create an object from a
+//! panel button have no meaningful cursor position in the image, so they place it in front
+//! of the editor camera instead of at its last hover point.
+def public GetViewportCenterDropPoint() : float3 {
+    return DropPointAt(scene_viewport_size * 0.5f, scene_viewport_size)
+}
+
+//! Same centre point, clamped to the Z=0 floor. The primitive kit always builds on the
+//! ground: with a horizontal view the centre ray has no floor hit and `DropPointAt` returns
+//! a point at camera height, which would leave a new cube floating in the air.
+def public GetViewportCenterGroundPoint() : float3 {
+    let point = GetViewportCenterDropPoint()
+    return float3(point.x, point.y, 0.0f)
 }
 
 [async] def private SpawnDroppedPrefab(path : string; position : float3) : void {

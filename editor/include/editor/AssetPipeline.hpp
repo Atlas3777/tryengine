@@ -29,6 +29,11 @@ enum class StorageDomain : uint8_t {
     Data = 3,
     EngineShaders = 4,
     GameShaders = 5,
+    // Editor-owned authoritative assets: meshes and materials that belong to the editing
+    // tools, not to the game content. Same rules as `Data` (no .meta, no artifacts, id is
+    // the uid from `<file>.uid`), but the root lives outside the game so a level authoring
+    // tool does not put its own primitives into the shipped game directory.
+    Editor = 6,
 };
 
 // Ассеты (engine/game assets и shaders): у файла есть .meta с guid и артефакт импорта, на
@@ -53,6 +58,7 @@ inline constexpr StorageRoot kStorageRoots[] = {
     {StorageDomain::GameShaders, "game/shaders", "game/artifacts"},
     {StorageDomain::Content, "game/content", nullptr},  // префабы и сцены: композиции
     {StorageDomain::Data, "game/data", nullptr},        // атомы: материалы и прочее
+    {StorageDomain::Editor, "editor/assets", nullptr},  // ассеты инструментов редактора
 };
 
 // Корень домена. Таблица выше — единственное место, где домен связан с каталогом.
@@ -176,6 +182,7 @@ private:
     UiTree game_shaders_tree_{strings_};
     UiTree content_tree_{strings_};
     UiTree data_tree_{strings_};
+    UiTree editor_tree_{strings_};
 
     std::mutex pending_mutex_;
     eastl::vector<TreeCommand> pending_;

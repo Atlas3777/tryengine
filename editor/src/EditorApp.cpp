@@ -89,8 +89,8 @@ void EditorApp::Init() {
 
     editor_ = std::make_unique<Editor>(*engine_, *vulkan_device_);
 
-    // Авторитетные корни (game/content, game/data) — одно сканирование диска: у их файлов
-    // нет ни .meta, ни guid, ни артефактов, конвейер импорта им не нужен.
+    // Авторитетные корни (game/content, game/data, editor/assets) — одно сканирование диска:
+    // у их файлов нет ни .meta, ни guid, ни артефактов, конвейер импорта им не нужен.
     editor_->GetAssetSourceDatabase().BuildAuthoritativeTrees();
 
     auto script_config = GetEditorScriptConfig(*engine_, *editor_);

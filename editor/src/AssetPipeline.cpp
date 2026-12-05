@@ -47,6 +47,8 @@ UiTree& AssetPipeline::Tree(StorageDomain domain) {
             return content_tree_;
         case StorageDomain::Data:
             return data_tree_;
+        case StorageDomain::Editor:
+            return editor_tree_;
     }
     return engine_tree_;
 }
@@ -94,6 +96,7 @@ void AssetPipeline::BuildTreeFromDisk(StorageDomain domain) {
 void AssetPipeline::BuildAuthoritativeTrees() {
     BuildTreeFromDisk(StorageDomain::Content);
     BuildTreeFromDisk(StorageDomain::Data);
+    BuildTreeFromDisk(StorageDomain::Editor);
 }
 
 void AssetPipeline::RebuildTrees() {
@@ -767,8 +770,8 @@ eastl::vector<uint64_t> AssetPipeline::ApplyPendingTreeChanges() {
 }
 
 bool AssetPipeline::LocateFolder(eastl::string_view path, UiTree*& tree, uint32_t& idx) {
-    for (UiTree* t :
-         {&engine_tree_, &engine_shaders_tree_, &game_tree_, &game_shaders_tree_, &content_tree_, &data_tree_}) {
+    for (UiTree* t : {&engine_tree_, &engine_shaders_tree_, &game_tree_, &game_shaders_tree_, &content_tree_,
+                      &data_tree_, &editor_tree_}) {
         const uint32_t i = t->FindFolder(path);
         if (i != kNoFolder) {
             tree = t;

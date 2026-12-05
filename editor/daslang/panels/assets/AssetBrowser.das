@@ -122,7 +122,10 @@ def public SelectAssetPath(path : string) : bool {
     if (SelectInDomain(StorageDomain.EngineShaders, path)) {
         return true
     }
-    return SelectInDomain(StorageDomain.GameShaders, path)
+    if (SelectInDomain(StorageDomain.GameShaders, path)) {
+        return true
+    }
+    return SelectInDomain(StorageDomain.Editor, path)
 }
 
 def private SelectInDomain(domain : StorageDomain; path : string) : bool {
@@ -233,6 +236,8 @@ def private DrawRootSelector() {
     DrawDomainButton(StorageDomain.GameShaders, "Game Shaders")
     same_line()
     DrawDomainButton(StorageDomain.EngineShaders, "Engine Shaders")
+    same_line()
+    DrawDomainButton(StorageDomain.Editor, "Editor")
 
     // Полная пересборка деревьев: пока нет файлового вотчера, новые файлы видны только так.
     if (button(BT_REFRESH_TREE, (text = "Refresh"))) {

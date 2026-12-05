@@ -29,6 +29,7 @@ require tryeditor/panels/debug/ProfilerWindow
 require tryeditor/panels/debug/LogWindow
 require tryeditor/panels/scene/Gizmo
 require tryeditor/panels/scene/ProBuilder
+require tryeditor/panels/scene/Primitives
 require tryeditor/panels/debug/ColliderDebug
 require tryeditor/panels/debug/DebugRender
 require tryeditor/core/EditorActions
@@ -137,6 +138,28 @@ def DrawMainMenu() {
             if (menu_label(EDIT_DELETE_ITEM, (text = "Delete Entity", shortcut = "Del",
                                               enabled = CanModifySelection()))) {
                 DeleteCommand()
+            }
+        }
+
+        menu(CREATE_MENU, (text = "Create", enabled = true)) {
+            if (menu_label(CREATE_CUBE, (text = "Cube"))) {
+                Primitives::CreateCube()
+            }
+            if (menu_label(CREATE_SPHERE, (text = "Sphere"))) {
+                Primitives::CreateSphere()
+            }
+            if (menu_label(CREATE_CAPSULE, (text = "Capsule"))) {
+                Primitives::CreateCapsule()
+            }
+            if (menu_label(CREATE_CYLINDER, (text = "Cylinder"))) {
+                Primitives::CreateCylinder()
+            }
+            if (menu_label(CREATE_PLANE, (text = "Plane"))) {
+                Primitives::CreatePlane()
+            }
+            separator(CREATE_SEP_1)
+            if (menu_label(CREATE_LIGHT, (text = "Point Light"))) {
+                Primitives::CreatePointLight()
             }
         }
 

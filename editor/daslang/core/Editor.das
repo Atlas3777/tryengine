@@ -9,6 +9,7 @@ require tryeditor/core/EditorHotkeys
 require tryeditor/panels/scene/Hierarchy
 require tryeditor/panels/scene/Gizmo
 require tryeditor/panels/scene/ProBuilder
+require tryeditor/panels/scene/Primitives
 
 require trygame/Game
 
@@ -74,6 +75,17 @@ def private OnSceneLoaded(name : string; path : string; empty : bool) {
                          float3(1.0f, 1.0f, 1.0f))
     EcsSet(eid, EditorCameraTag())
     EcsSet(eid, Camera())
+
+    // A new level starts with light: an empty scene has no authored light, so every surface
+    // would render unlit until the author adds one. The light is ordinary scene content and
+    // is saved with the scene like any other entity.
+    if (empty) {
+        let light = Spawn()
+        EcsSet(light, Tag(value = "Default Light"))
+        ApplyEntityTransform(light, float3(3.0f, -4.0f, 4.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
+                             float3(1.0f, 1.0f, 1.0f))
+        EcsSet(light, PointLight(color = float3(1.0f, 0.96f, 0.9f), intensity = 1.5f, radius = 20.0f))
+    }
 }
 
 def private OnSceneUnloaded() {
@@ -103,6 +115,7 @@ def EditorStart(){
     RegisterSceneUnloadedListener(@@OnSceneUnloaded)
     LoadEmptyScene()
     ProBuilderStart()
+    PrimitivesStart()
 }
 
 [export, profile]
@@ -121,8 +134,10 @@ def EditorUpdate(){
     ProcessHotkeys()
     ProcessGizmoHotkeys()
     ProcessProBuilderHotkeys()
+    UpdatePrimitives()
     if (is_playing) {
         StopProBuilder()
+        StopPrimitives()
     }
     Move(TimeDelta(editor_clock))
     // The gizmo state is built before the frame is rendered; interaction happens later in

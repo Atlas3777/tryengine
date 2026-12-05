@@ -6,7 +6,7 @@ module ProBuilder shared public
 //! ProBuilder-like box tool for the scene viewport.
 //!
 //! A box is an ordinary entity: a unit-cube mesh, the grid material
-//! (`data/materials/grid.mat`, one-metre cells on the faces), a `MeshScale` component that
+//! (`editor/assets/materials/grid.mat`, one-metre cells on the faces), a `MeshScale` component that
 //! holds the box dimensions and, when "Add box collider" is on, a `BoxCollider` sized to the
 //! same dimensions. The dimensions live in `MeshScale`, not in `Transform.scale`: the
 //! transform stays the object pose (position/rotation/scale), so moving, rotating or scaling
@@ -54,9 +54,10 @@ require imgui/imgui_containers_builtin
 require imgui/imgui_boost_v2
 
 // A unit box centred at the origin (24 vertices, 36 indices, MeshBinary v4). Positions are
-// in [-0.5, 0.5], so `MeshScale.scale` is exactly the box size in metres.
-let private UNIT_BOX_PATH : string = "data/meshes/unit_box.mesh"
-let private GRID_MATERIAL_PATH : string = "game/data/materials/grid.mat"
+// in [-0.5, 0.5], so `MeshScale.scale` is exactly the box size in metres. It is an editor
+// asset: the box is the tool's primitive, not game content.
+let private UNIT_BOX_PATH : string = "editor/assets/meshes/unit_box.mesh"
+let private GRID_MATERIAL_PATH : string = "editor/assets/materials/grid.mat"
 
 //! The component stores the authored uid, not the path; the tool only knows the path.
 def private GridMaterialId() : uint64 {
@@ -125,7 +126,7 @@ var private g_has_pending : bool = false
 def public ProBuilderStart() {
     let mesh_id = Assets::IdOf(UNIT_BOX_PATH)
     if (mesh_id == 0ul) {
-        LogError("mesh '{UNIT_BOX_PATH}' is not registered; check game/data/meshes/unit_box.mesh")
+        LogError("mesh '{UNIT_BOX_PATH}' is not registered; check editor/assets/meshes/unit_box.mesh")
         return
     }
     let refs = Model::Resolve(mesh_id, GridMaterialId())

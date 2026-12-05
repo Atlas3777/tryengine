@@ -82,7 +82,7 @@ def main() : int {
     RenderPreview("game/assets/fonts/GoogleSans-VariableFont_GRAD,opsz,wght.ttf", ".ttf", 0ul, 2)
     RenderPreview("game/assets/lance.glb", ".glb", 0ul, 2)
     RenderPreview("engine_content/shaders/Standard.slang", ".slang", 0ul, 3)
-    RenderPreview("game/data/materials/grid.mat", ".mat", 0ul, 2)
+    RenderPreview("editor/assets/materials/grid.mat", ".mat", 0ul, 2)
     RenderPreview("game/content/new_scene.scene", ".scene", 0ul, 2)
     RenderPreview("game/content/box.prefab", ".prefab", 0ul, 2)
     RenderPreview("README.md", ".md", 0ul, 2)

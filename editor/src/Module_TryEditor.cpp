@@ -24,7 +24,8 @@
 #include "engine/resources/ResourceManager.hpp"
 
 // Биндинг домена дерева — ДО using namespace das (иначе коллизии имён)
-DAS_BASE_BIND_ENUM(tryeditor::StorageDomain, StorageDomain, Engine, Game, Content, Data, EngineShaders, GameShaders)
+DAS_BASE_BIND_ENUM(tryeditor::StorageDomain, StorageDomain, Engine, Game, Content, Data, EngineShaders, GameShaders,
+                   Editor)
 
 // Ось импорта glTF. Имя значения — это то, что пишется в `.meta` (`string(enum)` в daslang) и
 // что показывает комбо панели Import Settings: форма перебирает значения через `each(t)`.

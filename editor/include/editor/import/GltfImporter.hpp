@@ -51,7 +51,9 @@ public:
         // 11: версия самого префаб-артефакта поднята до 6 (в 10 она осталась 5).
         // 12: `model.material` — строка, а не обёртка `MaterialRef`; версия префаба 7.
         // 13: корни модели поворачиваются в Z-up движка по `settings.up_axis`.
-        return 13;
+        // 14: префаб-артефакт пишется в формате ECS-шаблона (`EcsIO::TEMPLATE_VERSION` = 2):
+        //     `components[]` с `Tag`/`Transform`/`ModelRender`, а не старый `localId/tag/model`.
+        return 14;
     }
 
     [[nodiscard]] tryengine::async::Task<ImportResult> Import(ImportContext ctx) const override;

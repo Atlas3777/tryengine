@@ -576,6 +576,8 @@ Conventional стиле на английском языке.
   (файловый sink, кольца журнала, фильтр и Clear без GUI), `shader-probe.sh` (компиляция
   шейдеров и их модулей через настоящий `ShaderCompilerSystem`, без GUI), `gltf-probe.sh`
   (поворот корней модели в Z-up и `.meta` модели через кодек импортёра, без GUI),
+  `mesh-probe.sh` (заголовок, границы, индексы и намотка committed примитивов
+  `editor/assets/meshes` через `MeshBinary::Unpack`, без GUI),
   `raycast-probe.sh` (луч по настоящему `PhysicsWorld`: геометрия попадания, сенсоры,
   игнор-тело и привязка `RaycastHit`, без GUI),
   `script-reload-probe.sh` (настоящий `ScriptSystem`: `@live`, хуки, клоки и `is_reload()`

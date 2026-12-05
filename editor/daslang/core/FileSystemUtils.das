@@ -25,12 +25,14 @@ struct FilesQuery {
 // Ни строк в ключе, ни аллокаций на попадание в кеш.
 var private g_query_cache : array<table<uint64; FilesQuery>>
 
+//! Supported storage domains the editor shows as asset trees. `Editor` holds the tools' own
+//! authoritative assets and is appended last so existing domain numbers do not move.
 [init]
 def private InitQueryCache() {
-    resize(g_query_cache, 6)  // engine, game, content, data, engine shaders, game shaders
+    resize(g_query_cache, 7)  // engine, game, content, data, engine shaders, game shaders, editor
 }
 
-// kind — это домен хранения (engine/game/content/data/engine_shaders/game_shaders), а не
+// kind — это домен хранения (engine/game/content/data/engine_shaders/game_shaders/editor), а не
 // подпапка. Фильтр по расширению применяется ко всем папкам домена, поэтому сцены и префабы
 // ищутся по всему content, а не только в content/scenes.
 def public AssetDomainOfKind(kind : string) : StorageDomain {
@@ -44,6 +46,8 @@ def public AssetDomainOfKind(kind : string) : StorageDomain {
         return StorageDomain.EngineShaders
     } elif (kind == "game_shaders") {
         return StorageDomain.GameShaders
+    } elif (kind == "editor") {
+        return StorageDomain.Editor
     }
     return StorageDomain.Data
 }

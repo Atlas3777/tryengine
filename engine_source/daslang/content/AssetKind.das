@@ -35,7 +35,7 @@ def public IsAssetKind(kind : string) : bool {
     if (kind == "engine_shaders" || kind == "game_shaders") {
         return true
     }
-    return kind == "engine" || kind == "game" || kind == "content" || kind == "data"
+    return kind == "engine" || kind == "game" || kind == "content" || kind == "data" || kind == "editor"
 }
 
 //! Finds and validates the `@asset` annotation in an apply-collected annotation list.
@@ -70,7 +70,7 @@ def public ParseAssetField(annotations : array<tuple<name : string; data : RttiV
         info.ext = ext
 
         if (!IsAssetKind(info.kind)) {
-            info.error = "@asset kind must be engine, game, content, data, engine_shaders or game_shaders"
+            info.error = "@asset kind must be engine, game, content, data, editor, engine_shaders or game_shaders"
             return info
         }
         return info

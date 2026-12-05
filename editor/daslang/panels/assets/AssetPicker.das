@@ -82,6 +82,11 @@ def public OpenAssetPicker(info : AssetFieldInfo; display_name : string; current
 
     var domains : array<StorageDomain>
     domains |> push(AssetDomainOfKind(info.kind))
+    // Materials live in both the game's data root and the editor's tool root; a material
+    // field must offer either.
+    if (info.ext == ".mat") {
+        domains |> push(StorageDomain.Editor)
+    }
     var ext_keys : array<uint64>
     ext_keys |> push(asset_ext_key(info.ext))
     OpenPicker(display_name, owner_key, current_ref, domains, ext_keys, mesh_guid, filter_materials)

@@ -483,18 +483,20 @@ void ApplyUpAxis(ModelAssetMap& map, GltfUpAxis axis) {
 // ---------------------------------------------------------------------------
 // Prefab-ready view of a model (editor artifact only).
 //
-// A prefab is a flat pre-order list of nodes with local transforms: the
-// spawner composes parent rotation/scale/translation itself. The list lives in
-// artifacts/editor and is never packed; the game spawns prefabs, not glTF nodes.
+// The artifact is the same text `EcsIO::ReadTemplate` consumes: a versioned flat node list
+// where every node carries `components: Component[]`. A prefab is a flat pre-order list of
+// nodes with local transforms; the spawner composes parent rotation/scale/translation itself.
+// The list lives in artifacts/editor and is never packed; the game spawns prefabs, not glTF
+// nodes.
 // ---------------------------------------------------------------------------
 
 constexpr uint32_t kPrefabRootParent = 0xFFFFFFFFu;
-// Должно совпадать с `PREFAB_VERSION` в `engine_source/daslang/world/Prefab.das`.
-// В 6 узлы несут `model` (гид меша плюс оверрайд материала) вместо `meshGuid`/`materialRef`.
-constexpr uint32_t kPrefabVersion = 7u;
+// Mirrors `EcsIO::TEMPLATE_VERSION` in `engine_source/daslang/ecs/EcsIO.das` and the text
+// `EcsIO::WriteTemplate` produces. `tools/tests/prefab_version.das` pins the das side, so a
+// bump on either side fails the suite instead of silently producing an unreadable model drop.
+constexpr uint32_t kPrefabTemplateVersion = 2u;
 
 struct PrefabFlatNode {
-    uint32_t local_id = 0;
     uint32_t parent_local_id = kPrefabRootParent;
     int32_t node_index = -1;  // -1 for the synthetic root
 };
@@ -521,7 +523,6 @@ void FlattenModelNodes(const ModelAssetMap& map, eastl::vector<PrefabFlatNode>& 
         const ModelNodeData& node = map.nodes[static_cast<size_t>(node_index)];
         const uint32_t local_id = static_cast<uint32_t>(out.size());
         PrefabFlatNode flat;
-        flat.local_id = local_id;
         flat.parent_local_id = parent_local;
         flat.node_index = node_index;
         out.push_back(flat);
@@ -534,7 +535,6 @@ void FlattenModelNodes(const ModelAssetMap& map, eastl::vector<PrefabFlatNode>& 
         visit(visit, roots[0], kPrefabRootParent);
     } else {
         PrefabFlatNode root;
-        root.local_id = 0;
         root.parent_local_id = kPrefabRootParent;
         root.node_index = -1;
         out.push_back(root);
@@ -585,10 +585,10 @@ eastl::string BuildPrefabText(const ModelAssetMap& map, eastl::string_view asset
     ConfigArray nodes;
     for (const PrefabFlatNode& node : flat) {
         ConfigObject node_obj;
-        node_obj.fields.push_back(MakePrefabField("localId", "u32", ConfigValue(node.local_id)));
         // Корень не имеет родителя, поэтому поле для него не пишется.
         if (node.parent_local_id != kPrefabRootParent)
-            node_obj.fields.push_back(MakePrefabField("parentLocalId", "u32", ConfigValue(node.parent_local_id)));
+            node_obj.fields.push_back(
+                MakePrefabField("parent", "i32", ConfigValue(static_cast<int32_t>(node.parent_local_id))));
 
         tryengine::Transform local_transform;
         eastl::string tag;
@@ -602,7 +602,14 @@ eastl::string BuildPrefabText(const ModelAssetMap& map, eastl::string_view asset
             tag = stem_string;
         }
 
-        node_obj.fields.push_back(MakeStringField("tag", eastl::move(tag)));
+        ConfigArray components;
+
+        // A node name is authored data: the editor shows it in the Hierarchy and the scene
+        // keeps it, so the model drop produces a tagged tree instead of anonymous nodes.
+        ConfigObject tag_obj;
+        tag_obj.fields.push_back(MakeStringField("value", eastl::move(tag)));
+        components.elements.push_back(
+            MakePrefabField("Tag", "Tag", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(tag_obj)))));
 
         ConfigObject transform;
         transform.fields.push_back(
@@ -616,29 +623,34 @@ eastl::string BuildPrefabText(const ModelAssetMap& map, eastl::string_view asset
         transform.fields.push_back(MakePrefabField(
             "scale", "f32x3",
             ConfigValue(ConfigFloat3{local_transform.scale.x, local_transform.scale.y, local_transform.scale.z})));
-        node_obj.fields.push_back(MakePrefabField(
-            "transform", "Transform", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(transform)))));
+        components.elements.push_back(MakePrefabField(
+            "Transform", "Transform", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(transform)))));
 
         // `ModelRender`: гид меша и пустой оверрайд. Материал по умолчанию приходит из
-        // артефакта меша, поэтому префаб не несёт производных данных. `material` —
-        // авторитетный путь строкой; `@asset = "data:mat"` рисует для него picker.
+        // артефакта меша, поэтому префаб не несёт производных данных. `material` — uid
+        // авторитетного `.mat`, ноль означает «по умолчанию»; поле не пишется, потому что
+        // ноль и есть дефолт типа.
         if (mesh_id != 0) {
             ConfigObject model;
             model.fields.push_back(MakePrefabField("mesh", "u64", ConfigValue(mesh_id)));
-            model.fields.push_back(MakeStringField("material", ""));
-            node_obj.fields.push_back(MakePrefabField(
-                "model", "ModelRender", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(model)))));
+            components.elements.push_back(MakePrefabField(
+                "ModelRender", "ModelRender", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(model)))));
         }
 
+        node_obj.fields.push_back(MakePrefabField(
+            "components", "Component[]", ConfigValue(eastl::make_unique<ConfigArray>(eastl::move(components)))));
+
         nodes.elements.push_back(
-            MakePrefabField("", "PrefabNode", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(node_obj)))));
+            MakePrefabField("", "Node", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(node_obj)))));
     }
 
     ConfigObject root;
-    root.fields.push_back(MakePrefabField("version", "u32", ConfigValue(kPrefabVersion)));
+    root.fields.push_back(MakePrefabField("version", "u32", ConfigValue(kPrefabTemplateVersion)));
+    root.fields.push_back(MakeStringField("kind", "prefab"));
     root.fields.push_back(MakeStringField("name", stem_string));
     root.fields.push_back(
-        MakePrefabField("nodes", "PrefabNode[]", ConfigValue(eastl::make_unique<ConfigArray>(eastl::move(nodes)))));
+        MakePrefabField("nodes", "Node[]", ConfigValue(eastl::make_unique<ConfigArray>(eastl::move(nodes)))));
+    root.fields.push_back(MakePrefabField("relations", "Relation[]", ConfigValue(eastl::make_unique<ConfigArray>())));
 
     return WriteConfig(root);
 }

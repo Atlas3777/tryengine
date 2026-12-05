@@ -30,14 +30,18 @@ let public NOT_MESH : uint = 0xFFFFFFFEu
 
 var private g_required : table<string; uint>
 var private g_revision : uint64 = 0ul
+var private g_editor_revision : uint64 = 0ul
 var private g_generation : uint64 = 0ul
 
 def private EnsureCache() {
+    // Both authoritative material roots: game data and the editor's own tool materials.
     let revision = get_tree_revision(StorageDomain.Data)
+    let editor_revision = get_tree_revision(StorageDomain.Editor)
     let generation = AssetReimportGeneration()
-    if (revision != g_revision || generation != g_generation) {
+    if (revision != g_revision || editor_revision != g_editor_revision || generation != g_generation) {
         clear(g_required)
         g_revision = revision
+        g_editor_revision = editor_revision
         g_generation = generation
     }
 }

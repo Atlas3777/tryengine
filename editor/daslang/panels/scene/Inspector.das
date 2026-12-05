@@ -52,6 +52,33 @@ def clear_inspector_states() {
 // script), so the widgets edit the value in place. `write` reports the change
 // afterwards, which is what [on_change] hooks observe.
 // ---------------------------------------------------------------------
+//! Appearance details that are derived from the mesh artifact, not authored fields: the
+//! vertex attributes a material's shader can rely on, and the mesh's default material. This
+//! is the "what can I put on this mesh" answer in the Inspector; the mesh uid itself is the
+//! authored field above it.
+def private DrawMeshInfo(eid : EntityId) {
+    var model : ModelRender = ModelRender()
+    if (!EcsTryGet(eid, type<ModelRender>, model)) {
+        return
+    }
+    if (model.mesh == 0ul) {
+        text(MDL_NO_MESH, (text = "mesh: (none)"))
+        return
+    }
+    if (GetMeshPointer(model.mesh) == null) {
+        text(MDL_ATTRS_LOADING, (text = "mesh attributes: loading..."))
+        return
+    }
+    text(MDL_MESH, (text = "mesh: {AssetLabel(model.mesh)}"))
+    text(MDL_ATTRS, (text = "mesh attributes: {DescribeMeshAttributes(GetMeshAttributeFlags(model.mesh))}"))
+    let default_material = MeshDefaultMaterial(model.mesh)
+    if (default_material != 0ul) {
+        text(MDL_DEFAULT_MAT, (text = "default material: {AssetLabel(default_material)}"))
+    } else {
+        text(MDL_DEFAULT_MAT_NONE, (text = "default material: (none)"))
+    }
+}
+
 def private DrawCatalogComponent(index : int; eid : EntityId) {
     let info & = unsafe(g_ecs_catalog[index])
     let ptr = info.read(eid)
@@ -60,6 +87,9 @@ def private DrawCatalogComponent(index : int; eid : EntityId) {
         return
     }
     draw_struct_fields(ptr, index, info.name)
+    if (info.name == "ModelRender") {
+        DrawMeshInfo(eid)
+    }
     info.write(eid)
 }
 
