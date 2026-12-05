@@ -1936,6 +1936,16 @@ def public RegisterRelationship(rel : uint64; name : string; exclusive : bool; t
         on_delete_target = on_delete_target)
 }
 
+def public FindRelationship(name : string) : uint64 {
+    //! Hash of a relationship by its declared name; 0 when there is no such type.
+    for (rel, info in keys(g_relationships), values(g_relationships)) {
+        if (info.name == name) {
+            return rel
+        }
+    }
+    return 0ul
+}
+
 def private PushUniqueInt(var idx : table<uint64; array<int>>; key : uint64; value : int) {
     unsafe {
         var values & = idx[key]

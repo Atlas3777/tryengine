@@ -25,6 +25,7 @@ require daslib/strings_boost
 require daslib/macro_boost
 require strings
 require ecs4 public
+require ecs4_doc public
 
 def private add_query_let(var out : array<ExpressionPtr>; name : string; by_ref : bool;
                           var typ : TypeDeclPtr; var init : ExpressionPtr; at : LineInfo) {
@@ -389,9 +390,67 @@ class RelationshipMacro : AstStructureAnnotation {
         pairSt.fields[1].at = st.at
         st._module |> add_structure(pairSt)
 
-        var reg = qmacro_function("__ecs4_reg_rel_{tname}") $() : void {
-            ecs4::RegisterRelationship(ecs4::ecs4_hash(type<$t(st)>), $v(tname), $v(exclusive), $v(transitive),
-                $v(symmetric), $v(reflexive), $v(acyclic), $v(oneof), $v(onDelete))
+        var reg : FunctionPtr
+        if (isTag) {
+            reg = qmacro_function("__ecs4_reg_rel_{tname}") $() : void {
+                ecs4::RegisterRelationship(ecs4::ecs4_hash(type<$t(st)>), $v(tname), $v(exclusive), $v(transitive),
+                    $v(symmetric), $v(reflexive), $v(acyclic), $v(oneof), $v(onDelete))
+                ecs4_doc::RegisterRelationshipDoc(ecs4::ecs4_hash(type<$t(st)>), $v(tname),
+                    @(source : int; target : int; var cfg : ConfigFormat::StructField?) : ecs4_doc::EcsDocRelation? {
+                        var r <- new ecs4_doc::EcsDocRelation(source = source, target = target,
+                            rel = ecs4::ecs4_hash(type<$t(st)>), name = $v(tname), saved = "")
+                        unsafe {
+                            r.spawn = @(var t : ecs4::EcsTemplate; s : int; tgt : int) : void {
+                                $c("Add{tname}ToTemplate")(t, s, tgt)
+                            }
+                        }
+                        return <- r
+                    },
+                    @(source : int; target : int; eid : ecs4::Entity;
+                      target_eid : ecs4::Entity) : ecs4_doc::EcsDocRelation? {
+                        if (!ecs4::HasPair(eid, ecs4::ecs4_hash(type<$t(st)>), target_eid)) return null
+                        var r <- new ecs4_doc::EcsDocRelation(source = source, target = target,
+                            rel = ecs4::ecs4_hash(type<$t(st)>), name = $v(tname), saved = "")
+                        unsafe {
+                            r.spawn = @(var t : ecs4::EcsTemplate; s : int; tgt : int) : void {
+                                $c("Add{tname}ToTemplate")(t, s, tgt)
+                            }
+                        }
+                        return <- r
+                    })
+            }
+        } else {
+            reg = qmacro_function("__ecs4_reg_rel_{tname}") $() : void {
+                ecs4::RegisterRelationship(ecs4::ecs4_hash(type<$t(st)>), $v(tname), $v(exclusive), $v(transitive),
+                    $v(symmetric), $v(reflexive), $v(acyclic), $v(oneof), $v(onDelete))
+                ecs4_doc::RegisterRelationshipDoc(ecs4::ecs4_hash(type<$t(st)>), $v(tname),
+                    @(source : int; target : int; var cfg : ConfigFormat::StructField?) : ecs4_doc::EcsDocRelation? {
+                        var value <- default<$t(st)>
+                        ecs4_doc::ReadInto(cfg, value)
+                        var r <- new ecs4_doc::EcsDocRelation(source = source, target = target,
+                            rel = ecs4::ecs4_hash(type<$t(st)>), name = $v(tname), saved = ecs4_doc::WriteCfgText(cfg))
+                        unsafe {
+                            r.spawn = @(var t : ecs4::EcsTemplate; s : int; tgt : int) : void {
+                                $c("Add{tname}ToTemplate")(t, s, tgt, value)
+                            }
+                        }
+                        return <- r
+                    },
+                    @(source : int; target : int; eid : ecs4::Entity;
+                      target_eid : ecs4::Entity) : ecs4_doc::EcsDocRelation? {
+                        var value <- default<$t(st)>
+                        if (!$c("GetPair")(eid, type<$t(st)>, target_eid, value)) return null
+                        var saved = ecs4_doc::WriteValue(value)
+                        var r <- new ecs4_doc::EcsDocRelation(source = source, target = target,
+                            rel = ecs4::ecs4_hash(type<$t(st)>), name = $v(tname), saved = saved)
+                        unsafe {
+                            r.spawn = @(var t : ecs4::EcsTemplate; s : int; tgt : int) : void {
+                                $c("Add{tname}ToTemplate")(t, s, tgt, value)
+                            }
+                        }
+                        return <- r
+                    })
+            }
         }
         reg.flags.generated = true
         reg.flags.init = true
@@ -726,11 +785,87 @@ class ComponentMacro : AstStructureAnnotation {
             if (!AddGenerated(st._module, fnCap, errors)) return false
         }
 
+        // Document IO: `read` decodes one config value, `snapshot` captures a live entity.
+        // Both keep the typed value in the spawn closure, so the document layer never sees
+        // the component type. The value text is produced eagerly and never re-read.
+        var fnDocRead : FunctionPtr
+        var fnDocCapture : FunctionPtr
+        if (needsGc) {
+            fnDocRead = qmacro_function("__ecs4_doc_read_{st.name}") $(var cfg : ConfigFormat::StructField?) : ecs4_doc::EcsDocValue? {
+                var value <- default<$t(st)>
+                ecs4_doc::ReadInto(cfg, value)
+                var v <- new ecs4_doc::EcsDocValue(hash = ecs4::ecs4_hash(type<$t(st)>),
+                    name = $v(string(st.name)), saved = ecs4_doc::WriteCfgText(cfg))
+                unsafe {
+                    v.spawn = @(var t : ecs4::EcsTemplate; idx : int) : void {
+                        $c("Add{st.name}ToTemplate")(t, idx, value)
+                    }
+                }
+                return <- v
+            }
+            fnDocCapture = qmacro_function("__ecs4_doc_capture_{st.name}") $(eid : ecs4::Entity) : ecs4_doc::EcsDocValue? {
+                if (!key_exists($i(tableName), eid)) return null
+                var value <- default<$t(st)>
+                value := $i(tableName)[eid]
+                var saved = ecs4_doc::WriteValue(value)
+                var v <- new ecs4_doc::EcsDocValue(hash = ecs4::ecs4_hash(type<$t(st)>),
+                    name = $v(string(st.name)), saved = saved)
+                unsafe {
+                    v.spawn = @(var t : ecs4::EcsTemplate; idx : int) : void {
+                        $c("Add{st.name}ToTemplate")(t, idx, value)
+                    }
+                }
+                return <- v
+            }
+        } else {
+            fnDocRead = qmacro_function("__ecs4_doc_read_{st.name}") $(var cfg : ConfigFormat::StructField?) : ecs4_doc::EcsDocValue? {
+                var value <- default<$t(st)>
+                ecs4_doc::ReadInto(cfg, value)
+                var v <- new ecs4_doc::EcsDocValue(hash = ecs4::ecs4_hash(type<$t(st)>),
+                    name = $v(string(st.name)), saved = ecs4_doc::WriteCfgText(cfg))
+                unsafe {
+                    v.spawn = @(var t : ecs4::EcsTemplate; idx : int) : void {
+                        $c("Add{st.name}ToTemplate")(t, idx, value)
+                    }
+                }
+                return <- v
+            }
+            fnDocCapture = qmacro_function("__ecs4_doc_capture_{st.name}") $(eid : ecs4::Entity) : ecs4_doc::EcsDocValue? {
+                if (!unsafe(ecs4::ecs4_has_any(type<$t(st)>, eid))) return null
+                var value : $t(st)
+                unsafe {
+                    ecs4::ecs4_get_into(type<$t(st)>, eid, value)
+                }
+                var saved = ecs4_doc::WriteValue(value)
+                var v <- new ecs4_doc::EcsDocValue(hash = ecs4::ecs4_hash(type<$t(st)>),
+                    name = $v(string(st.name)), saved = saved)
+                unsafe {
+                    v.spawn = @(var t : ecs4::EcsTemplate; idx : int) : void {
+                        $c("Add{st.name}ToTemplate")(t, idx, value)
+                    }
+                }
+                return <- v
+            }
+        }
+        fnDocRead.flags.generated = true
+        fnDocRead.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnDocRead, errors)) return false
+        fnDocCapture.flags.generated = true
+        fnDocCapture.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnDocCapture, errors)) return false
+
         var fnReg = qmacro_function("__ecs4_reg_instantiate_{st.name}") $() : void {
             ecs4::RegisterOnInstantiate(ecs4::ecs4_hash(type<$t(st)>), $v(instantiate))
             ecs4::RegisterComponentCapture(ecs4::ecs4_hash(type<$t(st)>),
                 @(var t : ecs4::EcsTemplate; idx : int; eid : ecs4::Entity) {
                     $c("Capture{st.name}ToTemplate")(t, idx, eid)
+                })
+            ecs4_doc::RegisterComponentDoc(ecs4::ecs4_hash(type<$t(st)>), $v(string(st.name)),
+                @(var cfg : ConfigFormat::StructField?) : ecs4_doc::EcsDocValue? {
+                    return <- $c("__ecs4_doc_read_{st.name}")(cfg)
+                },
+                @(eid : ecs4::Entity) : ecs4_doc::EcsDocValue? {
+                    return <- $c("__ecs4_doc_capture_{st.name}")(eid)
                 })
         }
         fnReg.flags.generated = true
@@ -1239,6 +1374,41 @@ class ScriptMacro : AstStructureAnnotation {
         fnAddTpl.body |> force_at(st.at)
         if (!AddGenerated(st._module, fnAddTpl, errors)) return false
 
+        // Document IO: the block payload (`<Script>__Data`) is what a document stores, so a
+        // document never sees the generated `Script__field` components or the marker.
+        var fnDocRead = qmacro_function("__ecs4_doc_read_{st.name}") $(var cfg : ConfigFormat::StructField?) : ecs4_doc::EcsDocValue? {
+            var data <- default<$t(dataSt)>
+            ecs4_doc::ReadInto(cfg, data)
+            var v <- new ecs4_doc::EcsDocValue(hash = ecs4::ecs4_hash(type<$t(st)>),
+                name = $v(string(st.name)), saved = ecs4_doc::WriteCfgText(cfg))
+            unsafe {
+                v.spawn = @(var t : ecs4::EcsTemplate; idx : int) : void {
+                    $c("Add{st.name}ToTemplate")(t, idx, data)
+                }
+            }
+            return <- v
+        }
+        fnDocRead.flags.generated = true
+        fnDocRead.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnDocRead, errors)) return false
+
+        var fnDocCapture = qmacro_function("__ecs4_doc_capture_{st.name}") $(eid : ecs4::Entity) : ecs4_doc::EcsDocValue? {
+            if (!ecs4::HasScript(eid, ecs4::ecs4_hash(type<$t(st)>))) return null
+            var data <- $c("Save{st.name}")(eid)
+            var saved = ecs4_doc::WriteValue(data)
+            var v <- new ecs4_doc::EcsDocValue(hash = ecs4::ecs4_hash(type<$t(st)>),
+                name = $v(string(st.name)), saved = saved)
+            unsafe {
+                v.spawn = @(var t : ecs4::EcsTemplate; idx : int) : void {
+                    $c("Add{st.name}ToTemplate")(t, idx, data)
+                }
+            }
+            return <- v
+        }
+        fnDocCapture.flags.generated = true
+        fnDocCapture.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnDocCapture, errors)) return false
+
         // Destroy path: erase side tables only; ecs4_destroy removes the whole row in one
         // operation, so POD fields must not be removed one by one here.
         var cleanupStmts : array<ExpressionPtr>
@@ -1286,6 +1456,13 @@ class ScriptMacro : AstStructureAnnotation {
                     var payload <- $c("Save{st.name}")(eid)
                     $c("Add{st.name}ToTemplate")(t, idx, payload)
                 }, $v(string(st.name)), ecs4::ecs4_hash(type<$t(dataSt)>))
+            ecs4_doc::RegisterScriptDoc(ecs4::ecs4_hash(type<$t(st)>), $v(string(st.name)),
+                @(var cfg : ConfigFormat::StructField?) : ecs4_doc::EcsDocValue? {
+                    return <- $c("__ecs4_doc_read_{st.name}")(cfg)
+                },
+                @(eid : ecs4::Entity) : ecs4_doc::EcsDocValue? {
+                    return <- $c("__ecs4_doc_capture_{st.name}")(eid)
+                })
         }
         fnReg.flags.generated = true
         fnReg.flags.init = true
