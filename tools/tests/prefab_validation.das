@@ -12,6 +12,11 @@ require tryengine/EcsMacros
 require tryengine/TransformSystem
 require tryengine/Types
 
+[Relationship]
+struct Owns {
+    count : int
+}
+
 var g_failures : int
 
 def Check(ok : bool; what : string) {
@@ -59,22 +64,21 @@ def main() : int {
         Check(EcsGet(ids[0], type<Tag>).value == "root", "the root keeps its tag")
     }
 
-    Rejected(replace(base, "type: string = \"Tag\"", "type: string = \"NoSuchComponent\""),
-             "an unknown component")
-    Rejected(replace(base, "type: string = \"Transform\"", "type: string = \"NoSuchComponent\""),
+    Rejected(replace(base, "Tag = \{", "NoSuchComponent = \{"), "an unknown component")
+    Rejected(replace(base, "Transform = \{", "NoSuchComponent = \{"),
              "an unknown component inside a value")
     Rejected(replace(base, "parent: i32 = 0\n", "parent: i32 = 1\n"), "a self parent")
     Rejected(replace(base, "parent: i32 = 0\n", "parent: i32 = 99\n"), "a parent out of range")
     Rejected(replace(base, "parent: i32 = 0\n", "parent: i32 = -2\n"), "a negative parent")
     Rejected(replace(base, "nodes: Node[] =", "points: Node[] ="), "a missing node list")
     Rejected(replace(base, "relations: Relation[] = []",
-                     "relations: Relation[] = [\n  \{\n    source: i32 = 0\n    rel: string = \"NoSuchRelationship\"\n    target: NodeRef = \{ node: i32 = 1 \}\n  \}\n]"),
+                     "relations: Relation[] = [\n  \{\n    source: i32 = 0\n    target: i32 = 1\n    NoSuchRelationship = \{\}\n  \}\n]"),
              "an unknown relationship")
     Rejected(replace(base, "relations: Relation[] = []",
-                     "relations: Relation[] = [\n  \{\n    source: i32 = 0\n    rel: string = \"ChildOf\"\n    target: NodeRef = \{ node: i32 = 1 \}\n  \}\n]"),
+                     "relations: Relation[] = [\n  \{\n    source: i32 = 0\n    target: i32 = 1\n    ChildOf = \{\}\n  \}\n]"),
              "ChildOf in the relation tail")
     Rejected(replace(base, "relations: Relation[] = []",
-                     "relations: Relation[] = [\n  \{\n    source: i32 = 9\n    rel: string = \"IsA\"\n    target: NodeRef = \{ node: i32 = 1 \}\n  \}\n]"),
+                     "relations: Relation[] = [\n  \{\n    source: i32 = 9\n    target: i32 = 1\n    Owns = \{\}\n  \}\n]"),
              "a relation source out of range")
 
     print("-- {g_failures} check(s) failed --\n")

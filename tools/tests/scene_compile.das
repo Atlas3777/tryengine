@@ -25,32 +25,32 @@ def Check(ok : bool; what : string) {
 }
 
 def TransformBlock(pos : float3) : string {
-    var text = "\{\n"
-    text += "\t\t\t\ttype: string = \"Transform\"\n"
-    text += "\t\t\t\tvalue: Transform = \{\n"
-    text += "\t\t\t\t\tposition: f32x3 = [{pos.x} {pos.y} {pos.z}]\n"
-    text += "\t\t\t\t\trotation: f32x4 = [0 0 0 1]\n"
-    text += "\t\t\t\t\tscale: f32x3 = [1 1 1]\n"
-    text += "\t\t\t\t\}\n"
+    var text = "Transform = \{\n"
+    text += "\t\t\t\tposition: f32x3 = [{pos.x} {pos.y} {pos.z}]\n"
+    text += "\t\t\t\trotation: f32x4 = [0 0 0 1]\n"
+    text += "\t\t\t\tscale: f32x3 = [1 1 1]\n"
     text += "\t\t\t\}"
+    return text
+}
+
+def NodeText(parent : int; body : string) : string {
+    var text = "\t\{\n"
+    text += "\t\tparent: i32 = {parent}\n"
+    text += "\t\tcomponents: Component[] = [\n\t\t\t"
+    text += body
+    text += "\n\t\t]\n\t\}\n"
     return text
 }
 
 //! A child stored before its parent: node 0 names node 1, so the hierarchy can only be built
 //! after every node exists.
 def BuildText() : string {
-    var text = "version: u32 = 1\n"
+    var text = "version: u32 = 2\n"
     text += "kind: string = \"scene\"\n"
     text += "nodes: Node[] = [\n"
-    text += "\t\{\n\t\tparent: i32 = 1\n\t\tcomponents: Component[] = [\n\t\t\t"
-    text += TransformBlock(float3(0.0f, 0.0f, 5.0f))
-    text += "\n\t\t]\n\t\tscripts: Script[] = []\n\t\},\n"
-    text += "\t\{\n\t\tparent: i32 = -1\n\t\tcomponents: Component[] = [\n\t\t\t"
-    text += TransformBlock(float3(10.0f, 0.0f, 0.0f))
-    text += "\n\t\t]\n\t\tscripts: Script[] = []\n\t\},\n"
-    text += "\t\{\n\t\tparent: i32 = -1\n\t\tcomponents: Component[] = [\n\t\t\t"
-    text += TransformBlock(float3(0.0f, 3.0f, 0.0f))
-    text += "\n\t\t]\n\t\tscripts: Script[] = []\n\t\}\n"
+    text += NodeText(1, TransformBlock(float3(0.0f, 0.0f, 5.0f)))
+    text += NodeText(-1, TransformBlock(float3(10.0f, 0.0f, 0.0f)))
+    text += NodeText(-1, TransformBlock(float3(0.0f, 3.0f, 0.0f)))
     text += "]\nrelations: Relation[] = []\n"
     return text
 }
@@ -79,7 +79,7 @@ def main() : int {
     }
 
     // An empty scene is a valid document.
-    var empty_text = "version: u32 = 1\nkind: string = \"scene\"\nnodes: Node[] = []\nrelations: Relation[] = []\n"
+    var empty_text = "version: u32 = 2\nkind: string = \"scene\"\nnodes: Node[] = []\nrelations: Relation[] = []\n"
     var empty_deps : Content::Dependencies
     var empty <- Scene::CompileScene("content/empty.scene", empty_text, empty_deps)
     Check(empty != null, "an empty scene compiles")

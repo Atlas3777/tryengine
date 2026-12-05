@@ -15,27 +15,29 @@ module EcsIO shared public
 //!
 //! Format (pre-order nodes, relations in a flat tail):
 //!
-//!     version: u32 = 1
+//!     version: u32 = 2
 //!     kind: string = "scene"
 //!     nodes: Node[] = [
 //!         {
 //!             parent: i32 = -1
 //!             components: Component[] = [
-//!                 { type: string = "Transform", value: Transform = { ... } }
+//!                 Transform = { ... }
 //!             ]
 //!             scripts: Script[] = [
-//!                 { type: string = "Door", value: Door = { ... } }
+//!                 Door = { ... }
 //!             ]
 //!         }
 //!     ]
 //!     relations: Relation[] = [
-//!         { source: i32 = 0, rel: string = "Owns", target: NodeRef = { node: i32 = 1 },
-//!           value: Owns = { count: i32 = 3 } }
+//!         { source: i32 = 0, target: i32 = 1, Owns = { count: i32 = 3 } }
 //!     ]
 //!
-//! `Node`, `Component`, `Script`, `Relation` and `NodeRef` are the known format types;
-//! a component, script or pair value carries its real struct name (`Transform`, `Door`,
-//! `Owns`). `parent` is the special hierarchy field (`ChildOf` stays out of `relations`).
+//! `Node`, `Component[]`, `Script[]` and `Relation[]` are the containers; a component,
+//! script or pair value names its type once, as the field name. The reader looks that name up
+//! in the registries, and the registered reader already knows the C++ struct type, so the text
+//! never repeats it (`type: string = "X"` + `value: X` is gone).
+//! `parent` is the special hierarchy field (`ChildOf` stays out of `relations`); an absent
+//! `parent` is a root.
 
 require tryengine/Ecs public
 require math
@@ -54,6 +56,9 @@ enum public EcsTemplateKind {
     Scene
     Prefab
 }
+
+//! Template text version. Bumping it rejects every older document instead of guessing.
+let public TEMPLATE_VERSION = 2
 
 // ---------------------------------------------------------------- registries
 
@@ -320,20 +325,32 @@ def private WriteFragment(var w : StringBuilderWriter; text : string; depth : in
 }
 
 def private WriteEntry(var w : StringBuilderWriter; name : string; text : string; depth : int) {
+    //! One component, script or relationship value: the name is the type, written once.
     write_chars(w, '\t', depth)
-    w |> write("\{\n")
-    write_chars(w, '\t', depth + 1)
-    w |> write("type: string = ")
-    WriteQuoted(w, name)
-    if (!empty(text)) {
-        w |> write("\n")
-        write_chars(w, '\t', depth + 1)
-        w |> write("value: {name} = ")
-        WriteFragment(w, text, depth + 1)
+    w |> write(name)
+    w |> write(" = ")
+    if (empty(text)) {
+        w |> write("\{\}")
+    } else {
+        WriteFragment(w, text, depth)
     }
-    w |> write("\n")
+}
+
+def private WriteEntries(var w : StringBuilderWriter; header : string; entries : array<EntryText>;
+                         depth : int) {
+    //! A named list (`components`/`scripts`); an empty list writes nothing at all.
+    if (length(entries) == 0) {
+        return
+    }
     write_chars(w, '\t', depth)
-    w |> write("\}")
+    w |> write(header)
+    w |> write(" = [\n")
+    for (e in entries) {
+        WriteEntry(w, e.name, e.text, depth + 1)
+        w |> write("\n")
+    }
+    write_chars(w, '\t', depth)
+    w |> write("]\n")
 }
 
 def public WriteTemplate(root : Ecs::Entity; kind : EcsTemplateKind = EcsTemplateKind.Scene;
@@ -359,7 +376,7 @@ def public WriteTemplateOf(var tpl : Ecs::EcsTemplate; kind : EcsTemplateKind = 
         componentHashes |> push(h)
     }
     return build_string() $(var w) {
-        w |> write("version: u32 = 1\n")
+        w |> write("version: u32 = {TEMPLATE_VERSION}\n")
         w |> write("kind: string = ")
         WriteQuoted(w, kind == EcsTemplateKind.Prefab ? "prefab" : "scene")
         w |> write("\n")
@@ -375,10 +392,6 @@ def public WriteTemplateOf(var tpl : Ecs::EcsTemplate; kind : EcsTemplateKind = 
             w |> write("[\n")
             for (i in range(length(tpl.nodes))) {
                 var n & = unsafe(*(tpl.nodes[i]))
-                write_chars(w, '\t', 1)
-                w |> write("\{\n")
-                write_chars(w, '\t', 2)
-                w |> write("parent: i32 = {n.parent}\n")
                 var entries : array<EntryText>
                 for (h in componentHashes) {
                     let r = g_io_components[h].write(n.eid)
@@ -387,22 +400,6 @@ def public WriteTemplateOf(var tpl : Ecs::EcsTemplate; kind : EcsTemplateKind = 
                     }
                 }
                 SortEntries(entries)
-                write_chars(w, '\t', 2)
-                w |> write("components: Component[] = ")
-                if (length(entries) == 0) {
-                    w |> write("[]\n")
-                } else {
-                    w |> write("[\n")
-                    for (ci in range(length(entries))) {
-                        WriteEntry(w, entries[ci].name, entries[ci].text, 3)
-                        if (ci + 1 < length(entries)) {
-                            w |> write(",")
-                        }
-                        w |> write("\n")
-                    }
-                    write_chars(w, '\t', 2)
-                    w |> write("]\n")
-                }
                 var scriptEntries : array<EntryText>
                 for (s in Ecs::ScriptsOn(n.eid)) {
                     if (!key_exists(g_io_scripts, s)) continue
@@ -411,28 +408,22 @@ def public WriteTemplateOf(var tpl : Ecs::EcsTemplate; kind : EcsTemplateKind = 
                         scriptEntries |> push(EntryText(name = g_io_scripts[s].name, text = r.text))
                     }
                 }
-                write_chars(w, '\t', 2)
-                w |> write("scripts: Script[] = ")
-                if (length(scriptEntries) == 0) {
-                    w |> write("[]\n")
-                } else {
-                    w |> write("[\n")
-                    for (si in range(length(scriptEntries))) {
-                        WriteEntry(w, scriptEntries[si].name, scriptEntries[si].text, 3)
-                        if (si + 1 < length(scriptEntries)) {
-                            w |> write(",")
-                        }
-                        w |> write("\n")
-                    }
-                    write_chars(w, '\t', 2)
-                    w |> write("]\n")
-                }
+
                 write_chars(w, '\t', 1)
-                w |> write("\}")
-                if (i + 1 < length(tpl.nodes)) {
-                    w |> write(",")
+                if (n.parent < 0 && length(entries) == 0 && length(scriptEntries) == 0) {
+                    // An empty root is one token; nothing to indent.
+                    w |> write("\{\}\n")
+                    continue
                 }
-                w |> write("\n")
+                w |> write("\{\n")
+                if (n.parent >= 0) {
+                    write_chars(w, '\t', 2)
+                    w |> write("parent: i32 = {n.parent}\n")
+                }
+                WriteEntries(w, "components: Component[]", entries, 2)
+                WriteEntries(w, "scripts: Script[]", scriptEntries, 2)
+                write_chars(w, '\t', 1)
+                w |> write("}\n")
             }
             w |> write("]\n")
         }
@@ -453,27 +444,11 @@ def public WriteTemplateOf(var tpl : Ecs::EcsTemplate; kind : EcsTemplateKind = 
                 write_chars(w, '\t', 2)
                 w |> write("source: i32 = {r.source}\n")
                 write_chars(w, '\t', 2)
-                w |> write("rel: string = ")
-                WriteQuoted(w, g_io_relations[r.rel].name)
+                w |> write("target: i32 = {r.target}\n")
+                WriteEntry(w, g_io_relations[r.rel].name, wres.text, 2)
                 w |> write("\n")
-                write_chars(w, '\t', 2)
-                w |> write("target: NodeRef = \{\n")
-                write_chars(w, '\t', 3)
-                w |> write("node: i32 = {r.target}\n")
-                write_chars(w, '\t', 2)
-                w |> write("\}\n")
-                if (!empty(wres.text)) {
-                    write_chars(w, '\t', 2)
-                    w |> write("value: {g_io_relations[r.rel].name} = ")
-                    WriteFragment(w, wres.text, 2)
-                    w |> write("\n")
-                }
                 write_chars(w, '\t', 1)
-                w |> write("\}")
-                if (ri + 1 < length(tpl.relations)) {
-                    w |> write(",")
-                }
-                w |> write("\n")
+                w |> write("}\n")
             }
             w |> write("]\n")
         }
@@ -514,14 +489,6 @@ def public TakeReadError() : string {
     return <- message
 }
 
-def private CfgString(var obj : table<string; ConfigFormat::StructField?>; name : string;
-                      defaultValue : string = "") : string {
-    if (!key_exists(obj, name)) return defaultValue
-    var cf = obj[name]
-    if (cf == null || !(cf.value is _string)) return defaultValue
-    return from_CF(cf, type<string>)
-}
-
 def private CfgInt(var obj : table<string; ConfigFormat::StructField?>; name : string;
                    defaultValue : int) : int {
     if (!key_exists(obj, name)) return defaultValue
@@ -543,33 +510,40 @@ def private ParseValues(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplat
         return false
     }
     var arr := cf.value as _array
+    var seen : table<string; bool>
     for (i in range(length(arr))) {
+        // An entry is a field whose name is the type: `Tag = { ... }`. The registered reader
+        // knows the struct type, so the value does not repeat it.
         var e = arr[i]
-        if (e == null || !(e.value is _object)) {
-            Fail("a component/script entry is not an object")
+        if (e == null || empty(e.name)) {
+            Fail("a component/script entry has no type")
             return false
         }
-        var obj := e.value as _object
-        let typeName = CfgString(obj, "type")
-        var valueCfg : ConfigFormat::StructField?
-        if (key_exists(obj, "value")) {
-            valueCfg = obj["value"]
+        if (!(e.value is _object)) {
+            Fail("entry '{e.name}' is not an object")
+            return false
         }
+        let typeName = e.name
+        if (key_exists(seen, typeName)) {
+            Fail("duplicate entry '{typeName}'")
+            return false
+        }
+        seen[typeName] = true
         if (scripts) {
             if (!key_exists(g_io_script_names, typeName)) {
                 Fail("unknown script '{typeName}'")
                 return false
             }
-            g_io_scripts[g_io_script_names[typeName]].read(valueCfg, t, idx)
+            g_io_scripts[g_io_script_names[typeName]].read(e, t, idx)
         } else {
             if (!key_exists(g_io_component_names, typeName)) {
                 Fail("unknown component '{typeName}'")
                 return false
             }
             let hash = g_io_component_names[typeName]
-            g_io_components[hash].read(valueCfg, t, idx)
+            g_io_components[hash].read(e, t, idx)
             if (key_exists(g_io_deps, hash)) {
-                g_io_deps[hash].read(valueCfg, deps)
+                g_io_deps[hash].read(e, deps)
             }
         }
     }
@@ -616,7 +590,32 @@ def private ParseRelations(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemp
             return false
         }
         var relObj := r.value as _object
-        let relName = CfgString(relObj, "rel")
+        let source = CfgInt(relObj, "source", 0)
+        if (!key_exists(relObj, "target")) {
+            Fail("relation has no 'target'")
+            return false
+        }
+        let target = CfgInt(relObj, "target", 0)
+        // The value field is the relationship: its name is the type, the same rule the
+        // component and script lists use. `source`/`target` are the only reserved names.
+        var relName = ""
+        var valueFields = 0
+        for (key in keys(relObj)) {
+            if (key == "source" || key == "target") {
+                continue
+            }
+            valueFields++
+            if (valueFields > 1) {
+                Fail("relation has more than one value field ('{relName}', '{key}')")
+                return false
+            }
+            relName = key
+        }
+        if (valueFields == 0) {
+            Fail("relation has no value field")
+            return false
+        }
+        var relField = relObj[relName]
         let rel = Ecs::FindRelationship(relName)
         if (rel == 0ul) {
             Fail("unknown relationship '{relName}'")
@@ -626,27 +625,11 @@ def private ParseRelations(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemp
             Fail("ChildOf is stored as 'parent', not in 'relations'")
             return false
         }
-        let source = CfgInt(relObj, "source", 0)
-        if (!key_exists(relObj, "target")) {
-            Fail("relation has no 'target'")
-            return false
-        }
-        var targetCf = relObj["target"]
-        if (targetCf == null || !(targetCf.value is _object)) {
-            Fail("relation target is not an object")
-            return false
-        }
-        var targetObj := targetCf.value as _object
-        let target = CfgInt(targetObj, "node", 0)
-        var valueCfg : ConfigFormat::StructField?
-        if (key_exists(relObj, "value")) {
-            valueCfg = relObj["value"]
-        }
         if (!key_exists(g_io_relations, rel)) {
             Fail("relationship '{relName}' has no text reader")
             return false
         }
-        g_io_relations[rel].read(valueCfg, t, source, target)
+        g_io_relations[rel].read(relField, t, source, target)
     }
     for (i in range(length(t.relations))) {
         var r & = unsafe(*(t.relations[i]))
@@ -685,6 +668,11 @@ def public ReadTemplateDeps(text : string; var deps : EcsTemplateDeps) : Ecs::Ec
         return <- t
     }
     var rootObj := root.value as _object
+    let version = CfgInt(rootObj, "version", 0)
+    if (version != TEMPLATE_VERSION) {
+        Fail("unsupported template version {version}, expected {TEMPLATE_VERSION}")
+        return <- t
+    }
     if (!key_exists(rootObj, "nodes")) {
         Fail("template has no 'nodes'")
         return <- t

@@ -1358,11 +1358,11 @@ def main() : int {
     }
 
     // A hand-written template: the parent is listed after its child, indices still resolve.
-    var manual = "version: u32 = 1\n"
+    var manual = "version: u32 = 2\n"
     manual += "kind: string = \"scene\"\n"
     manual += "nodes: Node[] = [\n"
-    manual += "  \{ parent: i32 = 1, components: Component[] = [ \{ type: string = \"Health\", value: Health = \{ hp: i32 = 5, max_hp: i32 = 6 \} \} ], scripts: Script[] = [] \},\n"
-    manual += "  \{ parent: i32 = -1, components: Component[] = [], scripts: Script[] = [] \}\n"
+    manual += "  \{\n    parent: i32 = 1\n    components: Component[] = [\n      Health = \{ hp: i32 = 5, max_hp: i32 = 6 \}\n    ]\n  \}\n"
+    manual += "  \{\n  \}\n"
     manual += "]\n"
     manual += "relations: Relation[] = []\n"
     var manualTpl <- EcsIO::ReadTemplate(manual)

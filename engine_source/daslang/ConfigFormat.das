@@ -241,6 +241,41 @@ def private read_number_token(var reader : ConfigReader; var error : string&) : 
     return string(str)
 }
 
+def private LooksLikeField(var reader : ConfigReader) : bool {
+    //! An array element is a field when an identifier is followed by `:` or `=`. `true`/`false`
+    //! keep parsing as scalars: nothing follows them but a separator or `]`. The reader walks
+    //! the lookahead on the real cursor and puts it back, so no copy of the text is made.
+    let saved_cursor = reader.cursor
+    let saved_line = reader.line
+    let saved_row = reader.row
+
+    skip_whitespace_and_comments(reader)
+    var result = false
+    if (!is_eof(reader)) {
+        let first = peek_char(reader)
+        if (is_alpha(first) || first == '_') {
+            while (!is_eof(reader)) {
+                let ch = peek_char(reader)
+                if (is_alpha(ch) || is_number(ch) || ch == '_') {
+                    get_char(reader)
+                } else {
+                    break
+                }
+            }
+            skip_whitespace_and_comments(reader)
+            if (!is_eof(reader)) {
+                let next = peek_char(reader)
+                result = next == ':' || next == '='
+            }
+        }
+    }
+
+    reader.cursor = saved_cursor
+    reader.line = saved_line
+    reader.row = saved_row
+    return result
+}
+
 def private parse_value_by_type(var reader : ConfigReader; typeName : string; var error : string&) : StructField? {
     skip_whitespace_and_comments(reader)
 
@@ -260,7 +295,14 @@ def private parse_value_by_type(var reader : ConfigReader; typeName : string; va
                 get_char(reader)
                 break
             }
-            var element = parse_value_by_type(reader, elemType, error)
+            // A named entry carries its own type: `Tag = { ... }` in a component list. Its name
+            // is the registry key the format layer reads, so the element is kept as a field.
+            var element : StructField?
+            if (LooksLikeField(reader)) {
+                element = parse_field(reader, error)
+            } else {
+                element = parse_value_by_type(reader, elemType, error)
+            }
             if (element == null) return null
             push(arr, element)
 
@@ -471,6 +513,21 @@ def private parse_field(var reader : ConfigReader; var error : string&) : Struct
 
     let fieldName = read_identifier(reader, error)
     if (!empty(error)) return null
+
+    skip_whitespace_and_comments(reader)
+    if (peek_char(reader) == '=') {
+        // A field may take its own name as the type when the value is an object: a component,
+        // script or relationship entry names the type once instead of duplicating it.
+        get_char(reader)
+        skip_whitespace_and_comments(reader)
+        if (peek_char(reader) != '{') {
+            error = "field `{fieldName}` has no type; only an object value can omit it at {reader.line}:{reader.row}"
+            return null
+        }
+        var anonVal = parse_value_by_type(reader, fieldName, error)
+        if (anonVal == null) return null
+        return new StructField(name = fieldName, typeName = fieldName, value <- anonVal.value)
+    }
 
     if (!expect_symbol(reader, ':', error)) return null
 
