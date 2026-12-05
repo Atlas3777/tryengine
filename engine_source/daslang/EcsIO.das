@@ -74,6 +74,30 @@ struct RelationIO {
     write : lambda<(eid : Ecs::Entity; target : Ecs::Entity) : IoText>
 }
 
+//! Resource ids one template needs before it can be spawned. Filled while the text is read,
+//! so the loader knows what to request without spawning anything.
+struct public EcsTemplateDeps {
+    meshes    : array<uint64>
+    materials : array<uint64>
+    textures  : array<uint64>
+    fonts     : array<uint64>
+}
+
+//! One component type that names resources: its reader fills the dependency set. `Model` uses
+//! this for the mesh and material of `ModelRender`; the text layer itself knows no resource ids.
+struct DepsReader {
+    read : lambda<(var cfg : ConfigFormat::StructField?; var deps : EcsTemplateDeps) : void>
+}
+
+var g_io_deps : table<uint64; DepsReader>
+
+def public RegisterComponentDeps(hash : uint64;
+                                 read : lambda<(var cfg : ConfigFormat::StructField?;
+                                   var deps : EcsTemplateDeps) : void>) {
+    //! Called from `[init]` of the module that owns the resources a component names.
+    g_io_deps[hash] = DepsReader(read = read)
+}
+
 var g_io_components : table<uint64; ValueIO>
 var g_io_component_names : table<string; uint64>
 var g_io_scripts : table<uint64; ValueIO>
@@ -314,9 +338,18 @@ def private WriteEntry(var w : StringBuilderWriter; name : string; text : string
 
 def public WriteTemplate(root : Ecs::Entity; kind : EcsTemplateKind = EcsTemplateKind.Scene;
                          name : string = "") : string {
-    //! Serializes a live subtree. Components are sorted by type name, scripts keep attach
-    //! order, object fields are sorted by key: the same world always gives the same text.
-    var tpl <- Ecs::CaptureTemplate(root)
+    //! Serializes a live subtree.
+    var roots : array<Ecs::Entity>
+    roots |> push(root)
+    return WriteTemplateRoots(roots, kind, name)
+}
+
+def public WriteTemplateRoots(roots : array<Ecs::Entity>; kind : EcsTemplateKind = EcsTemplateKind.Scene;
+                              name : string = "") : string {
+    //! Serializes a live forest (a scene has several roots). Components are sorted by type
+    //! name, scripts keep attach order, object fields are sorted by key: the same world always
+    //! gives the same text.
+    var tpl <- Ecs::CaptureTemplateRoots(roots)
     var componentHashes : array<uint64>
     for (h in keys(g_io_components)) {
         componentHashes |> push(h)
@@ -444,35 +477,65 @@ def public WriteTemplate(root : Ecs::Entity; kind : EcsTemplateKind = EcsTemplat
 }
 
 // ---------------------------------------------------------------- reader
+//
+// A malformed file must not kill the editor: the reader never panics, it records the first
+// error in `g_read_error` and unwinds. The caller takes the error and decides what a broken
+// scene or prefab means; nothing is spawned when the read failed.
 
-def private CfgString(var obj : table<string; ConfigFormat::StructField?>; name : string) : string {
-    var result = ""
-    if (key_exists(obj, name)) {
-        var cf = obj[name]
-        result = from_CF(cf, type<string>)
+var g_read_error : string
+
+def private Fail(message : string) {
+    if (empty(g_read_error)) {
+        g_read_error = message
     }
-    return result
 }
 
-def private CfgInt(var obj : table<string; ConfigFormat::StructField?>; name : string; defaultValue : int) : int {
-    var result = defaultValue
-    if (key_exists(obj, name)) {
-        var cf = obj[name]
-        result = from_CF(cf, type<int>)
-    }
-    return result
+//! First error of the last read, without clearing it.
+def public LastReadError() : string {
+    return g_read_error
+}
+
+//! First error of the last read; clears it, so the next read starts clean.
+def public TakeReadError() : string {
+    var message := g_read_error
+    g_read_error = ""
+    return <- message
+}
+
+def private CfgString(var obj : table<string; ConfigFormat::StructField?>; name : string;
+                      defaultValue : string = "") : string {
+    if (!key_exists(obj, name)) return defaultValue
+    var cf = obj[name]
+    if (cf == null || !(cf.value is _string)) return defaultValue
+    return from_CF(cf, type<string>)
+}
+
+def private CfgInt(var obj : table<string; ConfigFormat::StructField?>; name : string;
+                   defaultValue : int) : int {
+    if (!key_exists(obj, name)) return defaultValue
+    var cf = obj[name]
+    if (cf == null) return defaultValue
+    assume v = cf.value
+    if (v is _int) return v as _int
+    if (v is _uint) return int(v as _uint)
+    if (v is _int64) return int(v as _int64)
+    if (v is _uint64) return int(v as _uint64)
+    Fail("field '{name}' is not an integer")
+    return defaultValue
 }
 
 def private ParseValues(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate; idx : int;
-                        scripts : bool) {
+                        scripts : bool; var deps : EcsTemplateDeps) : bool {
     if (cf == null || !(cf.value is _array)) {
-        panic("ecs: a node value list is not an array")
+        Fail("a node value list is not an array")
+        return false
     }
     var arr := cf.value as _array
     for (i in range(length(arr))) {
         var e = arr[i]
         if (e == null || !(e.value is _object)) {
-            panic("ecs: a component/script entry is not an object")
+            Fail("a component/script entry is not an object")
+            return false
         }
         var obj := e.value as _object
         let typeName = CfgString(obj, "type")
@@ -482,67 +545,84 @@ def private ParseValues(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplat
         }
         if (scripts) {
             if (!key_exists(g_io_script_names, typeName)) {
-                panic("ecs: unknown script '{typeName}'")
+                Fail("unknown script '{typeName}'")
+                return false
             }
             g_io_scripts[g_io_script_names[typeName]].read(valueCfg, t, idx)
         } else {
             if (!key_exists(g_io_component_names, typeName)) {
-                panic("ecs: unknown component '{typeName}'")
+                Fail("unknown component '{typeName}'")
+                return false
             }
-            g_io_components[g_io_component_names[typeName]].read(valueCfg, t, idx)
+            let hash = g_io_component_names[typeName]
+            g_io_components[hash].read(valueCfg, t, idx)
+            if (key_exists(g_io_deps, hash)) {
+                g_io_deps[hash].read(valueCfg, deps)
+            }
         }
     }
+    return true
 }
 
-def private ParseNodes(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate) {
+def private ParseNodes(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate;
+                       var deps : EcsTemplateDeps) : bool {
     if (cf == null || !(cf.value is _array)) {
-        panic("ecs: 'nodes' is not an array")
+        Fail("'nodes' is not an array")
+        return false
     }
     var arr := cf.value as _array
     for (ni in range(length(arr))) {
         var n = arr[ni]
         if (n == null || !(n.value is _object)) {
-            panic("ecs: a node is not an object")
+            Fail("a node is not an object")
+            return false
         }
         var nodeObj := n.value as _object
         let idx = Ecs::AddTemplateNode(t, CfgInt(nodeObj, "parent", -1))
         if (key_exists(nodeObj, "components")) {
             var comps = nodeObj["components"]
-            ParseValues(comps, t, idx, false)
+            if (!ParseValues(comps, t, idx, false, deps)) return false
         }
         if (key_exists(nodeObj, "scripts")) {
             var scripts = nodeObj["scripts"]
-            ParseValues(scripts, t, idx, true)
+            if (!ParseValues(scripts, t, idx, true, deps)) return false
         }
     }
+    return true
 }
 
-def private ParseRelations(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate) {
+def private ParseRelations(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate) : bool {
     if (cf == null || !(cf.value is _array)) {
-        panic("ecs: 'relations' is not an array")
+        Fail("'relations' is not an array")
+        return false
     }
     var arr := cf.value as _array
     for (ri in range(length(arr))) {
         var r = arr[ri]
         if (r == null || !(r.value is _object)) {
-            panic("ecs: a relation is not an object")
+            Fail("a relation is not an object")
+            return false
         }
         var relObj := r.value as _object
         let relName = CfgString(relObj, "rel")
         let rel = Ecs::FindRelationship(relName)
         if (rel == 0ul) {
-            panic("ecs: unknown relationship '{relName}'")
+            Fail("unknown relationship '{relName}'")
+            return false
         }
         if (rel == Ecs::ChildOfRel()) {
-            panic("ecs: ChildOf is stored as 'parent', not in 'relations'")
+            Fail("ChildOf is stored as 'parent', not in 'relations'")
+            return false
         }
         let source = CfgInt(relObj, "source", 0)
         if (!key_exists(relObj, "target")) {
-            panic("ecs: relation has no 'target'")
+            Fail("relation has no 'target'")
+            return false
         }
         var targetCf = relObj["target"]
         if (targetCf == null || !(targetCf.value is _object)) {
-            panic("ecs: relation target is not an object")
+            Fail("relation target is not an object")
+            return false
         }
         var targetObj := targetCf.value as _object
         let target = CfgInt(targetObj, "node", 0)
@@ -551,48 +631,68 @@ def private ParseRelations(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemp
             valueCfg = relObj["value"]
         }
         if (!key_exists(g_io_relations, rel)) {
-            panic("ecs: relationship '{relName}' has no text reader")
+            Fail("relationship '{relName}' has no text reader")
+            return false
         }
         g_io_relations[rel].read(valueCfg, t, source, target)
     }
     for (i in range(length(t.relations))) {
         var r & = unsafe(*(t.relations[i]))
         if (r.source < 0 || r.source >= length(t.nodes)) {
-            panic("ecs: relation source index is out of range")
+            Fail("relation source index is out of range")
+            return false
         }
         if (r.target < 0 || r.target >= length(t.nodes)) {
-            panic("ecs: relation target index is out of range")
+            Fail("relation target index is out of range")
+            return false
         }
     }
+    return true
 }
 
 def public ReadTemplate(text : string) : Ecs::EcsTemplate {
     //! Text -> spawn plan. The only entry point that parses text; the runtime holds the
     //! template and never touches ConfigFormat again.
+    var deps : EcsTemplateDeps
+    return <- ReadTemplateDeps(text, deps)
+}
+
+def public ReadTemplateDeps(text : string; var deps : EcsTemplateDeps) : Ecs::EcsTemplate {
+    //! Same, and reports the resources the template names. A failed read returns an empty
+    //! plan; `TakeReadError` says why.
+    g_read_error = ""
+    var t <- default<Ecs::EcsTemplate>
     var error : string
     var root <- read_config(text, error)
     if (root == null) {
-        panic("ecs: {error}")
+        Fail(empty(error) ? "the document is not config format" : error)
+        return <- t
     }
     if (!(root.value is _object)) {
-        panic("ecs: template root is not an object")
+        Fail("template root is not an object")
+        return <- t
     }
     var rootObj := root.value as _object
-    var t <- default<Ecs::EcsTemplate>
     if (!key_exists(rootObj, "nodes")) {
-        panic("ecs: template has no 'nodes'")
+        Fail("template has no 'nodes'")
+        return <- t
     }
     var nodesCf = rootObj["nodes"]
-    ParseNodes(nodesCf, t)
+    if (!ParseNodes(nodesCf, t, deps)) {
+        return <- t
+    }
     for (i in range(length(t.nodes))) {
         var n & = unsafe(*(t.nodes[i]))
         if (n.parent < -1 || n.parent >= length(t.nodes) || n.parent == i) {
-            panic("ecs: node {i} has an invalid parent index")
+            Fail("node {i} has an invalid parent index")
+            return <- t
         }
     }
     if (key_exists(rootObj, "relations")) {
         var relsCf = rootObj["relations"]
-        ParseRelations(relsCf, t)
+        if (!ParseRelations(relsCf, t)) {
+            return <- t
+        }
     }
     return <- t
 }

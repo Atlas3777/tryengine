@@ -3,51 +3,73 @@ options relaxed_assign = false
 
 module LiveEcs shared public
 
-//! The DECS world survives a script reload without any game code.
+//! The ECS world survives a script reload without any game code.
 //!
-//! The world is the `decsState` heap: entities, archetypes and component bytes. It is not a
-//! global this repository owns (`daslib/decs` declares it), so it cannot carry `@live`; the
-//! pair of reload hooks here serializes it into the same live-host store that `@live` uses.
-//! Everything script-side that the heap does not carry — the active scene and its resource
-//! references, the editor snapshot, the clocks — is `@live` in its own module instead.
+//! The world is two things: the archetype bytes (typed components, markers, pairs) and the
+//! typed side tables a GC-owning component or a non-POD script field lives in. Neither is a
+//! global this repository can mark `@live` — the world is `Ecs::g_ecs`, and the side tables
+//! belong to the modules that declare them — so this pair of reload hooks serializes both
+//! into the same live-host store `@live` uses:
 //!
-//! After the heap is back the component registry has to be registered again (`decs::restart`
-//! wiped it) and the raw `mesh`/`material` pointers have to be resolved from the authored
-//! `model`: the archive stores strings and ids, not pointers into C++ resources.
+//!  * `ecs_snapshot` / `ecs_restore` rebuild the archetypes and the slot and pair maps;
+//!  * every declaring macro registers an `EcsStateChunk` for its side table, and the chunk
+//!    is archived under a name, so a new generation finds its own table by name.
+//!
+//! Raw `MeshRef`/`MaterialRef` pointers are bytes in a component: they come back as stale
+//! numbers, so they are cleared and resolved again from the authored `ModelRender`.
 //!
 //! `Engine.das` requires this module once, so the editor gets the hooks and the game (which
 //! never reloads) pays nothing but a compiled-and-never-called pair of functions.
 
 require daslib/archive
-require daslib/decs
-require daslib/decs_boost
-require tryengine/EcsMacro
+require tryengine/Ecs
 require live_host
 require tryengine/Model
 
 let private kEcsKey : string = "__tryengine_live_ecs"
 
+struct EcsLiveState {
+    snapshot    : Ecs::EcsSnapshot
+    chunk_names : array<string>
+    chunk_data  : array<array<uint8>>
+}
+
 [before_reload]
-def private SaveEcsHeap() {
-    let data <- mem_archive_save(decsState)
+def private SaveEcsWorld() {
+    var state : EcsLiveState
+    state.snapshot <- Ecs::ecs_snapshot()
+    for (i in range(length(Ecs::g_ecs_state_chunks))) {
+        let chunk & = unsafe(Ecs::g_ecs_state_chunks[i])
+        var bytes : array<uint8>
+        chunk.save(bytes)
+        state.chunk_names |> push(chunk.name)
+        state.chunk_data |> push_clone(bytes)
+    }
+    var data <- mem_archive_save(state)
     live_store_bytes(kEcsKey, data)
 }
 
 [after_reload]
-def private RestoreEcsHeap() {
+def private RestoreEcsWorld() {
     var data : array<uint8>
     if (!live_load_bytes(kEcsKey, data) || length(data) == 0) {
         return
     }
 
-    decs::restart()
-    if (!mem_archive_load(data, decsState, canfail = true)) {
-        print("[RELOAD] the DECS world could not be restored; the empty scene stays\n")
-        EcsApplyRegistry()
+    var state : EcsLiveState
+    if (!mem_archive_load(data, state, canfail = true)) {
+        print("[RELOAD] the ECS world could not be restored; the empty scene stays\n")
         return
     }
-    EcsApplyRegistry()
-    // The archive zeroes raw pointers: without this every model stays invisible until its
-    // Inspector call re-applies the pair.
+    Ecs::ecs_restore(state.snapshot)
+    for (i in range(length(state.chunk_names))) {
+        let idx = Ecs::FindStateChunk(state.chunk_names[i])
+        if (idx < 0) {
+            continue
+        }
+        Ecs::g_ecs_state_chunks[idx].load(state.chunk_data[i])
+    }
+    // The archive carries pointer numbers, not resources: drop them and resolve again.
+    Model::ClearRefs()
     Model::ReapplyPointers()
 }

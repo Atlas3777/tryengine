@@ -18,7 +18,9 @@ module Model shared public
 //! is the only way to reach an imported one.
 
 require strings
+require daslib/linq
 require tryengine/Ecs
+require tryengine/EcsIO
 require tryengine/EcsMacros
 require tryengine/Types
 require tryResources
@@ -212,4 +214,38 @@ def public ApplyToEntity(target_eid : EntityId; verbose : bool = true) : bool {
     g_last_model_mesh = refs.mesh
     g_last_model_material = refs.material
     return true
+}
+
+//! The text layer learns the resources a scene or prefab names without spawning it: the
+//! loader requests exactly these ids before anything is created.
+[init]
+def RegisterModelTextDeps() {
+    EcsIO::RegisterComponentDeps(Ecs::ecs_hash(type<ModelRender>),
+        @(var cfg : ConfigFormat::StructField?; var deps : EcsIO::EcsTemplateDeps) : void {
+            if (cfg == null) {
+                return
+            }
+            var model : ModelRender = ModelRender()
+            EcsIO::ReadInto(cfg, model)
+            if (model.mesh != 0ul && !deps.meshes.contains(model.mesh)) {
+                deps.meshes |> push(model.mesh)
+            }
+            if (model.material != 0ul && !deps.materials.contains(model.material)) {
+                deps.materials |> push(model.material)
+            }
+        })
+}
+
+//! Drops the resolved pointers of every entity. A restored snapshot carries raw pointer
+//! bytes of the previous generation's resources, so they are cleared before `ReapplyPointers`
+//! resolves them again.
+def public ClearRefs() {
+    var eids : array<EntityId>
+    query() $(eid : EntityId; model : ModelRender) {
+        eids |> push(eid)
+    }
+    for (eid in eids) {
+        EcsSet(eid, MeshRef())
+        EcsSet(eid, MaterialRef())
+    }
 }

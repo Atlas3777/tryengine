@@ -90,3 +90,16 @@ def UpdateWorldTransforms() {
         ComposeNode(root, WorldTransform(), false, 0)
     }
 }
+
+//! Composes the world transform of one subtree, using the parent's already composed world
+//! when the entity has a parent. A prefab spawn uses this instead of a whole-scene pass: the
+//! spawned entities are the only ones that changed.
+def public UpdateWorldTransformsFor(root : EntityId) {
+    var parent_world : WorldTransform = WorldTransform()
+    var has_parent := false
+    let parent = ParentOf(root)
+    if (parent != ECS_NULL_ENTITY && EcsTryGet(parent, type<WorldTransform>, parent_world)) {
+        has_parent = true
+    }
+    ComposeNode(root, parent_world, has_parent, 0)
+}

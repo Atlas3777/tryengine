@@ -82,12 +82,9 @@ def public Refresh(var values : table<string; auto(TT)?>; kind : string; path : 
     return Request(kind, path)
 }
 
-//! One step of the state machine: takes the text when it arrived, parses the document and
-//! compiles the value into the kind's table. Safe to call every frame; a `Ready`/`Failed`
-//! record is unchanged. `items_field` and `compile` belong to the kind and are passed by its
-//! `Advance` entry point.
-def public Advance(var values : table<string; auto(TT)?>; path : string; items_field : string;
-                   compile : function<(var document : Content::Document?) : TT?>) : AssetState {
+//! Takes the text of a record that finished reading. `Loading` means "not yet", `Failed`
+//! means the read failed or the record is unknown; `Ready` fills `text`.
+def private TakeText(path : string; var text : string) : AssetState {
     if (!key_exists(g_meta, path)) {
         return AssetState.Failed
     }
@@ -105,17 +102,29 @@ def public Advance(var values : table<string; auto(TT)?>; path : string; items_f
         return AssetState.Loading
     }
 
-    let text = Assets::TakeText(g_meta[path].handle)
+    text = Assets::TakeText(g_meta[path].handle)
     g_meta[path].handle = 0ul
+    return AssetState.Ready
+}
 
-    var document = Content::Parse(path, text, items_field)
+//! One step of the state machine for a ConfigFormat document (a bundle manifest): takes the
+//! text when it arrived, parses the document and compiles the value into the kind's table.
+//! Safe to call every frame; a `Ready`/`Failed` record is unchanged.
+def public Advance(var values : table<string; auto(TT)?>; path : string;
+                   compile : function<(var document : Content::Document?) : TT?>) : AssetState {
+    var text : string
+    let state = TakeText(path, text)
+    if (state != AssetState.Ready) {
+        return state
+    }
+
+    var document = Content::Parse(path, text)
     if (document == null) {
         g_meta[path].state = AssetState.Failed
         return AssetState.Failed
     }
 
-    // Dependencies are copied before `compile` takes the document: a prefab's compiled value
-    // consumes its tree, and the ledger still has to answer `Dependencies`.
+    // Dependencies are copied before `compile` takes the document.
     clone(g_meta[path].deps.meshes, document.deps.meshes)
     clone(g_meta[path].deps.materials, document.deps.materials)
     clone(g_meta[path].deps.textures, document.deps.textures)
@@ -126,6 +135,33 @@ def public Advance(var values : table<string; auto(TT)?>; path : string; items_f
         g_meta[path].state = AssetState.Failed
         return AssetState.Failed
     }
+
+    values[path] <- value
+    g_meta[path].state = AssetState.Ready
+    return AssetState.Ready
+}
+
+//! One step for a typed template (a scene or a prefab): the compile function parses the text
+//! into a spawn plan and reports the resources it names.
+def public AdvanceText(var values : table<string; auto(TT)?>; path : string;
+                       compile : function<(path : string; var text : string; var deps : Content::Dependencies) : TT?>) : AssetState {
+    var text : string
+    let state = TakeText(path, text)
+    if (state != AssetState.Ready) {
+        return state
+    }
+
+    var deps : Content::Dependencies
+    var value = invoke(compile, path, text, deps)
+    if (value == null) {
+        g_meta[path].state = AssetState.Failed
+        return AssetState.Failed
+    }
+
+    clone(g_meta[path].deps.meshes, deps.meshes)
+    clone(g_meta[path].deps.materials, deps.materials)
+    clone(g_meta[path].deps.textures, deps.textures)
+    clone(g_meta[path].deps.fonts, deps.fonts)
 
     values[path] <- value
     g_meta[path].state = AssetState.Ready

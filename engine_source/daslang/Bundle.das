@@ -248,8 +248,7 @@ def public Request(path : string) : bool {
 
 //! One step of the bundle state machine: the loader calls it once per ready path per frame.
 def public Advance(path : string) : AssetCache::AssetState {
-    return AssetCache::Advance(g_values, path, Content::ItemsField(DocumentKind.Bundle),
-                               @@Bundle::Parse)
+    return AssetCache::Advance(g_values, path, @@Bundle::Parse)
 }
 
 //! Prefab paths a ready manifest asks for, in authored `content/...` form. The loader expands

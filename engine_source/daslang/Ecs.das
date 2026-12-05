@@ -831,6 +831,38 @@ def public ecs_get_into(t : type<auto(TT)>; e : Entity; var out : TT) {
     }
 }
 
+// ---------------------------------------------------------------- world state
+//
+// `ecs_snapshot` copies the archetype bytes. A component that owns das-managed values
+// (string, array, table) lives in a typed side table instead, and a side table is a module
+// global that a reload replaces: it must be archived on its own. Every declaring macro
+// registers one chunk per side table, and `LiveEcs` writes the snapshot plus the chunks.
+
+//! One GC side table of the world: a name to match it across generations plus the two
+//! archive directions.
+struct public EcsStateChunk {
+    name : string
+    save : lambda<(var out : array<uint8>) : void>
+    load : lambda<(var data : array<uint8>) : void>
+}
+
+var public g_ecs_state_chunks : array<EcsStateChunk>
+
+def public RegisterStateChunk(chunk : EcsStateChunk) {
+    //! Called from the generated `[init]` of a GC-owning `[Component]`/`[Script]` field.
+    g_ecs_state_chunks |> push(chunk)
+}
+
+//! Chunk registered under `name`, -1 when the new generation has no such table.
+def public FindStateChunk(name : string) : int {
+    for (i in range(length(g_ecs_state_chunks))) {
+        if (g_ecs_state_chunks[i].name == name) {
+            return i
+        }
+    }
+    return -1
+}
+
 // ---------------------------------------------------------------- per-entity access
 //
 // One entity, one component, no query block: what an editor panel, a spawn callback or a
@@ -1413,6 +1445,10 @@ struct public EcsSnapshot {
     //! registry (a pair id is a hash, so the relationship and target cannot be recovered from
     //! the archetype id alone and must travel with the snapshot).
     keys         : array<uint64>
+    //! Component hashes and strides per archetype, so a snapshot can rebuild an empty world
+    //! instead of only refilling one that already has the same archetypes.
+    types        : array<array<uint64>>
+    strides      : array<array<int>>
     sizes        : array<int>
     entities     : array<array<uint>>
     data         : array<array<array<uint8>>>
@@ -1446,6 +1482,12 @@ def public ecs_snapshot() : EcsSnapshot {
         unsafe {
             var arch & = *a
             snap.keys |> push(arch.key)
+            snap.types |> push_clone(arch.types)
+            var strides : array<int>
+            for (c in arch.columns) {
+                strides |> push(c.stride)
+            }
+            snap.strides |> emplace(strides)
             snap.sizes |> push(arch.size)
             snap.entities |> push_clone(arch.entities)
             var cols : array<array<uint8>>
@@ -1470,28 +1512,58 @@ def public ecs_snapshot() : EcsSnapshot {
 }
 
 def public ecs_restore(var snap : EcsSnapshot) {
-    //! Restores a snapshot taken on a world with the same archetype set. Rebuilds the
-    //! slot -> (archetype, row) map and the pair indexes from the restored bytes.
-    if (length(snap.keys) != length(g_ecs.archetypes)) {
-        panic("ecs: snapshot has {length(snap.keys)} archetypes, the world has {length(g_ecs.archetypes)}")
+    //! Rebuilds the whole world from a snapshot: archetypes are created from the stored
+    //! component hashes, so a fresh world (after a reload or `ecs_reset`) restores as well as
+    //! one that happens to have the same archetypes. Rebuilds the slot map, the pair registry
+    //! and the pair indexes from the restored bytes.
+    g_ecs.archetypes |> clear()
+    g_ecs.archetype_lookup |> clear()
+    g_ecs.queries |> clear()
+    g_ecs.query_lookup |> clear()
+    g_ecs.pending |> clear()
+    g_ecs.pending_data |> clear()
+    g_ecs.scratch_h |> clear()
+    g_ecs.scratch_s |> clear()
+    g_ecs.empty_idx = -1
+
+    // The pair registry travels with the snapshot; the archetype index is rebuilt from it.
+    clear(g_pairs)
+    clear(g_pair_archs)
+    clear(g_rel_archs)
+    clear(g_target_pairs)
+    clear(g_pair_changes)
+    clear(g_dirty_components)
+    clear(g_dirty_seen)
+    for (i in range(length(snap.pair_ids))) {
+        g_pairs[snap.pair_ids[i]] := PairInfo(rel = snap.pair_rels[i],
+            target = Entity(snap.pair_targets[i]), stride = snap.pair_strides[i])
     }
-    for (i in range(length(snap.keys))) {
-        var arch & = ecs_archetype(i)
-        if (arch.key != snap.keys[i]) {
-            panic("ecs: snapshot archetype {i} does not match the world")
+    g_has_pairs = !empty(g_pairs)
+
+    for (ai in range(length(snap.keys))) {
+        var arch <- new EcsArchetype(key = snap.keys[ai])
+        arch.types := snap.types[ai]
+        arch.columns |> resize(length(arch.types))
+        for (ci in range(length(arch.types))) {
+            arch.columns[ci].hash = arch.types[ci]
+            arch.columns[ci].stride = snap.strides[ai][ci]
+            arch.columns[ci].data := snap.data[ai][ci]
         }
-        arch.size = snap.sizes[i]
-        arch.entities := snap.entities[i]
-        for (ci in range(length(arch.columns))) {
-            arch.columns[ci].data := snap.data[i][ci]
+        arch.size = snap.sizes[ai]
+        arch.entities := snap.entities[ai]
+        g_ecs.archetypes |> push(arch)
+        g_ecs.archetype_lookup[arch.key] = ai + 1
+        IndexArchetype(ai)
+        if (empty(arch.types)) {
+            g_ecs.empty_idx = ai
         }
     }
     g_ecs.generations := snap.generations
     g_ecs.free_indices := snap.free_indices
     g_ecs.high_water = snap.high_water
     g_ecs.alive = snap.alive
-    clear(g_ecs.pending)
-    clear(g_ecs.pending_data)
+    g_ecs.version = snap.version + 1ul
+
     g_ecs.entity_lookup |> resize(length(g_ecs.generations))
     for (i in range(length(g_ecs.generations))) {
         g_ecs.entity_lookup[i] = EcsEntityInfo(generation = g_ecs.generations[i], archetype = -1, row = -1)
@@ -1507,22 +1579,6 @@ def public ecs_restore(var snap : EcsSnapshot) {
             }
         }
     }
-    clear(g_pairs)
-    clear(g_pair_archs)
-    clear(g_rel_archs)
-    clear(g_target_pairs)
-    clear(g_pair_changes)
-    clear(g_dirty_components)
-    clear(g_dirty_seen)
-    for (i in range(length(snap.pair_ids))) {
-        g_pairs[snap.pair_ids[i]] := PairInfo(rel = snap.pair_rels[i],
-            target = Entity(snap.pair_targets[i]), stride = snap.pair_strides[i])
-    }
-    g_has_pairs = !empty(g_pairs)
-    for (ai in range(length(g_ecs.archetypes))) {
-        IndexArchetype(ai)
-    }
-    g_ecs.version += 1ul
 }
 
 def public ecs_stats() : EcsStats {
@@ -3213,17 +3269,17 @@ def public SetTemplateParent(var t : EcsTemplate; idx : int; parent : int) {
     }
 }
 
-def public SpawnTemplate(var t : EcsTemplate) : array<Entity> {
+def public SpawnTemplate(t : EcsTemplate) : array<Entity> {
     //! Creates every entity first, then writes components/scripts and finally links
     //! `ChildOf`, so a parent may come after its child in the plan. Pair callbacks are
-    //! suppressed, like prefab instantiation.
+    //! suppressed, like prefab instantiation. The plan is read, never changed.
     if (g_ecs.in_pass != 0) panic("ecs: SpawnTemplate inside a pass")
     var ids : array<Entity>
     for (n in t.nodes) {
         ids |> push(ecs_create())
     }
     for (i in range(length(t.nodes))) {
-        var n & = unsafe(*(t.nodes[i]))
+        let n & = unsafe(*(t.nodes[i]))
         for (c in n.components) {
             c(ids[i])
         }
@@ -3242,7 +3298,7 @@ def public SpawnTemplate(var t : EcsTemplate) : array<Entity> {
     g_suppress_pair_changes = saved
     // Other relationships are a flat tail: all node entities exist, so an index is enough.
     for (rp in t.relations) {
-        var r & = unsafe(*rp)
+        let r & = unsafe(*rp)
         if (r.source < 0 || r.source >= length(ids)) continue
         if (r.target < 0 || r.target >= length(ids)) continue
         if (r.stride > 0) {
@@ -3292,6 +3348,36 @@ def private CaptureNode(var t : EcsTemplate; eid : Entity; parent : int) : int {
         CaptureNode(t, c, idx)
     }
     return idx
+}
+
+def public CaptureTemplateRoots(roots : array<Entity>) : EcsTemplate {
+    //! Snapshot of a forest: every root's subtree appended in the given order. A scene has
+    //! several roots, so the writer captures the whole list rather than one tree.
+    var t : EcsTemplate
+    for (root in roots) {
+        if (!ecs_is_alive(root)) continue
+        var sub <- CaptureTemplate(root)
+        let base = length(t.nodes)
+        for (i in range(length(sub.nodes))) {
+            var src & = unsafe(*(sub.nodes[i]))
+            let idx = AddTemplateNode(t, src.parent >= 0 ? src.parent + base : -1)
+            unsafe {
+                (*t.nodes[idx]).eid = src.eid
+                for (c in src.components) {
+                    (*t.nodes[idx]).components |> push(c)
+                }
+                for (sc in src.scripts) {
+                    (*t.nodes[idx]).scripts |> push(sc)
+                }
+            }
+        }
+        for (ri in range(length(sub.relations))) {
+            var rr & = unsafe(*(sub.relations[ri]))
+            AddTemplateRelation(t, rr.source + base, rr.target + base, rr.rel, rr.stride,
+                                rr.stride > 0 ? unsafe(addr(rr.data[0])) : null)
+        }
+    }
+    return <- t
 }
 
 def public CaptureTemplate(root : Entity) : EcsTemplate {

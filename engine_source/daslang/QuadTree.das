@@ -3,8 +3,9 @@ options relaxed_assign = false
 
 module QuadTree shared public
 
-require daslib/decs
 require math
+require tryengine/Ecs
+require tryengine/EcsMacros
 require tryengine/TransformSystem
 require tryengine/Types
 
@@ -64,23 +65,21 @@ def public load_node_entity(var tree : QuadTree&; nodeIdx : int) {
     let center = tree.nodes[nodeIdx].center
     let halfSize = tree.nodes[nodeIdx].halfSize
 
-    let eid = create_entity() @(e, cmp) {
-        cmp |> set("tag", "QuadChunk_D{depth}_{nodeIdx}")
-        ApplyEntityTransform(
-            cmp,
-            float3(center.x, center.y, 0.0f),
-            float4(0.0f, 0.0f, 0.0f, 1.0f),
-            float3(halfSize, halfSize, 1.0f)
-        )
-        cmp |> set(RELATIONSHIP_FIELD, Relationship())
-    }
+    let eid = Spawn()
+    EcsSet(eid, Tag(value = "QuadChunk_D{depth}_{nodeIdx}"))
+    ApplyEntityTransform(
+        eid,
+        float3(center.x, center.y, 0.0f),
+        float4(0.0f, 0.0f, 0.0f, 1.0f),
+        float3(halfSize, halfSize, 1.0f)
+    )
 
     tree.nodes[nodeIdx].ownedEntities |> push(eid)
 }
 
 def public unload_node_entity(var tree : QuadTree&; nodeIdx : int) {
     for (eid in tree.nodes[nodeIdx].ownedEntities) {
-        delete_entity(eid)
+        Ecs::Destroy(eid)
     }
     tree.nodes[nodeIdx].ownedEntities |> clear()
 

@@ -5,20 +5,19 @@ module Scene shared public
 
 //! Scene document: application, saving and the active-scene resource set.
 //!
-//! A scene stores authored components and `parentLocalId` (a local index in `entities`) for
-//! entities that have a parent; a root stores no such field. `eid` and the derived
-//! `relationship` never reach the file.
+//! A scene *is* an `Ecs::EcsTemplate`: the typed text (`tryengine/EcsIO`) is read once into a
+//! spawn plan, and applying the scene spawns that plan. Nothing here parses text, and
+//! `Scene::Load` neither reads the disk nor waits.
 //!
-//! A scene is applied from its compiled entity set; the text is read and compiled by
-//! `Loader::Load`. `Scene::Load` is the synchronous apply step: it never reads the disk and
-//! never waits.
+//! The hierarchy in the file is `parent` (a node index); in the world it is the built-in
+//! `ChildOf` relationship, so a scene has as many roots as it wants and a root is simply a
+//! node with `parent = -1`.
 
 require tryengine/AssetCache
-require tryengine/ConfigFormat
-require tryengine/ConfigFormatBoost
+require tryengine/Assets
 require tryengine/Content
-require tryengine/EcsMacro
-require tryengine/EntitySet
+require tryengine/Ecs
+require tryengine/EcsIO
 require tryengine/FileReader
 // The live host only exists in the development hosts (the editor, the CLI gate and
 // the probes). The game pak is compiled without it, so these modules stay clean of
@@ -26,14 +25,12 @@ require tryengine/FileReader
 require ?live_host live_host
 require ?live_host live/live_vars
 require tryengine/Model
-require tryengine/Serializable
+require tryengine/Profiling
 require tryengine/TransformSystem
 require tryengine/Types
 require tryResources
 
 require daslib/async_boost
-require daslib/decs
-require daslib/decs_boost
 require daslib/linq
 
 struct Scene {
@@ -41,9 +38,9 @@ struct Scene {
     requireMaterials : array<uint64>
 }
 
-// Editor play mode snapshots the scene description together with the DECS heap: the
-// heap restores the entities, and this restores the resource references the entities
-// render through. The game never captures or applies it.
+// Editor play mode snapshots the scene description together with the entity world: the
+// world snapshot restores the entities, and this restores the resource references the
+// entities render through. The game never captures or applies it.
 struct public SceneState {
     name : string
     path : string
@@ -58,8 +55,7 @@ struct LoadedSceneContext {
 
 // The active scene is the resource set the world renders through: the open document and the
 // refcounted mesh/material ids. `@live` carries both across a reload without re-holding
-// anything — the old generation's holds were never released, so the counts stay correct and
-// the caller does not have to call ApplyState from a reload hook.
+// anything — the old generation's holds were never released, so the counts stay correct.
 var @live scene_context : LoadedSceneContext
 var @live active_scene : Scene
 
@@ -93,239 +89,50 @@ def private NotifySceneUnloaded() {
     }
 }
 
-def private SceneNoop() {
-}
-
 // Scenes live in content, so a bare path is relative to `content/`. The extension is
 // always explicit and is never appended here.
 def private ScenePath(path : string) : string {
     return Content::ResolvePath(DocumentKind.Scene, path)
 }
 
-// Scenes store the hierarchy as a local index (`parentLocalId`) on entities that have a
-// parent, exactly like a prefab: DECS assigns fresh `EntityId`s on load, so an absolute id
-// from the file would be stale. A root has no parent and stores no field; writing the root
-// parent id is an error, the format has no compatibility path for it.
-let private SCENE_ROOT_PARENT : uint = 4294967295u
-
-// The entity id lives in the archetype row. Save needs it to turn an absolute parent id
-// back into a local index; the same read is used for the relationship component.
-def private EntityIdAt(var arch : Archetype&; index : int64) : EntityId {
-    unsafe {
-        let comp & = arch.components[arch.eidIndex]
-        return *addr<EntityId?>(comp.data[index * int64(comp.stride)])
-    }
-}
-
-def private RelationshipAt(var arch : Archetype&; comp_idx : int; index : int64) : Relationship {
-    unsafe {
-        let comp & = arch.components[comp_idx]
-        return *addr<Relationship?>(comp.data[index * int64(comp.stride)])
-    }
-}
-
 // ---------------------------------------------------------------------------
-// Compilation: parsed document -> ready-to-create entity set
+// Compilation: text -> ready-to-spawn template
 // ---------------------------------------------------------------------------
 
-//! Compiles a parsed scene document into its runtime form: resolved component bytes per
-//! entity, the sibling graph, the baked world transforms and the archetype groups. The parsed
-//! document is consumed here, so what stays in the cache is the form the world is created
-//! from, not a ConfigFormat tree: applying a scene neither parses a field nor dispatches one
-//! by name, and an invalid document fails at load instead of in the middle of an apply.
-//!
-//! A scene stores `parentLocalId` as an index into the file's `entities` order, and a parent
-//! may come after its child, so the hierarchy is resolved after every node exists. An entity
-//! that is not an object is skipped with a warning, and a parent that does not name a loaded
-//! entity leaves the node a root.
-def public CompileScene(var document : Content::Document?) : EntitySet::EntitySetTemplate? {
-    if (document == null || document.root == null || !(document.root.value is _object)) {
-        print("[SCENE ERROR] scene document root is not an object.\n")
+//! Reads a scene text into its spawn plan and the resource ids it names. One place that
+//! turns text into a template; the loader calls it once per file.
+def public CompileScene(path : string; var text : string; var deps : Content::Dependencies) : Ecs::EcsTemplate? {
+    var tplDeps : EcsIO::EcsTemplateDeps
+    var tpl <- EcsIO::ReadTemplateDeps(text, tplDeps)
+    let error = EcsIO::TakeReadError()
+    if (!empty(error)) {
+        print("[SCENE ERROR] '{path}': {error}\n")
         return null
     }
-
-    assume root_obj = document.root.value as _object
-    if (!root_obj |> key_exists("entities")) {
-        print("[SCENE ERROR] scene document is missing 'entities'.\n")
-        return null
-    }
-
-    let entities_cf = root_obj?["entities"] ?? null
-    if (entities_cf == null || !(entities_cf.value is _array)) {
-        print("[SCENE ERROR] 'entities' field is not an array.\n")
-        return null
-    }
-    assume entities_arr = entities_cf.value as _array
-
-    var strings : array<string>
-    EntitySet::CollectStrings(document.root, strings)
-
-    // A root stores no `parentLocalId`; spelling the root parent id out is an error, not a
-    // second way to say the same thing.
-    for (ent_idx in range(length(entities_arr))) {
-        let ent_cf = entities_arr[ent_idx]
-        if (ent_cf == null || !(ent_cf.value is _object)) {
-            continue
-        }
-        assume ent_obj = ent_cf.value as _object
-        let parent_cf = ent_obj?["parentLocalId"] ?? null
-        if (parent_cf != null && from_CF(parent_cf, type<uint>) == SCENE_ROOT_PARENT) {
-            print("[SCENE ERROR] Element #{ent_idx}: a root must not store parentLocalId.\n")
-            return null
-        }
-    }
-
-    var nodes : array<EntitySet::EntityNode>
-    // File index of a node -> index in `nodes`; a skipped element leaves a hole.
-    var node_of : table<int; int>
-    var file_parent : array<int>
-    var warnings_count = 0
-
-    for (ent_idx in range(length(entities_arr))) {
-        let ent_cf = entities_arr[ent_idx]
-        if (ent_cf == null || !(ent_cf.value is _object)) {
-            print("[SCENE WARNING] Element #{ent_idx} is not a valid Config object. Skipped.\n")
-            warnings_count++
-            continue
-        }
-
-        assume ent_obj = ent_cf.value as _object
-
-        var entity_tag = "Entity_{ent_idx}"
-        if (ent_obj |> key_exists("tag")) {
-            let tag_cf = ent_obj?["tag"] ?? null
-            if (tag_cf != null && tag_cf.value is _string) {
-                entity_tag = from_CF(tag_cf, type<string>)
-            }
-        }
-
-        var parent_index = -1
-        let parent_cf = ent_obj?["parentLocalId"] ?? null
-        if (parent_cf != null) {
-            parent_index = int(from_CF(parent_cf, type<uint>))
-        }
-
-        var node <- EntitySet::EntityNode()
-        node.parent = -1
-        node.first_child = -1
-        node.prev = -1
-        node.next = -1
-
-        // The defaults come first so every entity has an identity transform and an unlinked
-        // relationship even when the file omits them; the derived `_world` is added below.
-        node.values |> set(TRANSFORM_FIELD, Transform())
-        node.values |> set(RELATIONSHIP_FIELD, Relationship())
-
-        for (field_name in keys(ent_obj)) {
-            // `eid` is assigned by DECS, and the hierarchy is structural (written below).
-            if (field_name == "eid" || field_name == "parentLocalId") {
-                continue
-            }
-            let cf = ent_obj?[field_name] ?? null
-            // Only components declared `save = true` are authored data. A runtime component in
-            // a hand-edited scene is dropped like an unknown field.
-            if (!EcsShouldSave(field_name)) {
-                print("[SCENE WARNING] Entity '{entity_tag}': field '{field_name}' is not a saved component. Skipped.\n")
-                warnings_count++
-                continue
-            }
-            if (cf == null || cf.value is _null) {
-                print("[SCENE WARNING] Entity '{entity_tag}': Field '{field_name}' is null. Skipped.\n")
-                warnings_count++
-                continue
-            }
-            if (!ApplyDecsConfigField(node.values, field_name, cf, cf.typeName)) {
-                print("[SCENE WARNING] Entity '{entity_tag}': Field '{field_name}' has unsupported ConfigFormat type. Skipped.\n")
-                warnings_count++
-            }
-        }
-
-        node.model = decs::get(node.values, Model::MODEL_FIELD, ModelRender())
-
-        node_of[ent_idx] = length(nodes)
-        nodes |> emplace(node)
-        file_parent |> push(parent_index)
-    }
-
-    // Resolve file indices to node indices. A parent that is missing, skipped or points at the
-    // node itself leaves the entity a root.
-    for (node_index in range(length(nodes))) {
-        let file_index = file_parent[node_index]
-        var parent = -1
-        if (file_index >= 0 && key_exists(node_of, file_index)) {
-            parent = node_of[file_index]
-            if (parent == node_index) {
-                parent = -1
-            }
-        }
-        if (file_index >= 0 && parent < 0) {
-            print("[SCENE WARNING] Element #{file_index} does not name a loaded entity; treated as a root.\n")
-            warnings_count++
-        }
-        nodes[node_index].parent = parent
-    }
-
-    // Derived relationship graph: only parents are stored on disk, and the file order is also
-    // sibling order.
-    var last_child : table<int; int>
-    for (node_index in range(length(nodes))) {
-        let parent = nodes[node_index].parent
-        if (parent < 0) {
-            continue
-        }
-        if (key_exists(last_child, parent)) {
-            let previous = last_child[parent]
-            nodes[previous].next = node_index
-            nodes[node_index].prev = previous
-        } else {
-            nodes[parent].first_child = node_index
-        }
-        last_child[parent] = node_index
-    }
-
-    EntitySet::BakeWorldTransforms(nodes)
-
-    var deps : Content::Dependencies
-    clone(deps.meshes, document.deps.meshes)
-    clone(deps.materials, document.deps.materials)
-    clone(deps.textures, document.deps.textures)
-    clone(deps.fonts, document.deps.fonts)
-
-    if (warnings_count > 0) {
-        print("[SCENE] '{document.path}': {warnings_count} warning(s) while compiling\n")
-    }
-
-    var groups <- EntitySet::BuildGroups(nodes)
-    return new EntitySet::EntitySetTemplate(
-        path = document.path,
-        name = Content::Stem(document.path),
-        strings <- strings,
-        nodes <- nodes,
-        groups <- groups,
-        deps <- deps
-    )
+    clone(deps.meshes, tplDeps.meshes)
+    clone(deps.materials, tplDeps.materials)
+    return new Ecs::EcsTemplate(nodes <- tpl.nodes, relations <- tpl.relations)
 }
 
 // ---------------------------------------------------------------------------
 // AssetCache kind
 // ---------------------------------------------------------------------------
 
-var private g_values : table<string; EntitySet::EntitySetTemplate?>
+var private g_values : table<string; Ecs::EcsTemplate?>
 
 //! Starts loading one scene document. False means the storage layer does not know the path.
 def public Request(path : string) : bool {
     return AssetCache::Request("scene", path)
 }
 
-//! One step of the scene state machine: reads the text once and compiles the document.
+//! One step of the scene state machine: reads the text once and compiles the spawn plan.
 def public Advance(path : string) : AssetCache::AssetState {
-    return AssetCache::Advance(g_values, path, Content::ItemsField(DocumentKind.Scene),
-                               @@CompileScene)
+    return AssetCache::AdvanceText(g_values, path, @@CompileScene)
 }
 
 //! Reading the scene's own table is a plain non-generic access; the generic cache only writes
 //! values, so the returned set keeps its non-const type.
-def private CachedTemplate(resolved : string) : EntitySet::EntitySetTemplate? {
+def public CachedTemplate(resolved : string) : Ecs::EcsTemplate? {
     if (AssetCache::State(resolved) != AssetCache::AssetState.Ready) {
         return null
     }
@@ -349,6 +156,10 @@ def public Clear() {
     AssetCache::Clear(g_values, "scene")
 }
 
+// ---------------------------------------------------------------------------
+// Active scene
+// ---------------------------------------------------------------------------
+
 //! The editor's first load: there is no file yet, but it is still a scene load.
 def public LoadEmptyScene() {
     Create("")
@@ -369,8 +180,7 @@ def public UnloadActiveScene() {
     active_scene.requireMeshs |> clear()
     active_scene.requireMaterials |> clear()
     active_scene <- Scene()
-    decs::restart()
-    EcsApplyRegistry()
+    Ecs::ecs_reset()
 }
 
 def private ReleaseActiveSceneResources() {
@@ -393,7 +203,7 @@ def public GetScenePath() : string {
 }
 
 //! Editor play mode: the scene the editor had open before GameStart. `ApplyState` puts
-//! it back and re-requests its resources; the caller restores the DECS heap separately.
+//! it back and re-requests its resources; the caller restores the world separately.
 def public CaptureState() : SceneState {
     var state : SceneState
     state.name = scene_context.scene_name
@@ -404,8 +214,8 @@ def public CaptureState() : SceneState {
 }
 
 //! Releases the resources of the scene that is active now (the play scene), installs
-//! the captured editor scene, and requests its resources again. Does not touch DECS:
-//! the caller loads the heap snapshot after this.
+//! the captured editor scene, and requests its resources again. Does not touch the world:
+//! the caller loads the world snapshot after this.
 def public ApplyState(var state : SceneState) {
     ReleaseActiveSceneResources()
 
@@ -427,18 +237,16 @@ def public ApplyState(var state : SceneState) {
 }
 
 //! Synchronous scene apply from the compiled cache. It never reads the disk and never waits:
-//! the caller must have preloaded the scene first (`Loader::Load` with `AddScene`). Returns
-//! false and prints what was missing when the scene was not preloaded or its resources are not
-//! resident.
+//! the caller must have preloaded the scene first (`Loader::Load` with `AddScene`).
 def public Load(path : string) : bool {
     let resolved = ScenePath(path)
-    let compiled = CachedTemplate(resolved)
+    var compiled = CachedTemplate(resolved)
     if (compiled == null) {
         print("[SCENE ERROR] Scene '{resolved}' was not preloaded; add it to the LoaderRequest before Scene::Load.\n")
         return false
     }
 
-    if (!ApplyTemplate(compiled)) {
+    if (!ApplyTemplate(compiled, resolved)) {
         return false
     }
 
@@ -446,31 +254,22 @@ def public Load(path : string) : bool {
     return true
 }
 
-//! Swaps the world for a compiled scene: validates that every model it names is resident,
-//! installs the resource set and creates the entities. Everything is checked before the world
-//! is touched, so a cold cache is one clear error instead of a half-applied scene.
-def private ApplyTemplate(compiled : EntitySet::EntitySetTemplate?) : bool {
+//! Swaps the world for a compiled scene: validates that every resource it names is resident,
+//! installs the resource set and spawns the plan. Everything is checked before the world is
+//! touched, so a cold cache is one clear error instead of a half-applied scene.
+def private ApplyTemplate(var compiled : Ecs::EcsTemplate?; resolved : string) : bool {
     if (compiled == null) {
         return false
     }
 
-    // Appearance is resolved before the world is touched: the frame loop never loads, so a
-    // model that is not resident is a load error, not a pop-in.
-    var model_refs : array<Model::ModelRefs>
-    if (!EntitySet::ResolveModels(compiled, model_refs)) {
-        print("[SCENE ERROR] Scene '{compiled.path}' was not fully preloaded; add it to the LoaderRequest before Scene::Load.\n")
-        return false
-    }
-
-    // The header may list ids no entity uses; they are still the document's dependencies and
-    // the loader was asked for them.
-    for (mesh_id in compiled.deps.meshes) {
+    let deps <- AssetCache::Dependencies(resolved)
+    for (mesh_id in deps.meshes) {
         if (!ResourceIsReadyMesh(mesh_id)) {
             print("[SCENE ERROR] mesh {mesh_id:d} is not loaded; preload the scene first.\n")
             return false
         }
     }
-    for (mat_id in compiled.deps.materials) {
+    for (mat_id in deps.materials) {
         if (!ResourceIsReadyMaterial(mat_id)) {
             print("[SCENE ERROR] material {mat_id:d} is not loaded; preload the scene first.\n")
             return false
@@ -478,25 +277,16 @@ def private ApplyTemplate(compiled : EntitySet::EntitySetTemplate?) : bool {
     }
 
     UnloadActiveScene()
-    scene_context.scene_name = Content::Stem(compiled.path)
-    scene_context.scene_path = compiled.path
+    scene_context.scene_name = Content::Stem(resolved)
+    scene_context.scene_path = resolved
 
-    // The dependency set was collected once while compiling, so the active scene releases
-    // exactly what it requested.
-    clone(active_scene.requireMeshs, compiled.deps.meshes)
-    clone(active_scene.requireMaterials, compiled.deps.materials)
+    // The dependency set was collected while reading, so the active scene releases exactly
+    // what it requested.
+    clone(active_scene.requireMeshs, deps.meshes)
+    clone(active_scene.requireMaterials, deps.materials)
 
-    // The document lists the explicit overrides; a model without one uses the mesh artifact
-    // default, so the scene takes its own reference on that material as well and releases it
-    // on unload together with everything else.
-    for (refs in model_refs) {
-        if (refs.material != 0ul && !active_scene.requireMaterials.contains(refs.material)) {
-            active_scene.requireMaterials |> push(refs.material)
-        }
-    }
-
-    // Reference-only: the loader already brought every id the document lists. A hold that
-    // fails means the resource was not preloaded; the frame path never starts a read.
+    // Reference-only: the loader already brought every id. A hold that fails means the
+    // resource was not preloaded; the frame path never starts a read.
     for (mesh_id in active_scene.requireMeshs) {
         if (!HoldMeshResource(mesh_id)) {
             print("[SCENE ERROR] mesh {mesh_id:d} is not resident; preload the scene first.\n")
@@ -508,27 +298,43 @@ def private ApplyTemplate(compiled : EntitySet::EntitySetTemplate?) : bool {
         }
     }
 
-    var entity_ids : array<EntityId>
-    if (length(compiled.nodes) > 0) {
-        let root = EntitySet::CreateEntities(compiled, float3(0.0f, 0.0f, 0.0f), model_refs, entity_ids)
-        if (root == INVALID_ENTITY_ID) {
-            return false
-        }
-    }
+    var ids <- Ecs::SpawnTemplate(unsafe(*compiled))
+    ResolveModels(ids)
+    // The editor loads a scene after EngineUpdate has already run this frame, so the first
+    // world pass is here; otherwise children would show their local pose for one frame.
+    UpdateWorldTransforms()
 
-    print("[SCENE] '{scene_context.scene_path}': {length(entity_ids)} entities, {length(active_scene.requireMeshs)} mesh(es), {length(active_scene.requireMaterials)} material(s)\n")
+    print("[SCENE] '{scene_context.scene_path}': {length(ids)} entities, {length(active_scene.requireMeshs)} mesh(es), {length(active_scene.requireMaterials)} material(s)\n")
     return true
 }
+
+//! Writes the runtime mesh/material pointers of the fresh entities. The effective material of
+//! a model without an override is the mesh artifact default, so the scene takes its own
+//! reference on it as well and releases it on unload together with everything else.
+def private ResolveModels(ids : array<EntityId>) {
+    for (eid in ids) {
+        var model : ModelRender = ModelRender()
+        if (!EcsTryGet(eid, type<ModelRender>, model)) {
+            continue
+        }
+        let refs = Model::Resolve(model.mesh, model.material)
+        if (refs.mesh != 0ul && !Model::IsReady(refs)) {
+            print("[SCENE ERROR] entity mesh {refs.mesh:d} is not resident; preload the scene first.\n")
+        }
+        Model::WriteRefs(eid, refs)
+        if (refs.material != 0ul && !active_scene.requireMaterials.contains(refs.material)) {
+            active_scene.requireMaterials |> push(refs.material)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Saving
+// ---------------------------------------------------------------------------
 
 [async]
 def public SaveCurrentScene() : void {
     await(SaveSceneAsync(scene_context.scene_path))
-}
-
-struct private SaveSceneDTO {
-    requireMeshs : array<uint64>
-    requireMaterials : array<uint64>
-    entities : array<StructField?>
 }
 
 [async]
@@ -537,7 +343,7 @@ def public SaveSceneAsync(path : string) : void {
     if (empty(target)) {
         print("[SCENE ERROR] Scene has no path; use Save As first.\n")
     } else {
-        let config_text = save_scene_to_config()
+        let config_text = SaveSceneText()
         let written : bool <- await(FileReader::WriteFile(target, config_text))
         if (!written) {
             print("[SCENE ERROR] Failed to write scene to '{target}'.\n")
@@ -548,89 +354,35 @@ def public SaveSceneAsync(path : string) : void {
     }
 }
 
-def private save_scene_to_config() : string {
-    // The saved order defines `parentLocalId`, so collect the rows first and write after.
-    var saved_arch : array<int>
-    var saved_index : array<int64>
-    var entity_ids : array<EntityId>
-    var local_of : table<uint; int>
-
-    for (arch_idx in range(length(decsState.allArchetypes))) {
-        // The editor camera is editor state, not scene content.
-        if (decs::has(decsState.allArchetypes[arch_idx], "editorCameraTag")) {
-            continue
+//! Roots of the open scene in save order. The editor camera is editor state, not scene
+//! content; an entity with no components at all (a freshly spawned empty one, or a runtime
+//! bridge holder) is not content either.
+def private SceneRoots() : array<EntityId> {
+    var roots : array<EntityId>
+    query() $(eid : EntityId) {
+        if (ParentOf(eid) != ECS_NULL_ENTITY) {
+            return
         }
-        for (i in range64(decsState.allArchetypes[arch_idx].size)) {
-            let eid = EntityIdAt(decsState.allArchetypes[arch_idx], i)
-            saved_arch |> push(arch_idx)
-            saved_index |> push(i)
-            entity_ids |> push(eid)
-            local_of[eid.id] = length(entity_ids) - 1
+        if (EcsHas(eid, type<EditorCameraTag>)) {
+            return
         }
+        let ai = Ecs::ecs_entity_archetype(eid)
+        if (ai < 0 || length(Ecs::ecs_archetype(ai).types) == 0) {
+            return
+        }
+        roots |> push(eid)
     }
+    return <- roots
+}
 
-    var entities_list : array<StructField?>
-    var relationship_index : table<int; int>
-    for (entity_idx in range(length(entity_ids))) {
-        let arch_idx = saved_arch[entity_idx]
-        let row = saved_index[entity_idx]
-
-        var entity_obj : table<string; StructField?>
-        for (comp in decsState.allArchetypes[arch_idx].components) {
-            // `eid` is structural; pointers are runtime references. The declaration decides
-            // the rest: only a component with `save = true` reaches the file.
-            if (comp.name == "eid" || comp.info.basicType == Type.tPointer) {
-                continue
-            }
-            if (!EcsShouldSave(comp.name)) {
-                continue
-            }
-
-            var cf_val = DecsComponentToCF(comp, row)
-            if (cf_val == null) {
-                print("[SCENE WARNING] Component '{comp.name}' of type '{comp.info.fullName}' is declared save = true but has no writer; skipped.\n")
-                continue
-            }
-            cf_val.name = comp.name
-            entity_obj[comp.name] = cf_val
-        }
-
-        // The hierarchy is authored as a local index, not as absolute entity ids. A root has
-        // no parent, so it stores no `parentLocalId`.
-        var parent_local = SCENE_ROOT_PARENT
-        if (decs::has(decsState.allArchetypes[arch_idx], RELATIONSHIP_FIELD)) {
-            if (!key_exists(relationship_index, arch_idx)) {
-                relationship_index[arch_idx] = decs::find_component_index(
-                    decsState.allArchetypes[arch_idx], RELATIONSHIP_FIELD)
-            }
-            let rel = RelationshipAt(
-                decsState.allArchetypes[arch_idx], relationship_index[arch_idx], row)
-            if (rel.parent != INVALID_ENTITY_ID && key_exists(local_of, rel.parent.id)) {
-                let parent_idx = local_of[rel.parent.id]
-                if (entity_ids[parent_idx].generation == rel.parent.generation) {
-                    parent_local = uint(parent_idx)
-                }
-            }
-        }
-        if (parent_local != SCENE_ROOT_PARENT) {
-            var parent_cf = CF(parent_local)
-            parent_cf.name = "parentLocalId"
-            entity_obj["parentLocalId"] = parent_cf
-        }
-
-        var entity_cf = CF(entity_obj)
-        entity_cf.typeName = "Entity"
-        entities_list |> push(entity_cf)
-    }
-
+//! Serialized text of the open scene. The writer walks the live world, so the result is the
+//! same format `EcsIO::ReadTemplate` consumes.
+def public SaveSceneText() : string {
+    // The saved resource set is what the scene needs, not what the editor happens to hold.
     active_scene.requireMeshs |> clear()
     active_scene.requireMaterials |> clear()
-
-    // The scene stores authored ids, not references: a mesh guide and the uid of an optional
-    // authoritative `.mat`. The effective material (an override, or the mesh artifact default)
-    // is what the runtime releases, so the header carries the resolved id.
     var material_refs : array<uint64>
-    query() $(model : ModelRender) {
+    query() $(eid : EntityId; model : ModelRender) {
         if (model.mesh != 0ul && !active_scene.requireMeshs.contains(model.mesh)) {
             active_scene.requireMeshs |> push(model.mesh)
         }
@@ -643,13 +395,8 @@ def private save_scene_to_config() : string {
         }
     }
 
-    var dto <- SaveSceneDTO(
-        requireMeshs := active_scene.requireMeshs,
-        requireMaterials <- material_refs,
-        entities <- entities_list
-    )
-
-    return write_config(CF(dto))
+    return EcsIO::WriteTemplateRoots(SceneRoots(), EcsIO::EcsTemplateKind.Scene,
+                                     Content::Stem(scene_context.scene_path))
 }
 
 struct SceneHeader {
@@ -674,7 +421,8 @@ def public GetSceneHeader(path : string) : SceneHeader {
         return <- header
     }
 
-    clone(header.requireMeshs, compiled.deps.meshes)
-    clone(header.requireMaterials, compiled.deps.materials)
+    let deps <- AssetCache::Dependencies(resolved)
+    clone(header.requireMeshs, deps.meshes)
+    clone(header.requireMaterials, deps.materials)
     return <- header
 }

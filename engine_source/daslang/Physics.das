@@ -13,17 +13,15 @@ module Physics shared public
 //! CharacterBody component carries its handle.
 
 require math
-require daslib/decs
-require daslib/decs_boost
 require tryengine/ConfigFormatBoost
-require tryengine/EcsMacro
+require tryengine/Ecs
+require tryengine/EcsMacros
 // The live host only exists in the development hosts (the editor, the CLI gate and
 // the probes). The game pak is compiled without it, so these modules stay clean of
 // live: the guarded require is skipped and @live is just an unused annotation.
 require ?live_host live_host
 require ?live_host live/live_vars
 require tryengine/Profiling
-require tryengine/Serializable
 require tryengine/Time
 require tryengine/TransformSystem
 require tryengine/Types
@@ -112,7 +110,7 @@ struct PhysicsContact {
 // root entity: the component sync creates it on the first Update after the components
 // appear and recreates it when an authored field changes.
 
-[DecsSerializable]
+[Component]
 struct RigidBody {
     //! PhysicsMotion as an int: 0 static, 1 kinematic, 2 dynamic.
     @min = 0
@@ -130,19 +128,19 @@ struct RigidBody {
     sensor : bool = false
 }
 
-[DecsSerializable]
+[Component]
 struct BoxCollider {
     //! Half size on each axis: the full box is twice this.
     half_extents : float3 = float3(0.5f, 0.5f, 0.5f)
 }
 
-[DecsSerializable]
+[Component]
 struct SphereCollider {
     @min = 0.001
     radius : float = 0.5f
 }
 
-[DecsSerializable]
+[Component]
 struct CapsuleCollider {
     @min = 0.001
     radius : float = 0.5f
@@ -151,7 +149,7 @@ struct CapsuleCollider {
     half_height : float = 0.5f
 }
 
-[DecsSerializable]
+[Component]
 struct CylinderCollider {
     @min = 0.001
     radius : float = 0.5f
@@ -159,7 +157,7 @@ struct CylinderCollider {
     half_height : float = 0.5f
 }
 
-[DecsSerializable]
+[Component]
 struct PlaneCollider {
     //! Half size of the debug grid; the Jolt plane itself is infinite.
     half_extents : float3 = float3(10.0f, 10.0f, 0.0f)
@@ -168,6 +166,7 @@ struct PlaneCollider {
 //! Runtime bridge to a Jolt body. Declared `transient = true, hidden = true` below: it is
 //! not saved, not listed in Add Component, and never authored. `signature` is the shape and
 //! material the body was created from; a mismatch means the body is recreated.
+[Component(hidden, transient)]
 struct PhysicsBody {
     handle    : uint64 = 0ul
     signature : uint64 = 0ul
@@ -179,7 +178,7 @@ struct PhysicsBody {
 //! steps, slopes and pushing dynamic bodies. A RigidBody on the same entity is ignored while
 //! CharacterController is present; a character is not a body and does not collide with other
 //! characters.
-[DecsSerializable]
+[Component]
 struct CharacterController {
     @min = 0.0
     mass : float = 70.0f
@@ -198,6 +197,7 @@ struct CharacterController {
 //! Runtime bridge to a virtual character. Hidden and transient like PhysicsBody: the component
 //! sync creates it from CharacterController + CapsuleCollider. A signature mismatch means the
 //! character is recreated.
+[Component(hidden, transient)]
 struct CharacterBody {
     handle    : uint64 = 0ul
     signature : uint64 = 0ul
@@ -207,7 +207,7 @@ struct CharacterBody {
 //! Meaningful only with a collider and a dynamic RigidBody: a static or kinematic body ignores
 //! it, and a character entity has no body to push. The force is frame-rate independent, so
 //! leaving the component on accelerates the body until it is removed or set to zero.
-[DecsSerializable]
+[Component]
 struct ConstantForce {
     //! Newtons.
     force : float3 = float3(0.0f, 0.0f, 0.0f)
@@ -218,16 +218,6 @@ struct ConstantForce {
 //! The physics component set. Colliders, RigidBody, CharacterController and ConstantForce are
 //! one-value structs, so they are [DecsSerializable] and written as one ConfigFormat object;
 //! PhysicsBody and CharacterBody are runtime bridges and are transient.
-%ecs~("rigidBody", type<RigidBody>) %%
-%ecs~("boxCollider", type<BoxCollider>) %%
-%ecs~("sphereCollider", type<SphereCollider>) %%
-%ecs~("capsuleCollider", type<CapsuleCollider>) %%
-%ecs~("cylinderCollider", type<CylinderCollider>) %%
-%ecs~("planeCollider", type<PlaneCollider>) %%
-%ecs~("physicsBody", type<PhysicsBody>, hidden = true, transient = true) %%
-%ecs~("characterController", type<CharacterController>) %%
-%ecs~("characterBody", type<CharacterBody>, hidden = true, transient = true) %%
-%ecs~("constantForce", type<ConstantForce>) %%
 
 //! Physics gets its own clock under the game clock: pausing the game freezes the
 //! simulation, and a slowed game clock slows the physics without touching the engine.
@@ -305,11 +295,11 @@ def private MixSignature(hash : uint64; value : uint64) : uint64 {
 //! generation. LLVM JIT cannot lower reinterpret<EntityId, uint64>, so both directions are
 //! numeric; the C++ side only compares keys and never decodes them.
 def private EntityRaw(eid : EntityId) : uint64 {
-    return uint64(eid.id) | (uint64(uint(eid.generation)) << 32)
+    return Ecs::EcsRaw(eid)
 }
 
 def private EntityFromRaw(raw : uint64) : EntityId {
-    return EntityId(id = uint(raw & 0xFFFFFFFFul), generation = int(uint(raw >> 32)))
+    return Ecs::EcsFromRaw(raw)
 }
 
 def private MotionFromInt(value : int) : PhysicsMotion {
@@ -370,28 +360,23 @@ def private MakeBodyDesc(transform : Transform; settings : RigidBody; shape : Ph
     return <- desc
 }
 
+// The reconciliation pass runs inside query scopes, where an immediate structural change is
+// refused, so the bridge components are queued and applied by one `commit()` at the end.
+
 def private SetPhysicsBodyComponent(eid : EntityId; value : PhysicsBody) {
-    update_entity(eid) @(eid, cmp) {
-        cmp |> set("physicsBody", value)
-    }
+    Ecs::EcsAdd(eid, value)
 }
 
 def private RemovePhysicsBodyComponent(eid : EntityId) {
-    update_entity(eid) @(eid, cmp) {
-        decs::remove(cmp, "physicsBody")
-    }
+    Ecs::EcsRemove(eid, type<PhysicsBody>)
 }
 
 def private SetCharacterBodyComponent(eid : EntityId; value : CharacterBody) {
-    update_entity(eid) @(eid, cmp) {
-        cmp |> set("characterBody", value)
-    }
+    Ecs::EcsAdd(eid, value)
 }
 
 def private RemoveCharacterBodyComponent(eid : EntityId) {
-    update_entity(eid) @(eid, cmp) {
-        decs::remove(cmp, "characterBody")
-    }
+    Ecs::EcsRemove(eid, type<CharacterBody>)
 }
 
 //! Builds the character description from the authored components. The entity Transform is the
@@ -414,7 +399,8 @@ def private MakeCharacterDesc(transform : Transform; settings : CharacterControl
 //! component changes are only queued; ReconcileCharacters commits after all queries.
 def private EnsureCharacterForCollider(eid : EntityId; desc : CharacterDesc; parented : bool) : bool {
     let signature = CharacterSignature(desc)
-    let current = get_component(eid, "characterBody", CharacterBody())
+    var current : CharacterBody = CharacterBody()
+    EcsTryGet(eid, type<CharacterBody>, current)
 
     // A child's local Transform is not a world pose, so components do not own a character there.
     if (parented) {
@@ -450,15 +436,18 @@ def private EnsureCharacterForCollider(eid : EntityId; desc : CharacterDesc; par
 
 //! A child's local Transform is not a world pose; an orphan whose parent was deleted is a
 //! root, the same rule TransformSystem follows.
-def private HasLiveParent(relationship : Relationship) : bool {
-    return relationship.parent != INVALID_ENTITY_ID && decs::is_alive(relationship.parent)
+def private HasLiveParent(eid : EntityId) : bool {
+    // A ChildOf pair to a destroyed target is removed by the relationship cleanup, so a
+    // non-null parent is a live one.
+    return ParentOf(eid) != ECS_NULL_ENTITY
 }
 
 //! Brings one collider entity in line with its components. Called from inside a query, so
 //! component changes are only queued; ReconcileComponents commits after all queries.
 def private EnsureBodyForCollider(eid : EntityId; desc : PhysicsBodyDesc; parented : bool) : bool {
     let signature = BodySignature(desc)
-    let current = get_component(eid, "physicsBody", PhysicsBody())
+    var current : PhysicsBody = PhysicsBody()
+    EcsTryGet(eid, type<PhysicsBody>, current)
 
     // A child's local Transform is not a world pose, so components do not own a body there.
     if (parented) {
@@ -493,57 +482,76 @@ def private EnsureBodyForCollider(eid : EntityId; desc : PhysicsBodyDesc; parent
     return true
 }
 
-//! Reconciles the ECS components into Jolt bodies. The five collider queries exclude the
-//! higher-priority colliders, so every entity is handled exactly once; no per-frame table
-//! records which entities were seen. A collider without RigidBody is static.
+//! A collider without a RigidBody is a static part of the level.
+def private ColliderSettings(eid : EntityId) : RigidBody {
+    var settings : RigidBody = RigidBody(motion = int(PhysicsMotion.Static))
+    EcsTryGet(eid, type<RigidBody>, settings)
+    return <- settings
+}
+
+//! Reconciles the ECS components into Jolt bodies. The five collider queries are ordered by
+//! priority and every lower-priority one skips entities that carry a higher-priority
+//! collider, so an entity is handled exactly once; a collider without RigidBody is static.
+//! The query macro has no "without" term, so the skip is one presence check per row.
 [profile]
 def private ReconcileComponents() {
     var changed = false
 
-    query() $ [REQUIRE_NOT(characterController)] (eid : EntityId; transform : Transform; boxCollider : BoxCollider) {
-        let settings = get_component(eid, "rigidBody", RigidBody(motion = int(PhysicsMotion.Static)))
-        let relationship = get_component(eid, "relationship", Relationship())
-        let desc = MakeBodyDesc(transform, settings, PhysicsShape.Box, boxCollider.half_extents, 0.0f, 0.0f)
-        if (EnsureBodyForCollider(eid, desc, HasLiveParent(relationship))) {
+    query() $(eid : EntityId; transform : Transform; boxCollider : BoxCollider) {
+        if (EcsHas(eid, type<CharacterController>)) {
+            return
+        }
+        let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Box,
+                                boxCollider.half_extents, 0.0f, 0.0f)
+        if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
             changed = true
         }
     }
 
-    query() $ [REQUIRE_NOT(boxCollider, characterController)] (eid : EntityId; transform : Transform; sphereCollider : SphereCollider) {
-        let settings = get_component(eid, "rigidBody", RigidBody(motion = int(PhysicsMotion.Static)))
-        let relationship = get_component(eid, "relationship", Relationship())
-        let desc = MakeBodyDesc(transform, settings, PhysicsShape.Sphere, float3(0.0f, 0.0f, 0.0f),
-                                sphereCollider.radius, 0.0f)
-        if (EnsureBodyForCollider(eid, desc, HasLiveParent(relationship))) {
+    query() $(eid : EntityId; transform : Transform; sphereCollider : SphereCollider) {
+        if (EcsHas(eid, type<BoxCollider>) || EcsHas(eid, type<CharacterController>)) {
+            return
+        }
+        let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Sphere,
+                                float3(0.0f, 0.0f, 0.0f), sphereCollider.radius, 0.0f)
+        if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
             changed = true
         }
     }
 
-    query() $ [REQUIRE_NOT(boxCollider, sphereCollider, characterController)] (eid : EntityId; transform : Transform; capsuleCollider : CapsuleCollider) {
-        let settings = get_component(eid, "rigidBody", RigidBody(motion = int(PhysicsMotion.Static)))
-        let relationship = get_component(eid, "relationship", Relationship())
-        let desc = MakeBodyDesc(transform, settings, PhysicsShape.Capsule, float3(0.0f, 0.0f, 0.0f),
-                                capsuleCollider.radius, capsuleCollider.half_height)
-        if (EnsureBodyForCollider(eid, desc, HasLiveParent(relationship))) {
+    query() $(eid : EntityId; transform : Transform; capsuleCollider : CapsuleCollider) {
+        if (EcsHas(eid, type<BoxCollider>) || EcsHas(eid, type<SphereCollider>) ||
+            EcsHas(eid, type<CharacterController>)) {
+            return
+        }
+        let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Capsule,
+                                float3(0.0f, 0.0f, 0.0f), capsuleCollider.radius, capsuleCollider.half_height)
+        if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
             changed = true
         }
     }
 
-    query() $ [REQUIRE_NOT(boxCollider, sphereCollider, capsuleCollider, characterController)] (eid : EntityId; transform : Transform; cylinderCollider : CylinderCollider) {
-        let settings = get_component(eid, "rigidBody", RigidBody(motion = int(PhysicsMotion.Static)))
-        let relationship = get_component(eid, "relationship", Relationship())
-        let desc = MakeBodyDesc(transform, settings, PhysicsShape.Cylinder, float3(0.0f, 0.0f, 0.0f),
-                                cylinderCollider.radius, cylinderCollider.half_height)
-        if (EnsureBodyForCollider(eid, desc, HasLiveParent(relationship))) {
+    query() $(eid : EntityId; transform : Transform; cylinderCollider : CylinderCollider) {
+        if (EcsHas(eid, type<BoxCollider>) || EcsHas(eid, type<SphereCollider>) ||
+            EcsHas(eid, type<CapsuleCollider>) || EcsHas(eid, type<CharacterController>)) {
+            return
+        }
+        let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Cylinder,
+                                float3(0.0f, 0.0f, 0.0f), cylinderCollider.radius, cylinderCollider.half_height)
+        if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
             changed = true
         }
     }
 
-    query() $ [REQUIRE_NOT(boxCollider, sphereCollider, capsuleCollider, cylinderCollider, characterController)] (eid : EntityId; transform : Transform; planeCollider : PlaneCollider) {
-        let settings = get_component(eid, "rigidBody", RigidBody(motion = int(PhysicsMotion.Static)))
-        let relationship = get_component(eid, "relationship", Relationship())
-        let desc = MakeBodyDesc(transform, settings, PhysicsShape.Plane, planeCollider.half_extents, 0.0f, 0.0f)
-        if (EnsureBodyForCollider(eid, desc, HasLiveParent(relationship))) {
+    query() $(eid : EntityId; transform : Transform; planeCollider : PlaneCollider) {
+        if (EcsHas(eid, type<BoxCollider>) || EcsHas(eid, type<SphereCollider>) ||
+            EcsHas(eid, type<CapsuleCollider>) || EcsHas(eid, type<CylinderCollider>) ||
+            EcsHas(eid, type<CharacterController>)) {
+            return
+        }
+        let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Plane,
+                                planeCollider.half_extents, 0.0f, 0.0f)
+        if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
             changed = true
         }
     }
@@ -560,15 +568,21 @@ def private ReconcileComponents() {
 
     // Managed bodies whose entity lost every collider. Manual bodies (managed = false) are
     // left alone: they belong to the caller who created them.
-    query() $ [REQUIRE_NOT(boxCollider, sphereCollider, capsuleCollider, cylinderCollider, planeCollider)] (eid : EntityId; physicsBody : PhysicsBody) {
-        if (physicsBody.managed) {
-            PhysicsDestroyBody(physicsBody.handle)
-            RemovePhysicsBodyComponent(eid)
-            changed = true
+    query() $(eid : EntityId; physicsBody : PhysicsBody) {
+        if (!physicsBody.managed) {
+            return
         }
+        if (EcsHas(eid, type<BoxCollider>) || EcsHas(eid, type<SphereCollider>) ||
+            EcsHas(eid, type<CapsuleCollider>) || EcsHas(eid, type<CylinderCollider>) ||
+            EcsHas(eid, type<PlaneCollider>)) {
+            return
+        }
+        PhysicsDestroyBody(physicsBody.handle)
+        RemovePhysicsBodyComponent(eid)
+        changed = true
     }
 
-    // commit() applies every deferred DECS action, not only physics ones; avoid flushing
+    // commit() applies the whole structural queue, not only physics ones; avoid flushing
     // unrelated script work on frames where no body lifecycle changed.
     if (changed) {
         commit()
@@ -584,23 +598,17 @@ def private ReconcileCharacters() {
 
     query() $(eid : EntityId; transform : Transform; capsuleCollider : CapsuleCollider;
               characterController : CharacterController) {
-        let relationship = get_component(eid, "relationship", Relationship())
         let desc = MakeCharacterDesc(transform, characterController, capsuleCollider)
-        if (EnsureCharacterForCollider(eid, desc, HasLiveParent(relationship))) {
+        if (EnsureCharacterForCollider(eid, desc, HasLiveParent(eid))) {
             changed = true
         }
     }
 
-    // A character whose capsule is gone. An entity missing only the controller is covered by
-    // the second query; the two do not overlap because one requires the capsule and the other
-    // requires its absence.
-    query() $ [REQUIRE_NOT(capsuleCollider)] (eid : EntityId; characterBody : CharacterBody) {
-        PhysicsDestroyCharacter(characterBody.handle)
-        RemoveCharacterBodyComponent(eid)
-        changed = true
-    }
-
-    query() $ [REQUIRE(capsuleCollider), REQUIRE_NOT(characterController)] (eid : EntityId; characterBody : CharacterBody) {
+    // A character whose capsule or controller is gone.
+    query() $(eid : EntityId; characterBody : CharacterBody) {
+        if (EcsHas(eid, type<CapsuleCollider>) && EcsHas(eid, type<CharacterController>)) {
+            return
+        }
         PhysicsDestroyCharacter(characterBody.handle)
         RemoveCharacterBodyComponent(eid)
         changed = true
@@ -641,29 +649,32 @@ def private PhysicsPushPoses() {
             continue
         }
         let eid = EntityFromRaw(entity)
-        if (!decs::is_alive(eid)) {
+        if (!Ecs::EcsIsAlive(eid)) {
             orphans |> push(body)
             continue
         }
         let dynamic = PhysicsBodyMotion(body) == int(PhysicsMotion.Dynamic)
-        let physicsBody = get_component(eid, "physicsBody", PhysicsBody())
+        var physicsBody : PhysicsBody = PhysicsBody()
+        EcsTryGet(eid, type<PhysicsBody>, physicsBody)
         if (physicsBody.handle != body) {
             orphans |> push(body)
             continue
         }
         let managed = physicsBody.managed
-        query(eid) $(transform : Transform) {
-            if (!dynamic) {
+        var transform : Transform = Transform()
+        if (!EcsTryGet(eid, type<Transform>, transform)) {
+            continue
+        }
+        if (!dynamic) {
+            PhysicsSetBodyTransform(body, transform.position, transform.rotation)
+        } elif (managed) {
+            let body_position = PhysicsGetBodyPosition(body)
+            let body_rotation = PhysicsGetBodyRotation(body)
+            if (!SamePosePosition(transform.position, body_position) ||
+                !SamePoseRotation(transform.rotation, body_rotation)) {
                 PhysicsSetBodyTransform(body, transform.position, transform.rotation)
-            } elif (managed) {
-                let body_position = PhysicsGetBodyPosition(body)
-                let body_rotation = PhysicsGetBodyRotation(body)
-                if (!SamePosePosition(transform.position, body_position) ||
-                    !SamePoseRotation(transform.rotation, body_rotation)) {
-                    PhysicsSetBodyTransform(body, transform.position, transform.rotation)
-                    PhysicsSetLinearVelocity(body, float3(0.0f, 0.0f, 0.0f))
-                    PhysicsSetAngularVelocity(body, float3(0.0f, 0.0f, 0.0f))
-                }
+                PhysicsSetLinearVelocity(body, float3(0.0f, 0.0f, 0.0f))
+                PhysicsSetAngularVelocity(body, float3(0.0f, 0.0f, 0.0f))
             }
         }
     }
@@ -678,7 +689,7 @@ def private PhysicsPushPoses() {
 //! feet. An untouched character has equal poses, because CharacterSync wrote the Transform.
 [profile]
 def private CharacterPushPoses() {
-    query() $(var transform : Transform; characterController : CharacterController;
+    query() $(transform : Transform; characterController : CharacterController;
               capsuleCollider : CapsuleCollider; characterBody : CharacterBody) {
         let handle = characterBody.handle
         if (handle != 0ul && PhysicsIsCharacterAlive(handle)) {
@@ -721,15 +732,18 @@ def private PhysicsSync() {
             continue
         }
         let eid = EntityFromRaw(entity)
-        if (!decs::is_alive(eid)) {
+        if (!Ecs::EcsIsAlive(eid)) {
             continue
         }
         let position = PhysicsGetBodyPosition(body)
         let rotation = PhysicsGetBodyRotation(body)
-        query(eid) $(var transform : Transform) {
-            transform.position = position
-            transform.rotation = rotation
+        var transform : Transform = Transform()
+        if (!EcsTryGet(eid, type<Transform>, transform)) {
+            continue
         }
+        transform.position = position
+        transform.rotation = rotation
+        EcsSet(eid, transform)
     }
 }
 
@@ -749,22 +763,24 @@ def private CharacterSync() {
             continue
         }
         let eid = EntityFromRaw(entity)
-        if (!decs::is_alive(eid)) {
+        if (!Ecs::EcsIsAlive(eid)) {
             orphans |> push(character)
             continue
         }
         // A child's local Transform is not a world pose, so components do not own a body
         // there; the same rule applies to the entity a character follows.
-        let relationship = get_component(eid, "relationship", Relationship())
-        if (relationship.parent != INVALID_ENTITY_ID) {
+        if (ParentOf(eid) != ECS_NULL_ENTITY) {
             continue
         }
         let center = PhysicsGetCharacterCenter(character)
         let rotation = PhysicsGetCharacterRotation(character)
-        query(eid) $(var transform : Transform) {
-            transform.position = center
-            transform.rotation = rotation
+        var transform : Transform = Transform()
+        if (!EcsTryGet(eid, type<Transform>, transform)) {
+            continue
         }
+        transform.position = center
+        transform.rotation = rotation
+        EcsSet(eid, transform)
     }
     for (character in orphans) {
         PhysicsDestroyCharacter(character)
@@ -809,7 +825,7 @@ def CreateBody(desc : PhysicsBodyDesc) : uint64 {
     }
 
     let body = CreateNativeBody(desc)
-    if (body != 0ul && desc.entity != INVALID_ENTITY_ID && decs::is_alive(desc.entity)) {
+    if (body != 0ul && desc.entity != INVALID_ENTITY_ID && Ecs::EcsIsAlive(desc.entity)) {
         SetPhysicsBodyComponent(desc.entity, PhysicsBody(handle = body, signature = 0ul, managed = false))
         commit()
     }
@@ -831,8 +847,9 @@ def DestroyBody(body : uint64) {
     let entity = PhysicsBodyEntity(body)
     if (entity != 0ul) {
         let eid = EntityFromRaw(entity)
-        if (decs::is_alive(eid)) {
-            let current = get_component(eid, "physicsBody", PhysicsBody())
+        if (Ecs::EcsIsAlive(eid)) {
+            var current : PhysicsBody = PhysicsBody()
+    EcsTryGet(eid, type<PhysicsBody>, current)
             if (current.handle == body) {
                 RemovePhysicsBodyComponent(eid)
                 commit()
@@ -924,46 +941,28 @@ def SetCharacterRotation(character : uint64; rotation : float4) {
 
 def AddRigidBody(eid : EntityId; motion : PhysicsMotion = PhysicsMotion.Dynamic; mass : float = 1.0f;
                  friction : float = 0.5f; restitution : float = 0.0f; sensor : bool = false) {
-    update_entity(eid) @(eid, cmp) {
-        cmp |> set("rigidBody", RigidBody(motion = int(motion), mass = mass, friction = friction,
-                                         restitution = restitution, sensor = sensor))
-    }
-    commit()
+    EcsSet(eid, RigidBody(motion = int(motion), mass = mass, friction = friction,
+                          restitution = restitution, sensor = sensor))
 }
 
 def AddBoxCollider(eid : EntityId; half_extents : float3) {
-    update_entity(eid) @(eid, cmp) {
-        cmp |> set("boxCollider", BoxCollider(half_extents = half_extents))
-    }
-    commit()
+    EcsSet(eid, BoxCollider(half_extents = half_extents))
 }
 
 def AddSphereCollider(eid : EntityId; radius : float) {
-    update_entity(eid) @(eid, cmp) {
-        cmp |> set("sphereCollider", SphereCollider(radius = radius))
-    }
-    commit()
+    EcsSet(eid, SphereCollider(radius = radius))
 }
 
 def AddCapsuleCollider(eid : EntityId; radius : float; half_height : float) {
-    update_entity(eid) @(eid, cmp) {
-        cmp |> set("capsuleCollider", CapsuleCollider(radius = radius, half_height = half_height))
-    }
-    commit()
+    EcsSet(eid, CapsuleCollider(radius = radius, half_height = half_height))
 }
 
 def AddCylinderCollider(eid : EntityId; radius : float; half_height : float) {
-    update_entity(eid) @(eid, cmp) {
-        cmp |> set("cylinderCollider", CylinderCollider(radius = radius, half_height = half_height))
-    }
-    commit()
+    EcsSet(eid, CylinderCollider(radius = radius, half_height = half_height))
 }
 
 def AddPlaneCollider(eid : EntityId; half_extents : float3 = float3(10.0f, 10.0f, 0.0f)) {
-    update_entity(eid) @(eid, cmp) {
-        cmp |> set("planeCollider", PlaneCollider(half_extents = half_extents))
-    }
-    commit()
+    EcsSet(eid, PlaneCollider(half_extents = half_extents))
 }
 
 def IsBodyAlive(body : uint64) : bool {
@@ -971,7 +970,7 @@ def IsBodyAlive(body : uint64) : bool {
 }
 
 def FindBody(eid : EntityId) : uint64 {
-    return get_component(eid, "physicsBody", PhysicsBody()).handle
+    return EcsGet(eid, type<PhysicsBody>).handle
 }
 
 def private EntityFromBody(body : uint64) : EntityId {

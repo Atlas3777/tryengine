@@ -17,6 +17,7 @@ module EcsMacros shared public
 //! [on]        — event-handler marker; validates the event type.
 //! [reads]/[writes]/[system] — access declarations (stubs) for the future scheduler.
 
+require daslib/archive
 require daslib/ast
 require daslib/ast_boost
 require daslib/ast_block_to_loop
@@ -88,6 +89,20 @@ def public EcsComponentIndexByName(name : string) : int {
         }
     }
     return -1
+}
+
+//! Makes `daslib/archive` visible in the module that declares a GC-owning component, so its
+//! generated side-table archivers resolve there.
+def private EnsureArchive(mod : Module?) {
+    var archiveModule : Module?
+    program_for_each_module(compiling_program()) $(m) {
+        if (m.name == "archive") {
+            archiveModule = m
+        }
+    }
+    if (archiveModule != null) {
+        add_module_require(mod, archiveModule, false)
+    }
 }
 
 def private add_query_let(var out : array<ExpressionPtr>; name : string; by_ref : bool;
@@ -811,6 +826,34 @@ class ComponentMacro : AstStructureAnnotation {
             fnCap.flags.generated = true
             fnCap.body |> force_at(st.at)
             if (!AddGenerated(st._module, fnCap, errors)) return false
+
+            // A GC-owning component lives in a side table, and a side table is a module
+            // global a reload replaces: it is archived next to the archetype snapshot.
+            EnsureArchive(st._module)
+            // The archive has no serializer for the distinct entity handle, so the table is
+            // copied to `uint64` keys for the duration of the archive.
+            var fnStateSave = qmacro_function("__ecs_state_save_{st.name}") $(var out : array<uint8>) : void {
+                var copy : table<uint64; $t(st)>
+                for (k, v in keys($i(tableName)), values($i(tableName))) {
+                    copy[uint64(*k)] := v
+                }
+                move_to_ref(out, mem_archive_save(copy))
+            }
+            fnStateSave.flags.generated = true
+            fnStateSave.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnStateSave, errors)) return false
+            var fnStateLoad = qmacro_function("__ecs_state_load_{st.name}") $(var data : array<uint8>) : void {
+                var copy : table<uint64; $t(st)>
+                if (!mem_archive_load(data, copy, canfail = true)) {
+                    return
+                }
+                for (k, v in keys(copy), values(copy)) {
+                    $i(tableName)[Entity(k)] := v
+                }
+            }
+            fnStateLoad.flags.generated = true
+            fnStateLoad.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnStateLoad, errors)) return false
         } else {
             var fnAddTpl = qmacro_function("Add{st.name}ToTemplate") $(var t : Ecs::EcsTemplate; idx : int; value : $t(st)) : void {
                 unsafe {
@@ -909,6 +952,23 @@ class ComponentMacro : AstStructureAnnotation {
         fnScratchWrite.flags.generated = true
         fnScratchWrite.body |> force_at(st.at)
         if (!AddGenerated(st._module, fnScratchWrite, errors)) return false
+
+        if (needsGc) {
+            var fnRegState = qmacro_function("__ecs_reg_state_{st.name}") $() : void {
+                Ecs::RegisterStateChunk(Ecs::EcsStateChunk(
+                    name = $v(string(st.name)),
+                    save = @(var out : array<uint8>) : void {
+                        $c("__ecs_state_save_{st.name}")(out)
+                    },
+                    load = @(var data : array<uint8>) : void {
+                        $c("__ecs_state_load_{st.name}")(data)
+                    }))
+            }
+            fnRegState.flags.generated = true
+            fnRegState.flags.init = true
+            fnRegState.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnRegState, errors)) return false
+        }
 
         var fnReg = qmacro_function("__ecs_reg_instantiate_{st.name}") $() : void {
             Ecs::RegisterOnInstantiate(Ecs::ecs_hash(type<$t(st)>), $v(instantiate))
@@ -1535,6 +1595,52 @@ class ScriptMacro : AstStructureAnnotation {
         fnScratchWrite.flags.generated = true
         fnScratchWrite.body |> force_at(st.at)
         if (!AddGenerated(st._module, fnScratchWrite, errors)) return false
+
+        // A non-POD script field lives in a side table, and a side table is a module global
+        // that a reload replaces: it is archived next to the archetype snapshot.
+        EnsureArchive(st._module)
+        for (i in range(length(tables))) {
+            if (empty(tables[i])) continue
+            let tableName = tables[i]
+            let saveName = "__ecs_state_save_{st.name}_{i}"
+            let loadName = "__ecs_state_load_{st.name}_{i}"
+            var fnStateSave = qmacro_function(saveName) $(var out : array<uint8>) : void {
+                var copy : table<uint64; $t(comps[i])>
+                for (k, v in keys($i(tableName)), values($i(tableName))) {
+                    copy[uint64(*k)] := v
+                }
+                move_to_ref(out, mem_archive_save(copy))
+            }
+            fnStateSave.flags.generated = true
+            fnStateSave.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnStateSave, errors)) return false
+            var fnStateLoad = qmacro_function(loadName) $(var data : array<uint8>) : void {
+                var copy : table<uint64; $t(comps[i])>
+                if (!mem_archive_load(data, copy, canfail = true)) {
+                    return
+                }
+                for (k, v in keys(copy), values(copy)) {
+                    $i(tableName)[Entity(k)] := v
+                }
+            }
+            fnStateLoad.flags.generated = true
+            fnStateLoad.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnStateLoad, errors)) return false
+            var fnRegState = qmacro_function("__ecs_reg_state_{st.name}_{i}") $() : void {
+                Ecs::RegisterStateChunk(Ecs::EcsStateChunk(
+                    name = $v("{st.name}.{origNames[i]}"),
+                    save = @(var out : array<uint8>) : void {
+                        $c(saveName)(out)
+                    },
+                    load = @(var data : array<uint8>) : void {
+                        $c(loadName)(data)
+                    }))
+            }
+            fnRegState.flags.generated = true
+            fnRegState.flags.init = true
+            fnRegState.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnRegState, errors)) return false
+        }
 
         var fnReg = qmacro_function("__ecs_reg_{st.name}") $() : void {
             Ecs::RegisterScript(Ecs::ecs_hash(type<$t(st)>),
