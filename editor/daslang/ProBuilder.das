@@ -6,9 +6,9 @@ module ProBuilder shared public
 //! ProBuilder-like box tool for the scene viewport.
 //!
 //! A box is an ordinary entity: a unit-cube mesh, the grid material
-//! (`data/materials/grid.mat`, one-metre cells on the faces), a `meshScale` component that
-//! holds the box dimensions and, when "Add box collider" is on, a `boxCollider` sized to the
-//! same dimensions. The dimensions live in `meshScale`, not in `Transform.scale`: the
+//! (`data/materials/grid.mat`, one-metre cells on the faces), a `MeshScale` component that
+//! holds the box dimensions and, when "Add box collider" is on, a `BoxCollider` sized to the
+//! same dimensions. The dimensions live in `MeshScale`, not in `Transform.scale`: the
 //! transform stays the object pose (position/rotation/scale), so moving, rotating or scaling
 //! a box with the gizmo does not rewrite its authored size and children are not affected by
 //! a fake scale.
@@ -30,9 +30,9 @@ module ProBuilder shared public
 
 require math
 require daslib/math_boost
-require daslib/decs
-require daslib/decs_boost
 require tryengine/Assets
+require tryengine/Ecs
+require tryengine/EcsMacros
 require tryengine/Input
 require tryengine/Model
 require tryengine/Physics
@@ -53,7 +53,7 @@ require imgui/imgui_containers_builtin
 require imgui/imgui_boost_v2
 
 // A unit box centred at the origin (24 vertices, 36 indices, MeshBinary v4). Positions are
-// in [-0.5, 0.5], so `meshScale.scale` is exactly the box size in metres.
+// in [-0.5, 0.5], so `MeshScale.scale` is exactly the box size in metres.
 let private UNIT_BOX_PATH : string = "data/meshes/unit_box.mesh"
 let private GRID_MATERIAL_PATH : string = "game/data/materials/grid.mat"
 
@@ -213,27 +213,28 @@ def private RaycastScene(ray : GizmoRay; var hit : SurfaceHit&) {
     var found = SurfaceHit()
     var best_t = 1.0e30f
 
-    query() $(eid : EntityId; _world : Transform; model : ModelRender; mesh : TryMesh?;
-              material : TryMat?) {
+    query() $(eid : EntityId; world : WorldTransform; model : ModelRender; mesh_ref : MeshRef;
+              material_ref : MaterialRef) {
         // Match the renderer's visibility rule: only entities with both runtime pointers are
         // drawn, so an entity with an unresolved material must not catch the placement ray.
-        if (mesh == null || material == null) {
+        if (mesh_ref.mesh == null || material_ref.material == null) {
             return
         }
         let mesh_id = model.mesh
         if (mesh_id == 0ul) {
             return
         }
-        let mesh_scale = get_component(eid, "meshScale", MeshScale(scale = float3(1.0f, 1.0f, 1.0f))).scale
-        let world_scale = _world.scale * mesh_scale
+        var scale_component : MeshScale = MeshScale()
+        EcsTryGet(eid, type<MeshScale>, scale_component)
+        let world_scale = world.scale * scale_component.scale
         if (abs(world_scale.x) < 1.0e-4f || abs(world_scale.y) < 1.0e-4f || abs(world_scale.z) < 1.0e-4f) {
             return
         }
 
         let inv_scale = float3(1.0f / world_scale.x, 1.0f / world_scale.y, 1.0f / world_scale.z)
-        let rotation = normalize(_world.rotation)
+        let rotation = normalize(world.rotation)
         let inverse_rotation = quat_conjugate(rotation)
-        let delta = ray.origin - _world.position
+        let delta = ray.origin - world.position
         let local_origin = quat_mul_vec(inverse_rotation,
                                         float3(delta.x * inv_scale.x, delta.y * inv_scale.y, delta.z * inv_scale.z))
         let local_direction = quat_mul_vec(inverse_rotation,
@@ -447,21 +448,17 @@ def private CreateBox(spec : BoxSpec) : bool {
     let rotation = spec.rotation
     let add_collider = pb_auto_collider
 
-    let new_eid = create_entity() @(eid : EntityId; var cmp : ComponentMap) {
-        cmp.tag := BOX_TAG
-        // Transform is the pose only: the authored dimensions live in `meshScale`, so the
-        // object can be moved, rotated or scaled without losing the box size.
-        ApplyEntityTransform(cmp, center, rotation, float3(1.0f, 1.0f, 1.0f))
-        cmp |> set("meshScale", MeshScale(scale = size))
-        cmp |> set("model", ModelRender(mesh = mesh_id, material = grid_material_id))
-        cmp |> set(Model::MESH_POINTER_FIELD, mesh_pointer)
-        cmp |> set(Model::MATERIAL_POINTER_FIELD, material_pointer)
-        if (add_collider) {
-            cmp |> set("boxCollider", BoxCollider(half_extents = size * 0.5f))
-        }
-        cmp |> set(RELATIONSHIP_FIELD, Relationship())
+    let new_eid = Spawn()
+    // Transform is the pose only: the authored dimensions live in `MeshScale`, so the
+    // object can be moved, rotated or scaled without losing the box size.
+    ApplyEntityTransform(new_eid, center, rotation, float3(1.0f, 1.0f, 1.0f))
+    EcsSet(new_eid, Tag(value = BOX_TAG))
+    EcsSet(new_eid, MeshScale(scale = size))
+    EcsSet(new_eid, ModelRender(mesh = mesh_id, material = grid_material_id))
+    Model::WriteRefs(new_eid, refs)
+    if (add_collider) {
+        EcsSet(new_eid, BoxCollider(half_extents = size * 0.5f))
     }
-    commit()
 
     selected_eid = new_eid
     UndoRedo::RecordCreated(new_eid, "Place box")
@@ -471,8 +468,8 @@ def private CreateBox(spec : BoxSpec) : bool {
 
 def private SameHalfExtents(a : float3; b : float3) : bool => abs(a.x - b.x) <= 1e-4f && abs(a.y - b.y) <= 1e-4f && abs(a.z - b.z) <= 1e-4f
 
-//! Box colliders follow the authored size and the object scale. `size` is the meshScale
-//! (identity for boxes created before meshScale existed, whose size was Transform.scale).
+//! Box colliders follow the authored size and the object scale. `size` is the `MeshScale`
+//! (identity for boxes created before it existed, whose size was Transform.scale).
 def private SyncCollider(eid : EntityId; transform : Transform; boxCollider : BoxCollider; size : float3) : bool {
     let scale = transform.scale
     let half = float3(max(abs(size.x * scale.x), MIN_SIZE) * 0.5f, max(abs(size.y * scale.y), MIN_SIZE) * 0.5f,
@@ -480,54 +477,69 @@ def private SyncCollider(eid : EntityId; transform : Transform; boxCollider : Bo
     if (SameHalfExtents(boxCollider.half_extents, half)) {
         return false
     }
-    update_entity(eid) @(eid, cmp) {
-        cmp |> set("boxCollider", BoxCollider(half_extents = half))
-    }
+    EcsSet(eid, BoxCollider(half_extents = half))
     return true
 }
 
-//! Keeps box colliders in sync with the authored size. New boxes carry `meshScale`; old
+//! One old box whose authored size still lives in `Transform.scale`.
+struct private LegacyBox {
+    eid       : EntityId = INVALID_ENTITY_ID
+    transform : Transform = Transform()
+}
+
+//! Keeps box colliders in sync with the authored size. New boxes carry `MeshScale`; old
 //! boxes (whose size was Transform.scale) are handled by the second query so a scene saved
 //! by the previous version does not lose its colliders.
 [profile]
 def private SyncBoxColliders() {
     var changed = false
+    // Reused between rows and between the two passes: `EcsGet` would allocate a `Tag` copy
+    // per row, and this runs every frame.
+    var tag : Tag = Tag()
 
-    query() $(eid : EntityId; transform : Transform; boxCollider : BoxCollider; meshScale : MeshScale; tag : string) {
-        if (tag != BOX_TAG) {
+    query() $(eid : EntityId; transform : Transform; boxCollider : BoxCollider; mesh_scale : MeshScale) {
+        if (!EcsTryGet(eid, type<Tag>, tag) || tag.value != BOX_TAG) {
             return
         }
-        if (SyncCollider(eid, transform, boxCollider, meshScale.scale)) {
+        if (SyncCollider(eid, transform, boxCollider, mesh_scale.scale)) {
             changed = true
         }
     }
-    query() $ [REQUIRE_NOT(meshScale)] (eid : EntityId; transform : Transform; boxCollider : BoxCollider;
-                                        tag : string; relationship : Relationship) {
-        if (tag != BOX_TAG) {
+
+    // The second pass collects its rows and writes after the query: adding `MeshScale` moves
+    // the entity between archetypes, which a live query scope refuses. `inscope` releases the
+    // list at the end of the call: this runs every frame.
+    var inscope legacy : array<LegacyBox>
+    query() $(eid : EntityId; transform : Transform; boxCollider : BoxCollider) {
+        if (EcsHas(eid, type<MeshScale>)) {
+            return
+        }
+        if (!EcsTryGet(eid, type<Tag>, tag) || tag.value != BOX_TAG) {
             return
         }
         if (SyncCollider(eid, transform, boxCollider, float3(1.0f, 1.0f, 1.0f))) {
             changed = true
         }
         // Boxes from the first version stored their size in Transform.scale. Fold that scale
-        // into meshScale and reset the transform, so the size and the object pose are
+        // into MeshScale and reset the transform, so the size and the object pose are
         // separated from now on without changing what the box looks like. Only roots: a
         // child's local scale is not its size relative to the parent.
-        if (relationship.parent == INVALID_ENTITY_ID) {
-            let authored = transform
-            update_entity(eid) @(eid, cmp) {
-                cmp |> set("meshScale", MeshScale(scale = authored.scale))
-                cmp |> set("transform", Transform(position = authored.position, rotation = authored.rotation,
-                                                  scale = float3(1.0f, 1.0f, 1.0f)))
-            }
-            changed = true
+        if (ParentOf(eid) == ECS_NULL_ENTITY) {
+            legacy |> push(LegacyBox(eid = eid, transform = transform))
         }
     }
 
+    for (box in legacy) {
+        let authored = box.transform
+        EcsSet(box.eid, MeshScale(scale = authored.scale))
+        EcsSet(box.eid, Transform(position = authored.position, rotation = authored.rotation,
+                                  scale = float3(1.0f, 1.0f, 1.0f)))
+        changed = true
+    }
+
     if (changed) {
-        commit()
-        // The draw matrix is world scale * meshScale and `_world` is still the old scale in
-        // this frame: compose the migrated poses before the opaque pass reads them.
+        // The draw matrix is world scale * `MeshScale` and `WorldTransform` is still the old
+        // scale in this frame: compose the migrated poses before the opaque pass reads them.
         UpdateWorldTransforms()
     }
 }
@@ -716,19 +728,23 @@ def public UpdateProBuilderPlacement() {
 def private MousePointInViewport(mouse : float2; viewport : float2) : bool => mouse.x >= 0.0f && mouse.y >= 0.0f && mouse.x <= viewport.x && mouse.y <= viewport.y
 
 //! Dimensions of the selected box, false when the selection is not a ProBuilder box. The
-//! Inspector still shows `meshScale`; this is the panel-local editor for the same value.
+//! Inspector still shows `MeshScale`; this is the panel-local editor for the same value.
 def private SelectedBoxSize(var size : float3&) : bool {
-    if (selected_eid == INVALID_ENTITY_ID || !is_alive(selected_eid)) {
+    if (selected_eid == INVALID_ENTITY_ID || !EcsIsAlive(selected_eid)) {
         return false
     }
-    var found = false
-    query(selected_eid) $(transform : Transform; meshScale : MeshScale; tag : string) {
-        if (tag == BOX_TAG) {
-            size = meshScale.scale
-            found = true
-        }
+    if (!EcsHas(selected_eid, type<Transform>)) {
+        return false
     }
-    return found
+    if (EcsGet(selected_eid, type<Tag>).value != BOX_TAG) {
+        return false
+    }
+    var mesh_scale : MeshScale = MeshScale()
+    if (!EcsTryGet(selected_eid, type<MeshScale>, mesh_scale)) {
+        return false
+    }
+    size = mesh_scale.scale
+    return true
 }
 
 // ---------------------------------------------------------------------------
@@ -773,7 +789,7 @@ def DrawProBuilder() {
         if (checkbox(PB_AUTO_COLLIDER, (text = "Add box collider"))) {
             pb_auto_collider = PB_AUTO_COLLIDER.value
         }
-        text(PB_COLLIDER_HINT, (text = "The collider follows meshScale and the object scale while the entity keeps the PB Box tag."))
+        text(PB_COLLIDER_HINT, (text = "The collider follows MeshScale and the object scale while the entity keeps the PB Box tag."))
 
         PB_KEEP.value = pb_keep_active
         if (checkbox(PB_KEEP, (text = "Keep tool armed"))) {
@@ -791,10 +807,7 @@ def DrawProBuilder() {
             if (size_changed) {
                 selected_size = float3(max(selected_size.x, MIN_SIZE), max(selected_size.y, MIN_SIZE),
                                        max(selected_size.z, MIN_SIZE))
-                update_entity(selected_eid) @(eid, cmp) {
-                    cmp |> set("meshScale", MeshScale(scale = selected_size))
-                }
-                commit()
+                EcsSet(selected_eid, MeshScale(scale = selected_size))
             }
         } else {
             text(PB_NO_SELECTION, (text = "Select a PB Box to edit its size here."))

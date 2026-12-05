@@ -5,23 +5,25 @@ module Mover shared
 
 require math
 require daslib/math_boost
+require tryengine/Ecs
+require tryengine/EcsMacros
 require tryengine/Input
 require tryengine/Types
 require tryeditor/EditorInput
-require daslib/decs
-require daslib/decs_boost
 
 let sens = 0.26f
 let cam_speed = 3f
 
 def Move(dt : float) {
-    // Камера редактора слушается мыши только внутри SceneView и только когда
-    // фокус не у game viewport.
+    // The editor camera follows the mouse only inside the SceneView and only when the game
+    // viewport does not own the focus.
     if (!IsSceneViewportHovered() || IsGameViewportFocused()) {
         return
     }
 
-    query() $(var transform : Transform; camera : Camera; let editorCameraTag : bool) {
+    // Only the editor camera: a `Camera` is editor state layered over the game, and the
+    // marker is what tells it apart from the game camera.
+    query() $(transform : Transform; camera : Camera; editorCameraTag : EditorCameraTag) {
         let md = mouse_delta()
 
         let front_raw = float3(0.0, 1.0, 0.0)
@@ -29,10 +31,10 @@ def Move(dt : float) {
         let up_raw    = float3(0.0, 0.0, 1.0)
 
         if (is_mouse_down(Mouse.Right)) {
-            // Yaw поворачивает вокруг мировой вертикали +Z
+            // Yaw rotates around the world vertical +Z.
             let qYaw = quat_from_unit_vec_ang(up_raw, radians(-md.x * sens))
 
-            // Pitch поворачивает вокруг локальной оси Right
+            // Pitch rotates around the local right axis.
             let right_dir = quat_mul_vec(transform.rotation, right_raw)
             let qPitch = quat_from_unit_vec_ang(right_dir, radians(-md.y * sens))
 

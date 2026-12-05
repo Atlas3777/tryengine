@@ -13,7 +13,7 @@ module EditorCommands shared public
 //! Hotkeys are registered once from `[init]`, the same way `Hotkey` reload is, so the Edit
 //! menu and the keyboard run exactly the same function.
 
-require daslib/decs
+require tryengine/Ecs
 require tryengine/Input
 require tryeditor/EditorHotkeys
 require tryeditor/Hierarchy
@@ -22,14 +22,14 @@ require tryeditor/UndoRedo
 def private ApplyFocus(focus : EntityId) {
     if (focus != INVALID_ENTITY_ID) {
         selected_eid = focus
-    } elif (!decs::is_alive(selected_eid)) {
+    } elif (!EcsIsAlive(selected_eid)) {
         // The undo deleted the selected entity (or its record is gone): leave the Inspector
         // with nothing selected instead of a dead id.
         selected_eid = INVALID_ENTITY_ID
     }
 }
 
-def public CanModifySelection() : bool => !UndoRedo::IsSuspended() && decs::is_alive(selected_eid)
+def public CanModifySelection() : bool => !UndoRedo::IsSuspended() && EcsIsAlive(selected_eid)
 
 def public UndoCommand() {
     ApplyFocus(UndoRedo::Undo())

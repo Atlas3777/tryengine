@@ -10,9 +10,7 @@ module PlayMode shared public
 //! unsaved scene edits. The only thing that differs between the two callers is the
 //! content layer, and that difference lives in Assets/Scene/Prefab, not here.
 
-require daslib/archive
-require daslib/decs
-require tryengine/EcsMacro
+require tryengine/Ecs
 // The live host only exists in the development hosts (the editor, the CLI gate and
 // the probes). The game pak is compiled without it, so these modules stay clean of
 // live: the guarded require is skipped and @live is just an unused annotation.
@@ -23,26 +21,37 @@ require tryengine/Model
 require tryengine/Physics
 require tryengine/Scene
 require tryengine/Time
+require tryengine/TransformSystem
 require trygame/Game
 require trygame/Player
 require tryeditor/Editor
 require tryeditor/Hierarchy
 require tryeditor/UndoRedo
 
-// The DECS heap is the scene: entities, components and the edited values. The scene
-// state holds what the heap does not: the open path and the resource references the
-// entities render through. While Play is running the heap holds the game world and this
-// snapshot holds the editor world; `@live` carries the snapshot across a reload so that
-// Stop still restores the pre-Play scene without any reload code here.
-var private @live g_saved_decs : array<uint8>
+// The ECS world is the scene: entities, components and the edited values. The scene state
+// holds what the world does not: the open path and the resource references the entities
+// render through. While Play is running the world holds the game world and this snapshot
+// holds the editor world; `@live` carries the snapshot across a reload so that Stop still
+// restores the pre-Play scene without any reload code here.
+//
+// The snapshot is self-describing (archetype keys, types, strides and bytes), so it rebuilds
+// the world even though Play replaced it. A GC-owning component lives in a typed side table
+// and travels beside the snapshot: the same chunks a hot reload archives, so a `Tag` string
+// survives Stop as well.
+var private @live g_saved_world : Ecs::EcsSnapshot
+var private @live g_saved_chunks : array<string>
+var private @live g_saved_chunk_data : array<array<uint8>>
 var private @live g_saved_scene : SceneState
 var private @live g_saved_selected_eid : EntityId = INVALID_ENTITY_ID
 
 def public BeginPlay() {
     // The editor history describes the authored world; the play snapshot replaces the whole
-    // heap and Stop restores it, so entries from before Play would describe nothing.
+    // world and Stop restores it, so entries from before Play would describe nothing.
     UndoRedo::ClearHistory()
-    g_saved_decs <- mem_archive_save(decsState)
+    g_saved_world <- Ecs::ecs_snapshot()
+    g_saved_chunks |> clear()
+    g_saved_chunk_data |> clear()
+    Ecs::SaveStateChunks(g_saved_chunks, g_saved_chunk_data)
     g_saved_scene <- Scene::CaptureState()
     g_saved_selected_eid = selected_eid
 
@@ -67,15 +76,19 @@ def public EndPlay() {
     Player::Reset()
 
     // Release the play scene's references, install the editor scene again, and then
-    // restore the heap. The resource cache keeps the meshes/materials: only the
+    // restore the world. The resource cache keeps the meshes/materials: only the
     // reference counts change, so the restored entities still render through them.
     Scene::ApplyState(g_saved_scene)
-    decs::restart()
-    mem_archive_load(g_saved_decs, decsState)
-    EcsApplyRegistry()
-    // The heap archive zeroes raw pointers; without this every scene model is invisible
-    // until its Inspector call re-applies the pair.
+    Ecs::ecs_restore(g_saved_world)
+    Ecs::LoadStateChunks(g_saved_chunks, g_saved_chunk_data)
+    // The snapshot carries pointer numbers, not resources: drop the restored raw pointers
+    // and resolve them again from the authored `ModelRender`.
+    Model::ClearRefs()
     Model::ReapplyPointers()
+    // The snapshot carries the derived `WorldTransform` too, but the component writes above
+    // move entities between archetypes; one pass is the frame's only place the hierarchy is
+    // composed, so it also covers anything the restore left behind.
+    UpdateWorldTransforms()
 
     selected_eid = g_saved_selected_eid
     UndoRedo::ClearHistory()

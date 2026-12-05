@@ -4,8 +4,6 @@ options _allow_imgui_legacy = true
 
 module QuadTreeDebugWindow shared
 
-require daslib/decs
-require daslib/decs_boost
 require tryengine/QuadTree public
 require imgui
 require imgui/imgui_widgets_builtin
@@ -92,17 +90,10 @@ def private draw_node_recursive(
     }
     *GetWindowDrawList() |> AddRect(rectMin, rectMax, strokeCol, 0.0f, ImDrawFlags.None, inFrustum ? 1.5f : 1.0f)
 
-        // // Отображаем тег сущности из DECS для активных узлов
+        // Node label: a quad-tree node has no entity of its own, so depth is the only name.
         if (inFrustum && (rectMax.x - rectMin.x) > 30.0f) {
             let textPos = rectMin + float2(4.0f, 4.0f)
             var labell = "D{node.depth}"
-
-            // if (length(node.ownedEntities) > 0) {
-            //     var firstEid = node.ownedEntities[0]
-            //     // query(firstEid) $(var tag : string) {
-            //     //     labell = tag
-            //     // }
-            // }
 
             *GetWindowDrawList() |> AddText(textPos, uint(0xEEFFFFFF), labell)
         }

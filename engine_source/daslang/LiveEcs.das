@@ -38,13 +38,7 @@ struct EcsLiveState {
 def private SaveEcsWorld() {
     var state : EcsLiveState
     state.snapshot <- Ecs::ecs_snapshot()
-    for (i in range(length(Ecs::g_ecs_state_chunks))) {
-        let chunk & = unsafe(Ecs::g_ecs_state_chunks[i])
-        var bytes : array<uint8>
-        chunk.save(bytes)
-        state.chunk_names |> push(chunk.name)
-        state.chunk_data |> push_clone(bytes)
-    }
+    Ecs::SaveStateChunks(state.chunk_names, state.chunk_data)
     var data <- mem_archive_save(state)
     live_store_bytes(kEcsKey, data)
 }
@@ -62,13 +56,7 @@ def private RestoreEcsWorld() {
         return
     }
     Ecs::ecs_restore(state.snapshot)
-    for (i in range(length(state.chunk_names))) {
-        let idx = Ecs::FindStateChunk(state.chunk_names[i])
-        if (idx < 0) {
-            continue
-        }
-        Ecs::g_ecs_state_chunks[idx].load(state.chunk_data[i])
-    }
+    Ecs::LoadStateChunks(state.chunk_names, state.chunk_data)
     // The archive carries pointer numbers, not resources: drop them and resolve again.
     Model::ClearRefs()
     Model::ReapplyPointers()

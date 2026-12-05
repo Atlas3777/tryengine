@@ -6,11 +6,11 @@ module SceneViewPort shared
 
 require tryengine/Profiling
 require tryengine/AsyncTaskManager
+require tryengine/Ecs
+require tryengine/EcsMacros
 require tryengine/Prefab
 require tryengine/Ui
 require tryengine/Types
-require daslib/decs
-require daslib/decs_boost
 require daslib/async_boost
 require math
 require imgui
@@ -70,17 +70,17 @@ def private GetViewportDropPoint() : float3 {
     var origin = float3(0.0f, 0.0f, 0.0f)
     var direction = float3(0.0f, 1.0f, 0.0f)
 
-    query() $[REQUIRE(editorCameraTag)] (let _world : Transform, let camera : Camera) {
+    query() $(world : WorldTransform; camera : Camera; editorCameraTag : EditorCameraTag) {
         let size = float2(max(scene_viewport_size.x, 1.0f), max(scene_viewport_size.y, 1.0f))
         let ndc_x = scene_viewport_mouse.pos.x / size.x * 2.0f - 1.0f
         let ndc_y = 1.0f - scene_viewport_mouse.pos.y / size.y * 2.0f
         let half_tan = tan(radians(camera.fov) * 0.5f)
 
-        let forward = quat_mul_vec(_world.rotation, float3(0.0f, 1.0f, 0.0f))
-        let up = quat_mul_vec(_world.rotation, float3(0.0f, 0.0f, 1.0f))
-        let right = quat_mul_vec(_world.rotation, float3(1.0f, 0.0f, 0.0f))
+        let forward = quat_mul_vec(world.rotation, float3(0.0f, 1.0f, 0.0f))
+        let up = quat_mul_vec(world.rotation, float3(0.0f, 0.0f, 1.0f))
+        let right = quat_mul_vec(world.rotation, float3(1.0f, 0.0f, 0.0f))
 
-        origin = _world.position
+        origin = world.position
         direction = normalize(forward + right * (ndc_x * half_tan * size.x / size.y) + up * (ndc_y * half_tan))
     }
 

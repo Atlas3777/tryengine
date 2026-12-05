@@ -1,10 +1,12 @@
-# ECS4 — дизайн интерфейса (v3, реализация на ecs4)
+# ECS — дизайн интерфейса (v3, реализация в движке)
 
-Статус: **рабочая база в `experiments/ecs4`**. Версия 3 переходит от пробников к нормальному
-слою: типизированные архетипы `ecs4`, `Entity = index + generation` (надгробие — смена
+Статус: **внедрено в движок**. Модули — `engine_source/daslang/Ecs.das` (`tryengine/Ecs`,
+хранилище), `EcsMacros.das` (`tryengine/EcsMacros`: `[Component]`, `[Script]`, `[Relationship]`,
+`query`, `[system]`, каталог компонентов) и `EcsIO.das` (`tryengine/EcsIO`: текст сцен и
+префабов). Типизированные архетипы, `Entity = index + generation` (надгробие — смена
 поколения), скрипт — handle + методы, **каждое поле скрипта — отдельный компонент**, а
 `self.field` не компилируется. `[reads]`/`[writes]` — заглушки для будущего планировщика.
-DECS в базе не используется.
+DECS в базе не используется и из движка удалён.
 
 Цель та же: **игровая логика пишется как ООП, а данные и связи хранятся как ECS-база**.
 Но ООП теперь — это скрипт: единица приватной логики и приватных данных, которую можно
@@ -29,7 +31,7 @@ DECS в базе не используется.
 | состояние скрипта — один компонент (или опция per-field) | **каждое поле — отдельный компонент** `Door__open`; у скрипта данных нет |
 | `Door` — компонент, `self.open` — обычное поле | `Door` — handle + методы; поля удалены, `self.open` — ошибка компиляции |
 | entity = id (+gen в планах) | `Entity` = index + generation в `uint64`, слот переиспользуется с новым поколением |
-| хранение: DECS/таблицы пробника | типизированные архетипы `ecs4` |
+| хранение: DECS/таблицы пробника | типизированные архетипы `ecs` |
 | доступ не описан | `[reads]`/`[writes]` на скрипте и `[system]` — валидируются, списки имён генерируются |
 
 ---
@@ -156,7 +158,7 @@ struct Aim {
 Пара — синтетический id архетипа:
 
 ```das
-PairHash(rel, target) = mix(rel, target) | ECS4_SYNTHETIC_BIT
+PairHash(rel, target) = mix(rel, target) | ECS_SYNTHETIC_BIT
 ```
 
 Поэтому:
@@ -221,7 +223,7 @@ ForEachOwns(item) $(source, value) {
 
 // (*, target): любое отношение, ведущее в target; rel — hash типа отношения
 ForEachPairTo(target) $(source, rel) {
-    if (rel == ecs4::ecs4_hash(type<Likes>)) { ... }
+    if (rel == Ecs::ecs_hash(type<Likes>)) { ... }
 }
 
 // generic-форма для конкретного типа, с учётом transitivity/reflexivity
@@ -236,7 +238,7 @@ let fans = relations_of(type<Likes>, apple)
 
 ### 2.2.1 Встроенная иерархия
 
-`ChildOf` — не пример, а встроенное отношение ядра (`ecs4::ChildOf`): эксклюзивное,
+`ChildOf` — не пример, а встроенное отношение ядра (`Ecs::ChildOf`): эксклюзивное,
 ацикличное, `on_delete_target = "delete"`. Значение пары — индекс среди сиблингов
 (`ChildOf.index`), поэтому порядок детей переживает миграцию, снапшот и восстановление без
 отдельной side-table.
@@ -410,8 +412,8 @@ query(item) $(eid : Entity; owns : Pair(type<Owns>)) {
 | `on_delete_target = "delete"` | при удалении цели источники удаляются рекурсивно (`ChildOf`) |
 | `on_delete_target = "panic"` | удаление цели с живыми источниками — паника |
 
-`on_delete_target` действует при `ecs4::Destroy(target)` (не при прямом
-`ecs4::ecs_destroy`). Рекурсивное удаление защищено от циклов (`g_destroying`).
+`on_delete_target` действует при `Ecs::Destroy(target)` (не при прямом
+`Ecs::ecs_destroy`). Рекурсивное удаление защищено от циклов (`g_destroying`).
 
 Индексы, которые ведутся вместе с архетипами:
 
@@ -419,7 +421,7 @@ query(item) $(eid : Entity; owns : Pair(type<Owns>)) {
 * `rel -> archetypes` — `(R, *)` без перебора всех целей;
 * `target -> pairs` — `(*, T)` и cleanup при удалении цели.
 
-Индекс обновляется observer'ом `ecs4_on_archetype`: новый архетип появляется при любой
+Индекс обновляется observer'ом `ecs_on_archetype`: новый архетип появляется при любой
 миграции, включая добавление обычного компонента к сущности с парами. Поэтому пара не
 теряется при `Attach`/`Detach`/`add`, а запрос не требует пересканирования мира.
 
@@ -539,7 +541,7 @@ def operator . position := (r : Ref(type<Transform>); v : float3) {
 def operator . trans (entity : Ref(type<Door>)) : Ref(type<Transform>) => MakeRef(entity.eid, type<Transform>)
 ```
 
-В реализации на `ecs4` тела этих операторов — `ecs4_get_into` / `ecs4_add_any`; `get` и
+В реализации на `ecs` тела этих операторов — `ecs_get_into` / `ecs_add_any`; `get` и
 `modify` здесь — форма API, а не конкретные имена. `Ref` хранит `Entity` = index + generation
 (8 байт), поэтому переживает миграцию архетипа.
 
@@ -657,7 +659,7 @@ class CollectComponents : AstPassMacro {
   side table (§9), а не в колонке архетипа; для запросов систем оно пока не видно.
 
 Цена — N компонентов на скрипт: `attach` делает N добавлений (N миграций), а новое поле
-меняет архетип. Для десятка полей это заметно; поэтому в `ecs4` миграция — 75-100 нс, и
+меняет архетип. Для десятка полей это заметно; поэтому в `ecs` миграция — 75-100 нс, и
 `attach` должен идти через структурную очередь/батч, а не по одному в горячем кадре.
 
 Поле **удаляется** из `struct` после генерации компонента: `self.open` перестаёт
@@ -855,7 +857,7 @@ struct EcsTemplateRelation {
 ### 3.8 Текст сцены/префаба: CF только как транспорт
 
 ConfigFormat — не модель сцены. В памяти сцена и префаб — это `EcsTemplate` (план
-спавна). Текст читает и пишет только `ecs4_io.das`, единственный модуль, который требует
+спавна). Текст читает и пишет только `EcsIO.das`, единственный модуль, который требует
 ConfigFormat:
 
 ```
@@ -1524,7 +1526,7 @@ RemovePair(agent, Has(), FACT_HAS_KEY)   // сенсор снял
 
 В текущей базе (`v3`) два хранилища:
 
-* **POD** (`bool`, `int`, `float3`, структуры без GC-полей) — типизированные колонки `ecs4`.
+* **POD** (`bool`, `int`, `float3`, структуры без GC-полей) — типизированные колонки `ecs`.
 * **Не-POD** (`string`, `array`, `table`, `tuple`, `variant`, структуры с такими полями) —
   отдельная типизированная `table<Entity; T>`, сгенерированная макросом. Такая таблица —
   обычный GC-корень: сборщик видит её значения, никаких `gc_dummy`/`CTypeInfo` не нужно.
@@ -1539,12 +1541,12 @@ GC-типов.
 * чтение `array`/`table`/структуры с ними — `clone`, иначе два владельца одного массива;
 * запись — `:=` (clone), чтобы не отдать владение аргументом;
 * `Attach`/`Detach` создают/удаляют записи side table;
-* `ecs4::ecs_destroy` side table **не чистит**: `ecs4::Destroy` снимает скрипты и общие
+* `Ecs::ecs_destroy` side table **не чистит**: `Ecs::Destroy` снимает скрипты и общие
   non-POD компоненты через реестры, затем уничтожает сущность.
 
 Ограничения текущего гибрида:
 
-* не-POD компоненты **не видны архетипам и запросам** систем: они лежат вне `ecs4`;
+* не-POD компоненты **не видны архетипам и запросам** систем: они лежат вне `ecs`;
 * снапшот/сеть для них пока не сделаны;
 * `attach` для не-POD — запись в таблицу, без миграции; для POD — колонка;
 * в будущем side table можно свернуть в колонки с `CTypeInfo`-операциями `clone/move/gc`,
@@ -1589,13 +1591,13 @@ GC-типов.
 5. `query() $(transform : Transform)` по именам → `[system]` с типизированными аргументами.
 6. `transform` и `_world` одного типа → два типа (`Transform`, `WorldTransform`) или
    отношение: один компонент на тип.
-7. Переход поэтапный: `experiments/ecs4` → адаптер `tryengine/Ecs` → удаление DECS.
+7. Переход поэтапный: `engine_source/daslang` → адаптер `tryengine/Ecs` → удаление DECS.
 
 ---
 
 ## 13. Этапы
 
-1. **Ядро**: архетипы/колонки (ecs4), `World`, `Entity`, `[Component]`, ops POD/не-POD,
+1. **Ядро**: архетипы/колонки (ecs), `World`, `Entity`, `[Component]`, ops POD/не-POD,
    `add/get/set/mark`, снапшот.
 2. **Отношения**: пары, данные, черты, `children/targets`, каскад, `ChildIndex` — сделано;
    встроенные `ChildOf` (порядок в значении пары) и `IsA` (эксперимент, не направление).
@@ -1624,7 +1626,7 @@ GC-типов.
    с `CTypeInfo`-операциями `clone/move/gc`. Горячие компоненты остаются POD.
 5. **Аксессоры генерируются**: `[Script, uses(trans = Transform)]` порождает `entity.trans`
    (прокси `Ref(type<T>)`), запись `entity.trans.position := p` идёт через `modify`.
-   Ручных длинных геттеров в игровом коде нет. Принято и проверено в `experiments/ecs4`.
+   Ручных длинных геттеров в игровом коде нет. Принято и проверено в `engine_source/daslang`.
 6. **События — очередь**, пары — состояние. Подтверждено.
 7. **`[task]` с поднятием локальных** — макрос; иначе явная структура. Подтверждено.
 8. **Фиксированный 60 Гц** и **мир-значение** — берём с первого дня. Подтверждено.
@@ -1658,28 +1660,28 @@ GC-типов.
 
 ---
 
-## 16. Реализация в `experiments/ecs4`
+## 16. Реализация в `engine_source/daslang`
 
-База — `ecs4` (типизированные архетипы, колонки, миграция, `Entity = index + generation`).
+База — `ecs` (типизированные архетипы, колонки, миграция, `Entity = index + generation`).
 Файлы:
 
-* `ecs4.das` — всё ядро в одном модуле: типизированные архетипы, колонки, миграция,
+* `ecs.das` — всё ядро в одном модуле: типизированные архетипы, колонки, миграция,
   `Entity = index + generation`, `Ref(type<T>)` (хэндл), `MakeRef`, `IsAlive`, реестры
   скриптов и событий, пары `(Relationship, target)` и их индексы. `Ref` хранит только
   `Entity` (8 байт) и не является компонентом; `EcsRef` — кеш строки компонента с
-  переразрешением по версии мира. Верхний бит хеша (`ECS4_SYNTHETIC_BIT`) зарезервирован
+  переразрешением по версии мира. Верхний бит хеша (`ECS_SYNTHETIC_BIT`) зарезервирован
   под пары; там же `Query`/`QueryRow`, `Pair(type<R>)`, структурная очередь
   (`pending`, `ecs_begin_pass`/`ecs_end_pass`/`ecs_barrier`), встроенные `ChildOf`/`IsA`,
   `Prefab`/`Final`, `TypeEntity`, bulk-операции (`BulkSpawn`/`BulkAdd`/`BulkRemove`),
   массовые операции с парами и снапшот со статистикой.
-* `ecs4_macros.das` — `[Component]`, `[Script]`, `[Event]`, `[Relationship]`, `[uses]`,
+* `EcsMacros.das` — `[Component]`, `[Script]`, `[Event]`, `[Relationship]`, `[uses]`,
   `[on]`, `[reads]`, `[writes]`, `[system]` и `query()` с pair-термом.
 * `probe.das` — сценарий.
 * `self_negative.das` — негативный тест для `self.field`.
 
 ```bash
-daslang -project project.das_project experiments/ecs4/probe.das
-daslang -project project.das_project experiments/ecs4/self_negative.das   # expected error
+daslang -project project.das_project engine_source/daslang/probe.das
+daslang -project project.das_project engine_source/daslang/self_negative.das   # expected error
 ```
 
 Вывод пробника:
@@ -1702,7 +1704,7 @@ OK gen 0x1 -> 0x2
 | `[on(Interact)] def OnInteract(ev)` в теле структуры | работает; `emit` + `FlushEvents()` доставляют событие в метод |
 | маркер скрипта и `Spawn`/`Destroy` | `[Script]` добавляет `Door__marker`; `Destroy` снимает все скрипты (включая side table) и уничтожает сущность |
 | `entity.open`, `entity.trans.position := ...` | работают через компоненты |
-| не-POD (`string`, `array`) | да: POD в колонках `ecs4`, не-POD в типизированных side table; чтение массива — `clone`, строки — значение; значения переживают `heap_collect` |
+| не-POD (`string`, `array`) | да: POD в колонках `ecs`, не-POD в типизированных side table; чтение массива — `clone`, строки — значение; значения переживают `heap_collect` |
 | `Inventory` как общий non-POD компонент | да, через `[uses(inv = Inventory)]` и side table |
 | `AttachDoor` / `DetachDoor` | добавляют/снимают поля-компоненты и маркер |
 | `[uses]` | резолвит тип по строке; неизвестный тип — ошибка компиляции |
@@ -1721,7 +1723,7 @@ OK gen 0x1 -> 0x2
 | аргументы системы | `eid`, компоненты (ref), `g : Guard` (маркер), `p : ChildOf__Pair`; `var` пишет в колонку |
 | барьер системы | `BeginSystem/EndSystem` + один `ecs_barrier` после системы; `query()` внутри не коммитит |
 | `return` в query | `QueryScope`/`ComponentWatch` финализируют pass, барьер и old-value проверку; ранний return не протекает |
-| компоненты в query | ссылки на колонки (`ecs4_view`), old-value копия только для компонентов с `[on_change]` |
+| компоненты в query | ссылки на колонки (`ecs_view`), old-value копия только для компонентов с `[on_change]` |
 | deferred structural changes | `ecs_begin_pass`/`ecs_end_pass`/`ecs_barrier`; `add`/`remove`/`Destroy`/`AddPair`/`RemovePair` внутри pass кладутся в очередь и применяются на барьере; вложенные запросы оставляют очередь внешнему |
 | pair-терм в обычном запросе | `query() $(eid; t : Transform; p : Pair(type<ChildOf>))` — компоненты + пара, `query(target)` — точная цель, `p.target`/`p.value`; запись компонента возвращается после тела |
 | запрос внутри запроса | да, вложенный `query()` не коммитит очередь сам |
@@ -1774,10 +1776,10 @@ OK gen 0x1 -> 0x2
 * **`OnInstantiate`:** `inherit` не копирует компонент и не виден в `query()` — только
   `GetTargetFor`/`TryGetInherited`; для не-POD полей политика не поддержана. `Final`
   запрещает `Instantiate`/`InheritFrom`, но не запрещает `AddChild` к финальной сущности.
-* **`Destroy` не делает N миграций:** POD-поля не снимаются по одному, `ecs4_destroy`
+* **`Destroy` не делает N миграций:** POD-поля не снимаются по одному, `ecs_destroy`
   удаляет строку за один раз; `Cleanup<Script>` чистит только non-POD side tables.
-* **`ecs4::ecs_destroy` напрямую не чистит side tables**: используй `ecs4::Destroy`, он
-  снимает все зарегистрированные скрипты; прямой вызов `ecs4_destroy` оставит записи.
+* **`Ecs::ecs_destroy` напрямую не чистит side tables**: используй `Ecs::Destroy`, он
+  снимает все зарегистрированные скрипты; прямой вызов `ecs_destroy` оставит записи.
 * **Общие non-POD компоненты** чистятся `Destroy` через реестр `RegisterNonPod`; если
   компонент добавлен в обход `[Component]`, cleanup не сработает.
 * **`self`** закрыт только для полей. `self.entity.open := ...` технически возможно;

@@ -15,8 +15,8 @@ require tryengine/ConfigFormat
 require tryengine/ConfigFormatBoost
 require tryengine/Model
 require tryengine/Types
+require tryengine/Ecs
 require tryengine/Profiling
-require tryengine/EcsMacro
 require tryeditor/Hierarchy
 require tryeditor/AssetPicker
 require tryeditor/AssetBrowser
@@ -33,7 +33,6 @@ require imgui/imgui_boost_runtime
 require imgui/imgui_boost_v2
 
 require daslib/fio
-require daslib/decs
 require strings
 require daslib/strings_boost
 require math
@@ -592,15 +591,16 @@ def private OpenMaterial(path : string) {
 // смотреть и править живьём, но не назначать другой сущности. Панель замечает не только
 // смену выделения, но и выбор материала через инспектор.
 def private SelectedMaterialUid() : uint64 {
-    if (!is_alive(selected_eid)) {
+    if (!EcsIsAlive(selected_eid)) {
         return 0ul
     }
-    var material_id = 0ul
-    query(selected_eid) $(let model : ModelRender) {
-        material_id = model.material
-        if (material_id == 0ul && model.mesh != 0ul) {
-            material_id = MeshDefaultMaterial(model.mesh)
-        }
+    var model : ModelRender = ModelRender()
+    if (!EcsTryGet(selected_eid, type<ModelRender>, model)) {
+        return 0ul
+    }
+    var material_id = model.material
+    if (material_id == 0ul && model.mesh != 0ul) {
+        material_id = MeshDefaultMaterial(model.mesh)
     }
     return material_id
 }
@@ -609,13 +609,13 @@ def private SelectedMaterialUid() : uint64 {
 // false — путь ещё не известен (реестр ассетов заполняется асинхронно на старте),
 // панель повторит попытку на следующем кадре.
 def private SyncFromSelected() : bool {
-    if (!is_alive(selected_eid)) {
+    if (!EcsIsAlive(selected_eid)) {
         return true
     }
 
     let guid = SelectedMaterialUid()
     if (guid == 0ul) {
-        status = "entity [{selected_eid.id:d}] has no material"
+        status = "entity [{Ecs::EcsRaw(selected_eid):d}] has no material"
         return true
     }
 
@@ -699,14 +699,14 @@ def private SaveMaterial() {
 }
 
 def private SelectedMeshGuid() : uint64 {
-    if (!is_alive(selected_eid)) {
+    if (!EcsIsAlive(selected_eid)) {
         return 0ul
     }
-    var mesh_guid = 0ul
-    query(selected_eid) $(let model : ModelRender) {
-        mesh_guid = model.mesh
+    var model : ModelRender = ModelRender()
+    if (!EcsTryGet(selected_eid, type<ModelRender>, model)) {
+        return 0ul
     }
-    return mesh_guid
+    return model.mesh
 }
 
 def private ApplyMaterial() {
@@ -714,7 +714,7 @@ def private ApplyMaterial() {
         status = "load a material first"
         return
     }
-    if (!is_alive(selected_eid)) {
+    if (!EcsIsAlive(selected_eid)) {
         status = "select an entity in the hierarchy first"
         return
     }
@@ -732,18 +732,16 @@ def private ApplyMaterial() {
         return
     }
 
-    update_entity(selected_eid) @(eid, cmp) {
-        var model = decs::get(cmp, Model::MODEL_FIELD, ModelRender())
-        model.material = material_uid
-        cmp |> set(Model::MODEL_FIELD, model)
-    }
-    commit()
+    var model : ModelRender = ModelRender()
+    EcsTryGet(selected_eid, type<ModelRender>, model)
+    model.material = material_uid
+    EcsSet(selected_eid, model)
 
     // Указатели ставит резолвер модели: ленивой загрузки в кадре больше нет.
     if (Model::ApplyToEntity(selected_eid)) {
-        status = "applied to entity [{selected_eid.id:d}], material {material_uid:d}"
+        status = "applied to entity [{Ecs::EcsRaw(selected_eid):d}], material {material_uid:d}"
     } else {
-        status = "applied to entity [{selected_eid.id:d}], but the material is not loaded yet"
+        status = "applied to entity [{Ecs::EcsRaw(selected_eid):d}], but the material is not loaded yet"
     }
 }
 

@@ -10,16 +10,15 @@ require imgui/imgui_layout_builtin
 require imgui/imgui_id_builtin
 require imgui/imgui_boost_runtime
 require imgui/imgui_boost_v2
+require tryengine/Ecs
+require tryengine/EcsMacros
+require tryengine/Inspect
 require tryengine/Types
-require daslib/decs
-require daslib/decs_boost
 require strings
 require math
 require tryeditor/Hierarchy
 require tryeditor/AssetPicker
-require tryengine/EcsMacro
 require tryengine/Profiling
-require tryengine/Serializable
 require tryengine/AssetKind
 require tryengine/Model
 require tryeditor/UndoRedo
@@ -27,41 +26,18 @@ require daslib/rtti
 require TryEditor
 require tryResources
 
-// ---------------------------------------------------------------------
-// Поиск сущности в decsState
-// ---------------------------------------------------------------------
-def get_entity_location(eid : EntityId; var out_arch_idx : int&; var out_index : int64&) : bool {
-    if (eid.id >= uint(length(decsState.entityLookup)) || decsState.entityLookup[int(eid.id)].generation != eid.generation) {
-        return false
-    }
-
-    let rec = decsState.entityLookup[int(eid.id)]
-    if (!key_exists(decsState.archetypeLookup, rec.archetype)) {
-        return false
-    }
-    let found = decsState.archetypeLookup[rec.archetype]
-    if (found == 0) {
-        return false
-    }
-    out_arch_idx = found - 1
-    out_index = rec.index
-    return true
-}
-
 var W_BOOL   : table<string; ToggleState>
 var W_STRING : table<string; InputTextState>
 
-// Поле с аннотацией @asset = "kind:ext" (обычный string) рисуется asset picker'ом.
-// Метаданные приходят в поле apply-схемы, отдельного реестра видов нет
-// (см. tryengine/AssetKind и tryeditor/AssetPicker).
+// A field annotated `@asset = "kind:ext"` (normally a string) is drawn by the asset picker.
+// The metadata comes with the field's apply schema; there is no separate kind registry
+// (see tryengine/AssetKind and tryeditor/AssetPicker).
 
-// Удаление откладывается до конца обхода компонентов: commit() меняет архетип,
-// а цикл ещё читает decsState.allArchetypes[arch_idx].
+// Removal is deferred until the component walk is over: `commit()` is a structural change,
+// and applying it inside the walk would move the entity's row under the loop.
 var private g_pending_remove : string = ""
-var private g_pending_remove_group : bool = false
-var private g_pending_remove_arch : int = -1
 
-// Переменная для отслеживания смены фокуса
+// Last entity the panel drew, so per-entity widget state is dropped when the selection moves.
 var last_selected_eid : EntityId = INVALID_ENTITY_ID
 
 def clear_inspector_states() {
@@ -71,29 +47,23 @@ def clear_inspector_states() {
 }
 
 // ---------------------------------------------------------------------
-// Отрисовка значения компонента. Поля структуры обходит схема, сгенерированная
-// через apply на этапе компиляции (см. tryengine/Serializable): runtime reflection
-// по StructInfo не нужен, а аннотации полей (@hide, @min, @max, @speed,
-// @readonly, @asset) попадают прямо в UI.
+// Drawing one catalog row. The catalog's `read` returns the live storage pointer
+// (the archetype column for a component, the generated <Script>__Data block for a
+// script), so the widgets edit the value in place. `write` reports the change
+// afterwards, which is what [on_change] hooks observe.
 // ---------------------------------------------------------------------
-def draw_component_value(comp : Component; index : int64; display_name : string) {
-    let offset = int(index) * comp.stride
-    let id_key = "{selected_eid.id}_{comp.name}"
-    let type_name = NormalizeTypeName(comp.info.fullName)
-
-    unsafe {
-        let ptr = reinterpret<void?>(addr(comp.data[offset]))
-
-        if (comp.info.basicType == Type.tStructure) {
-            draw_struct_fields(ptr, type_name, id_key)
-        } else {
-            var ui : FieldUi
-            draw_leaf(ptr, type_name, display_name, id_key, ui)
-        }
+def private DrawCatalogComponent(index : int; eid : EntityId) {
+    let info & = unsafe(g_ecs_catalog[index])
+    let ptr = info.read(eid)
+    if (ptr == null) {
+        text("{info.name}: no value")
+        return
     }
+    draw_struct_fields(ptr, index, info.name)
+    info.write(eid)
 }
 
-// Вспомогательная функция для безопасной инициализации InputTextState
+// Helper to initialize InputTextState safely.
 def init_input_text(var state : InputTextState; val : string) {
     state.value = val
     let len = length(val)
@@ -107,57 +77,11 @@ def init_input_text(var state : InputTextState; val : string) {
 }
 
 // ---------------------------------------------------------------------
-// Оверрайды под конкретные компоненты
+// Inspector window
 // ---------------------------------------------------------------------
-typedef ComponentDrawFn = function<(eid : EntityId) : void>
-var g_overrides : table<string; ComponentDrawFn>
-
-def register_override(name : string; draw : ComponentDrawFn) {
-    g_overrides[name] = draw
-}
-
-def draw_relationship_override(eid : EntityId) {
-    query(eid) $(relationship : Relationship) {
-        text("parent:      [{relationship.parent.id}]")
-        if (relationship.parent != INVALID_ENTITY_ID) {
-            same_line()
-            if (button(BT_GO, (text = "Go"))) {
-                selected_eid = relationship.parent
-            }
-        }
-        text("first_child: [{relationship.first_child.id}]")
-        text("next:        [{relationship.next.id}]")
-    }
-}
-
-[init]
-def register_default_overrides() {
-    register_override(RELATIONSHIP_FIELD, @@draw_relationship_override)
-}
-
-// ---------------------------------------------------------------------
-// Окно инспектора
-// ---------------------------------------------------------------------
-def private split_component_name(name : string; var out_prefix : string&; var out_field : string&) : bool {
-    let idx = find(name, "_")
-    if (idx != -1) {
-        out_prefix = slice(name, 0, idx)
-        out_field = slice(name, idx + 1)
-        return true
-    }
-    return false
-}
-
-// The Inspector draws exactly the components declared not `hidden` with %ecs; `eid` is
-// structural and is never shown. A custom draw (`g_overrides`) only changes how an already
-// shown component is drawn, never whether it is shown.
-def private IsComponentVisible(comp : Component) : bool {
-    if (comp.name == "eid") {
-        return false
-    }
-    return EcsShouldShow(comp.name)
-}
-
+// The Inspector draws exactly the catalog rows that are not `hidden` and that the
+// selected entity carries. The row name is the struct name: a component has no second
+// name to keep in step with its type, and a script shows as one block.
 [profile]
 def DrawInspector() {
     if (selected_eid != last_selected_eid) {
@@ -170,12 +94,10 @@ def DrawInspector() {
         // Never leave this window body early: an early return skips the window's End()
         // and the next panel starts inside this one. A dead selected id is normal after
         // a scene load, so it is a state, not an exit.
-        var arch_idx = -1
-        var rec_index : int64 = 0
         var show_body = false
         if (selected_eid == INVALID_ENTITY_ID) {
             text("pick entity")
-        } elif (!get_entity_location(selected_eid, arch_idx, rec_index)) {
+        } elif (!EcsIsAlive(selected_eid)) {
             text("dead entity")
         } else {
             show_body = true
@@ -183,75 +105,37 @@ def DrawInspector() {
 
         if (show_body) {
         // One capture around the whole body: every widget below writes straight into the
-        // archetype row, so the panel compares the entity's components before and after it
+        // component storage, so the panel compares the entity's components before and after it
         // drew them and records one undo step when they differ. That covers adding,
         // removing and editing a value with the same mechanism.
         UndoRedo::BeginPanelEdit(selected_eid)
 
-        text("Entity [{selected_eid.id:d}]")
-        let a = unsafe(reinterpret<uint64>(selected_eid));
-        text("Entity2 [{a:d}]")
+        text("Entity [{Ecs::EcsRaw(selected_eid):d}]")
+        let parent = ParentOf(selected_eid)
+        if (parent == ECS_NULL_ENTITY) {
+            text("Parent: (none)")
+        } else {
+            text("Parent: [{Ecs::EcsRaw(parent):d}]")
+        }
 
-        // ---- ПОИСК ПО КОМПОНЕНТАМ ----
+        // ---- COMPONENT SEARCH ----
         text_filter(W_FILTER, "Search", 200f)
 
         separator()
 
-        var inscope processed_groups : table<string; bool>
-
-        for (comp in decsState.allArchetypes[arch_idx].components) {
-            if (!IsComponentVisible(comp) || !passes_filter(W_FILTER, comp.name)) {
+        for (i in range(length(g_ecs_catalog))) {
+            let info & = unsafe(g_ecs_catalog[i])
+            if (info.hidden || !info.has(selected_eid) || !passes_filter(W_FILTER, info.name)) {
                 continue
             }
 
-            var prefix = ""
-            var field_name = ""
-
-            if (split_component_name(comp.name, prefix, field_name)) {
-                if (key_exists(processed_groups, prefix)) {
-                    continue
-                }
-                processed_groups[prefix] = true
-
-                with_id("{prefix}{selected_eid.id}") {
-                    collapsing_header(BASIC_CHR, (text = prefix, closable = false, flags = ImGuiTreeNodeFlags.DefaultOpen)) {
-                        if (button(BT_REMOVE_CMP, (text = "Remove component"))) {
-                            g_pending_remove = prefix
-                            g_pending_remove_group = true
-                            g_pending_remove_arch = arch_idx
-                        }
-                        separator()
-                        // Проверяем оверрайд для префикса всей структуры
-                        if (key_exists(g_overrides, prefix)) {
-                            g_overrides[prefix] |> invoke(selected_eid)
-                        } elif (!draw_template_group(arch_idx, rec_index, prefix, "{prefix}{selected_eid.id}")) {
-                            for (sub_comp in decsState.allArchetypes[arch_idx].components) {
-                                var sub_prefix = ""
-                                var sub_field = ""
-                                if (split_component_name(sub_comp.name, sub_prefix, sub_field) && sub_prefix == prefix) {
-                                    with_id(sub_field) {
-                                        draw_component_value(sub_comp, rec_index, sub_field)
-                                    }
-                                }
-                            }
-                        }
+            with_id("{info.name}{Ecs::EcsRaw(selected_eid)}") {
+                collapsing_header(BASIC_CHR, (text = info.name, closable = false, flags = ImGuiTreeNodeFlags.DefaultOpen)) {
+                    if (button(BT_REMOVE_CMP, (text = "Remove component"))) {
+                        g_pending_remove = info.name
                     }
-                }
-            } else {
-                with_id("{comp.name}{selected_eid.id}") {
-                    collapsing_header(BASIC_CHR, (text = comp.name, closable = false, flags = ImGuiTreeNodeFlags.DefaultOpen)) {
-                        if (button(BT_REMOVE_CMP, (text = "Remove component"))) {
-                            g_pending_remove = comp.name
-                            g_pending_remove_group = false
-                            g_pending_remove_arch = arch_idx
-                        }
-                        separator()
-                        if (key_exists(g_overrides, comp.name)) {
-                            g_overrides[comp.name] |> invoke(selected_eid)
-                        } else {
-                            draw_component_value(comp, rec_index, comp.name)
-                        }
-                    }
+                    separator()
+                    DrawCatalogComponent(i, selected_eid)
                 }
             }
         }
@@ -263,7 +147,7 @@ def DrawInspector() {
         if (empty(g_pending_remove)) {
             AddComponent(selected_eid)
         } else {
-            RemoveInspectorComponent(selected_eid, g_pending_remove_arch, g_pending_remove, g_pending_remove_group)
+            RemoveInspectorComponent(selected_eid, g_pending_remove)
             g_pending_remove = ""
             clear_inspector_states()
         }
@@ -274,50 +158,27 @@ def DrawInspector() {
 }
 
 // ---------------------------------------------------------------------
-// Удаление компонента. Для объявленных компонентов и групп шаблонов используем
-// сгенерированный remover; компонент без объявления (динамический, добавленный
-// вручную) удаляем по имени напрямую.
+// Removing a component: the catalog row's `remove` queues the change, and the
+// commit at the end applies it.
 // ---------------------------------------------------------------------
-def private RemoveInspectorComponent(target_eid : EntityId; arch_idx : int; name : string; group : bool) {
-    if (key_exists(g_ecs_removers, name)) {
-        g_ecs_removers[name] |> invoke(target_eid)
+def private RemoveInspectorComponent(target_eid : EntityId; name : string) {
+    let index = EcsComponentIndexByName(name)
+    if (index < 0) {
         return
     }
-
-    var names : array<string>
-    if (group) {
-        let prefix = "{name}_"
-        if (arch_idx >= 0 && arch_idx < length(decsState.allArchetypes)) {
-            for (comp in decsState.allArchetypes[arch_idx].components) {
-                if (starts_with(comp.name, prefix)) {
-                    names |> push(comp.name)
-                }
-            }
-        }
-    } else {
-        names |> push(name)
-    }
-
-    if (empty(names)) {
+    let info & = unsafe(g_ecs_catalog[index])
+    if (!info.has(target_eid)) {
         return
     }
-
-    // names захватывается блоком по move; для массива это требует unsafe.
-    unsafe {
-        update_entity(target_eid) @(eid, cmp) {
-            for (n in names) {
-                decs::remove(cmp, n)
-            }
-        }
-    }
+    info.remove(target_eid)
     commit()
 }
 
 // ---------------------------------------------------------------------
 // Popup "Add component"
 // ---------------------------------------------------------------------
-// Построчный ToggleState: [widget]-макрос авто-эмитит только синглтоны,
-// для строк в цикле держим таблицу явно (как SH_ROW в selectable_hover.rst).
+// Per-row ToggleState: the `[widget]` macro auto-declares only singletons, so rows drawn
+// in a loop keep their state in an explicit table (as SH_ROW in selectable_hover.rst).
 var g_add_cmp_rows : table<string; ToggleState>
 
 def private AddComponent(target_eid : EntityId) {
@@ -327,23 +188,25 @@ def private AddComponent(target_eid : EntityId) {
     }
 
     popup(ADD_CMP_POPUP, (text = "Add component", flags = ImGuiWindowFlags.None)) {
-        // Фильтр — как в инспекторе (text_filter + passes_filter)
+        // Same filter as the inspector body (text_filter + passes_filter).
         text_filter(W_ADD_CMP_FILTER, "Search", 220f)
         separator()
 
         child(ADD_CMP_LIST, (text = "child", size = float2(250f, 300f),
          child_flags = ImGuiChildFlags.AutoResizeY, window_flags = ImGuiWindowFlags.None)) {
             var shown = 0
-            for (name, n in keys(g_ecs_components), values(g_ecs_components)) {
-                if (!n.addable || n.hidden) {
+            for (i in range(length(g_ecs_catalog))) {
+                let info & = unsafe(g_ecs_catalog[i])
+                if (!info.addable || info.hidden) {
                     continue
                 }
-                if (!passes_filter(W_ADD_CMP_FILTER, name)) {
+                if (!passes_filter(W_ADD_CMP_FILTER, info.name)) {
                     continue
                 }
                 shown++
-                if (selectable(g_add_cmp_rows[name], (text = "{name} : {n.type_name}"))) {
-                    g_ecs_creators[name] |> invoke(target_eid)
+                if (selectable(g_add_cmp_rows[info.name], (text = info.name))) {
+                    info.add(target_eid)
+                    commit()
                     ADD_CMP_POPUP.pending_close = true
                 }
             }
@@ -354,13 +217,14 @@ def private AddComponent(target_eid : EntityId) {
     }
 }
 // ---------------------------------------------------------------------
-// Аннотации полей, которые понимает инспектор (3-й аргумент apply):
-//   @hide            — поле не рисуется;
-//   @min / @max      — границы значения (можно задавать по одной);
-//   @speed = 0.1     — шаг drag-виджета;
-//   @readonly        — значение показывается текстом, без редактирования;
-//   @asset = "kind:ext" — поле рисуется asset picker'ом: строка хранит путь, uint64 —
-//                        uid ассета (см. tryengine/AssetKind и tryeditor/AssetPicker).
+// Field annotations the inspector understands (3rd argument of apply):
+//   @hide            - the field is not drawn;
+//   @min / @max      - value bounds (either one alone is enough);
+//   @speed = 0.1     - drag widget step;
+//   @readonly        - the value is shown as text, not editable;
+//   @asset = "kind:ext" - the field is drawn by the asset picker: a string holds a path,
+//                        a uint64 holds an asset uid (see tryengine/AssetKind and
+//                        tryeditor/AssetPicker).
 // ---------------------------------------------------------------------
 struct FieldUi {
     hidden     : bool
@@ -427,7 +291,7 @@ def private parse_field_ui(annotations : array<tuple<name : string; data : RttiV
     return <- ui
 }
 
-//! Текстовое представление значения — для @readonly и неподдерживаемых типов.
+//! Text representation of a value - for @readonly fields and unsupported types.
 def private value_text(ptr : void?; type_name : string) : string {
     if (ptr == null) {
         return "<null>"
@@ -472,10 +336,10 @@ def private value_text(ptr : void?; type_name : string) : string {
 }
 
 // ---------------------------------------------------------------------
-// Ограничения @min/@max. ImGui-обёртка edit_drag_scalar принимает границы
-// только парой (v_min != v_max), а Ctrl+Click ввод не ограничивает вовсе,
-// поэтому после изменения значения дожимаем его сами. Правим только при
-// реальной правке: загруженные значения вне диапазона не трогаем.
+// @min/@max bounds. The ImGui wrapper edit_drag_scalar accepts bounds only as a
+// pair (v_min != v_max), and Ctrl+Click input ignores them entirely, so a changed
+// value is clamped here. Only a real edit is clamped: a loaded value outside the
+// range is left alone.
 // ---------------------------------------------------------------------
 def private clamp_signed(var v : int64&; ui : FieldUi) {
     if (ui.has_min && v < int64(ui.min_value)) {
@@ -552,7 +416,8 @@ def private clamp_number(ptr : void?; type_name : string; ui : FieldUi) {
     }
 }
 
-//! Как ассет подписан человеку: путь для авторитетного файла, `guid:<id>` для производного.
+//! How an asset reads to a human: the path for an authoritative file, `guid:<id>` for a
+//! derived one.
 def private AssetLabel(uid : uint64) : string {
     if (uid == 0ul) {
         return "(none)"
@@ -564,8 +429,9 @@ def private AssetLabel(uid : uint64) : string {
     return "{uid:d}"
 }
 
-//! Поле с @asset = "kind:ext": строка хранит путь и правится в input_text, uint64 — uid из
-//! sidecar-файла и выбирается только picker'ом (число руками не набирают).
+//! A field with @asset = "kind:ext": a string holds a path and is edited by input_text, a
+//! uint64 holds a uid from the sidecar file and is chosen only by the picker (nobody types
+//! the number by hand).
 def private draw_asset_field(ptr : void?; type_name : string; display_name : string; id_key : string; ui : FieldUi) {
     if (ptr == null) {
         return
@@ -578,8 +444,9 @@ def private draw_asset_field(ptr : void?; type_name : string; display_name : str
     // A material is offered only for meshes that have every attribute its shader reads.
     // Other asset references are not filtered.
     var mesh_guid = 0ul
-    if (ui.asset.ext == ".mat" && is_alive(selected_eid)) {
-        query(selected_eid) $(let model : ModelRender) {
+    if (ui.asset.ext == ".mat" && EcsIsAlive(selected_eid)) {
+        var model : ModelRender = ModelRender()
+        if (EcsTryGet(selected_eid, type<ModelRender>, model)) {
             mesh_guid = model.mesh
         }
     }
@@ -639,7 +506,7 @@ def private draw_asset_field(ptr : void?; type_name : string; display_name : str
     }
 }
 
-//! Виджет одного поля по имени типа daslang (его даёт apply-схема или CTypeInfo).
+//! One field widget by its daslang type name (taken from the apply schema).
 def private draw_leaf(ptr : void?; type_name : string; display_name : string; id_key : string; ui : FieldUi) {
     if (ui.asset.has) {
         if (!empty(ui.asset.error)) {
@@ -722,8 +589,8 @@ def private draw_leaf(ptr : void?; type_name : string; display_name : string; id
             }
         }
     } elif (type_name == "int64") {
-        // У ImGui формат по умолчанию для 64-битных — %lld/%llu. dasImgui подставляет
-        // "%d"/"%u", и DragScalar печатает только младшие 32 бита, поэтому задаём явно.
+        // ImGui's default format for 64-bit values is %lld/%llu. dasImgui substitutes
+        // "%d"/"%u" and DragScalar then prints only the low 32 bits, so pass it explicitly.
         unsafe {
             if (edit_drag_scalar(reinterpret<int64?>(ptr), (id = "drag_int64", text = display_name, speed = 1.0f, v_min = 0l, v_max = 0l, format = "%lld"))) {
                 clamp_number(ptr, type_name, ui)
@@ -777,7 +644,7 @@ def private draw_leaf(ptr : void?; type_name : string; display_name : string; id
             }
         }
     } elif (type_name == "uint2" || type_name == "uint3" || type_name == "uint4") {
-        // Виджетов под uint-векторы в dasImgui нет; показываем значение текстом.
+        // dasImgui has no uint-vector widgets; show the value as text.
         text("{display_name}: {value_text(ptr, type_name)}")
     } elif (type_name == "float3x3" || type_name == "float3x4" || type_name == "float4x4") {
         text("{display_name}: matrix editing is not implemented yet")
@@ -787,19 +654,29 @@ def private draw_leaf(ptr : void?; type_name : string; display_name : string; id
 }
 
 // ---------------------------------------------------------------------
-// Схема полей структуры: имена, типы, смещения и аннотации приходят из
-// apply-сгенерированной таблицы, значения читаются/пишутся по указателю.
+// Struct field schema: names, types, offsets and annotations come from the apply
+// schema the component registered in the catalog; values are read and written
+// through the pointer at the schema offset.
 // ---------------------------------------------------------------------
-def private draw_struct_fields(ptr : void?; type_name : string; id_prefix : string) {
+//! True when the catalog holds a schema for this struct name. A nested struct is drawn only
+//! when it is a component (or script) type itself, because the catalog is where schemas live.
+def private HasSchema(type_name : string) : bool {
+    return EcsComponentIndexByName(type_name) >= 0
+}
+
+//! Draws the fields of the catalog row `schema_index` at `ptr`, one widget per field.
+def private draw_struct_fields(ptr : void?; schema_index : int; id_prefix : string) {
     if (ptr == null) {
+        return
+    }
+    if (schema_index < 0) {
+        text("no inspector schema")
         return
     }
 
     var inscope fields : array<InspectField>
-    if (!DecsInspectFields(type_name, fields)) {
-        text("{type_name}: no inspector schema; declare the component with %ecs and without hidden = true")
-        return
-    }
+    let info & = unsafe(g_ecs_catalog[schema_index])
+    info.schema(fields)
 
     for (field in fields) {
         var ui = parse_field_ui(field.annotations)
@@ -814,61 +691,17 @@ def private draw_struct_fields(ptr : void?; type_name : string; id_prefix : stri
     }
 }
 
-//! Одно поле по описанию из apply-схемы: виджет, вложенная структура или текст.
+//! One field by its apply-schema description: a widget, a nested struct or read-only text.
 def private draw_schema_field(ptr : void?; field : InspectField; ui : FieldUi; id_prefix : string) {
     with_id(field.name) {
         if (ui.readonly) {
             text("{field.name}: {value_text(ptr, field.typeName)}")
-        } elif (DecsHasInspectSchema(field.typeName)) {
+        } elif (HasSchema(field.typeName)) {
             tree_node(BASIC_TREE, (text = field.name, flags = ImGuiTreeNodeFlags.DefaultOpen)) {
-                draw_struct_fields(ptr, field.typeName, "{id_prefix}_{field.name}")
+                draw_struct_fields(ptr, EcsComponentIndexByName(field.typeName), "{id_prefix}_{field.name}")
             }
         } else {
             draw_leaf(ptr, field.typeName, field.name, "{id_prefix}_{field.name}", ui)
         }
-    }
-}
-
-// ---------------------------------------------------------------------
-// Группа префиксных компонентов шаблона DECS (Camera_fov, ...).
-// Порядок полей, типы и аннотации берём из схемы шаблона; значение — из
-// компонента "<префикс>_<поле>". false — схемы нет (рисуем старый фолбэк).
-// ---------------------------------------------------------------------
-def private draw_template_group(arch_idx : int; rec_index : int64; prefix : string; id_key : string) : bool {
-    var inscope fields : array<InspectField>
-    if (!DecsInspectFields(prefix, fields)) {
-        return false
-    }
-
-    for (field in fields) {
-        var ui = parse_field_ui(field.annotations)
-        if (ui.hidden) {
-            continue
-        }
-        let ci = component_index(arch_idx, "{prefix}_{field.name}")
-        if (ci < 0) {
-            continue
-        }
-        unsafe {
-            let ptr = reinterpret<void?>(component_value_ptr(arch_idx, rec_index, ci))
-            draw_schema_field(ptr, field, ui, id_key)
-        }
-    }
-    return true
-}
-
-def private component_index(arch_idx : int; comp_name : string) : int {
-    for (i in range(length(decsState.allArchetypes[arch_idx].components))) {
-        if (decsState.allArchetypes[arch_idx].components[i].name == comp_name) {
-            return i
-        }
-    }
-    return -1
-}
-
-def private component_value_ptr(arch_idx : int; rec_index : int64; comp_index : int) : uint64 {
-    unsafe {
-        var comp & = decsState.allArchetypes[arch_idx].components[comp_index]
-        return reinterpret<uint64>(addr(comp.data[int(rec_index) * comp.stride]))
     }
 }

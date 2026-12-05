@@ -10,10 +10,9 @@ module PrefabAuthoring shared public
 require imgui/imgui_file_dialog
 require strings
 require daslib/async_boost
-require daslib/decs
-require daslib/decs_boost
 
 require tryengine/AsyncTaskManager
+require tryengine/Ecs
 require tryengine/Prefab
 require tryengine/Profiling
 require tryengine/Types
@@ -25,13 +24,12 @@ require tryeditor/Hierarchy
 var private g_save_selection_eid : EntityId = INVALID_ENTITY_ID
 
 def private SelectedEntityTag() : string {
-    var tag = ""
-    if (is_alive(selected_eid)) {
-        query(selected_eid) $(value : string) {
-            tag = value
-        }
+    if (!EcsIsAlive(selected_eid)) {
+        return ""
     }
-    return tag
+    var tag : Tag = Tag()
+    EcsTryGet(selected_eid, type<Tag>, tag)
+    return tag.value
 }
 
 def private SanitizePrefabName(name : string) : string {

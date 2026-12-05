@@ -884,6 +884,34 @@ def public RegisterStateChunk(chunk : EcsStateChunk) {
     g_ecs_state_chunks |> push(chunk)
 }
 
+//! Saves every registered side table: its name and its bytes. A side table is a module
+//! global that a reload or a Play session replaces, so it travels beside the snapshot.
+def public SaveStateChunks(var names : array<string>; var data : array<array<uint8>>) {
+    for (i in range(length(g_ecs_state_chunks))) {
+        let chunk & = unsafe(g_ecs_state_chunks[i])
+        var bytes : array<uint8>
+        chunk.save(bytes)
+        names |> push(chunk.name)
+        data |> push_clone(bytes)
+    }
+}
+
+//! Restores side tables saved by `SaveStateChunks`, matching by name: a new generation has
+//! its own tables and the order may differ.
+def public LoadStateChunks(names : array<string>; var data : array<array<uint8>>) {
+    for (i in range(length(names))) {
+        if (i >= length(data)) {
+            break
+        }
+        let idx = FindStateChunk(names[i])
+        if (idx < 0) {
+            continue
+        }
+        let chunk & = unsafe(g_ecs_state_chunks[idx])
+        chunk.load(data[i])
+    }
+}
+
 //! Chunk registered under `name`, -1 when the new generation has no such table.
 def public FindStateChunk(name : string) : int {
     for (i in range(length(g_ecs_state_chunks))) {

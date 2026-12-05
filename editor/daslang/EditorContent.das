@@ -14,8 +14,8 @@ module EditorContent shared public
 //! a stale cached document; it never parses or waits for anything itself.
 
 require daslib/async_boost
-require daslib/decs
 require tryengine/Assets
+require tryengine/Ecs
 require tryengine/Loader
 require tryengine/Prefab
 require tryengine/Scene

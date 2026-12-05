@@ -11,8 +11,7 @@ module ColliderDebug shared public
 //! debug pass already draws the real bodies, so this overlay stays off.
 
 require math
-require daslib/decs
-require daslib/decs_boost
+require tryengine/Ecs
 require tryengine/Physics
 require tryengine/Types
 require tryeditor/DebugRender
@@ -22,11 +21,11 @@ let private SEGMENTS : int = 24
 let private CAP_SEGMENTS : int = 12
 let private GRID_LINES : int = 10
 
-def private Point(pose : Transform; local : float3) : float3 {
+def private Point(pose : WorldTransform; local : float3) : float3 {
     return pose.position + quat_mul_vec(pose.rotation, local)
 }
 
-def private Circle(pose : Transform; center : float3; axis_u : float3; axis_v : float3; radius : float) {
+def private Circle(pose : WorldTransform; center : float3; axis_u : float3; axis_v : float3; radius : float) {
     var previous = Point(pose, center + axis_u * radius)
     for (i in range(1, SEGMENTS + 1)) {
         let angle = 2.0f * PI * float(i) / float(SEGMENTS)
@@ -36,11 +35,11 @@ def private Circle(pose : Transform; center : float3; axis_u : float3; axis_v : 
     }
 }
 
-def private Edge(pose : Transform; ax : float; ay : float; az : float; bx : float; by : float; bz : float) {
+def private Edge(pose : WorldTransform; ax : float; ay : float; az : float; bx : float; by : float; bz : float) {
     AddLine(Point(pose, float3(ax, ay, az)), Point(pose, float3(bx, by, bz)), Color.Green)
 }
 
-def private DrawBox(pose : Transform; half_extents : float3) {
+def private DrawBox(pose : WorldTransform; half_extents : float3) {
     let x = half_extents.x
     let y = half_extents.y
     let z = half_extents.z
@@ -58,14 +57,14 @@ def private DrawBox(pose : Transform; half_extents : float3) {
     Edge(pose, -x, y, -z, -x, y, z)
 }
 
-def private DrawSphere(pose : Transform; radius : float) {
+def private DrawSphere(pose : WorldTransform; radius : float) {
     let zero = float3(0.0f, 0.0f, 0.0f)
     Circle(pose, zero, float3(1.0f, 0.0f, 0.0f), float3(0.0f, 1.0f, 0.0f), radius)
     Circle(pose, zero, float3(1.0f, 0.0f, 0.0f), float3(0.0f, 0.0f, 1.0f), radius)
     Circle(pose, zero, float3(0.0f, 1.0f, 0.0f), float3(0.0f, 0.0f, 1.0f), radius)
 }
 
-def private DrawCylinder(pose : Transform; half_height : float; radius : float) {
+def private DrawCylinder(pose : WorldTransform; half_height : float; radius : float) {
     Circle(pose, float3(0.0f, 0.0f, half_height), float3(1.0f, 0.0f, 0.0f), float3(0.0f, 1.0f, 0.0f), radius)
     Circle(pose, float3(0.0f, 0.0f, -half_height), float3(1.0f, 0.0f, 0.0f), float3(0.0f, 1.0f, 0.0f), radius)
     for (i in range(4)) {
@@ -76,7 +75,7 @@ def private DrawCylinder(pose : Transform; half_height : float; radius : float) 
     }
 }
 
-def private DrawCapsule(pose : Transform; half_height : float; radius : float) {
+def private DrawCapsule(pose : WorldTransform; half_height : float; radius : float) {
     DrawCylinder(pose, half_height, radius)
     // Two cap arcs in the XZ and YZ planes, matching the physics capsule's hemisphere ends.
     for (plane in range(2)) {
@@ -108,7 +107,7 @@ def private DrawCapsule(pose : Transform; half_height : float; radius : float) {
     }
 }
 
-def private DrawPlane(pose : Transform; half_extents : float3) {
+def private DrawPlane(pose : WorldTransform; half_extents : float3) {
     let hx = half_extents.x
     let hy = half_extents.y
     let step_x = 2.0f * hx / float(GRID_LINES)
@@ -125,22 +124,33 @@ def private DrawPlane(pose : Transform; half_extents : float3) {
 //! convention is the engine's: Z is up, capsule and cylinder stand along Z, and the plane lies
 //! in local XY. All colliders are drawn, so a misconfiguration is visible before Play.
 def public DrawSelectedCollider() {
-    if (selected_eid == INVALID_ENTITY_ID || !decs::is_alive(selected_eid)) {
+    if (selected_eid == INVALID_ENTITY_ID || !EcsIsAlive(selected_eid)) {
         return
     }
-    query(selected_eid) $(_world : Transform; boxCollider : BoxCollider) {
-        DrawBox(_world, boxCollider.half_extents)
+    // One entity, so no query: the world pose is composed once and every collider the entity
+    // carries is drawn at it.
+    var world : WorldTransform = WorldTransform()
+    if (!EcsTryGet(selected_eid, type<WorldTransform>, world)) {
+        return
     }
-    query(selected_eid) $(_world : Transform; sphereCollider : SphereCollider) {
-        DrawSphere(_world, sphereCollider.radius)
+    var box : BoxCollider = BoxCollider()
+    if (EcsTryGet(selected_eid, type<BoxCollider>, box)) {
+        DrawBox(world, box.half_extents)
     }
-    query(selected_eid) $(_world : Transform; capsuleCollider : CapsuleCollider) {
-        DrawCapsule(_world, capsuleCollider.half_height, capsuleCollider.radius)
+    var sphere : SphereCollider = SphereCollider()
+    if (EcsTryGet(selected_eid, type<SphereCollider>, sphere)) {
+        DrawSphere(world, sphere.radius)
     }
-    query(selected_eid) $(_world : Transform; cylinderCollider : CylinderCollider) {
-        DrawCylinder(_world, cylinderCollider.half_height, cylinderCollider.radius)
+    var capsule : CapsuleCollider = CapsuleCollider()
+    if (EcsTryGet(selected_eid, type<CapsuleCollider>, capsule)) {
+        DrawCapsule(world, capsule.half_height, capsule.radius)
     }
-    query(selected_eid) $(_world : Transform; planeCollider : PlaneCollider) {
-        DrawPlane(_world, planeCollider.half_extents)
+    var cylinder : CylinderCollider = CylinderCollider()
+    if (EcsTryGet(selected_eid, type<CylinderCollider>, cylinder)) {
+        DrawCylinder(world, cylinder.half_height, cylinder.radius)
+    }
+    var plane : PlaneCollider = PlaneCollider()
+    if (EcsTryGet(selected_eid, type<PlaneCollider>, plane)) {
+        DrawPlane(world, plane.half_extents)
     }
 }

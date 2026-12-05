@@ -13,7 +13,8 @@ require tryeditor/ProBuilder
 require trygame/Game
 
 require math
-require tryengine/EcsMacro
+require tryengine/Ecs
+require tryengine/EcsMacros
 require tryengine/Model
 require tryengine/Scene
 require tryengine/Profiling
@@ -35,8 +36,6 @@ require tryResources
 require TryEditor
 
 require imgui
-require daslib/decs
-require daslib/decs_boost
 
 //! Play/pause flags are editor state a reload must not flip: the world and the game UI come
 //! back, so the editor has to keep rendering the same mode.
@@ -49,14 +48,6 @@ var @live is_paused  : bool = false
 // drawing, so the entity never disappears.
 var private last_asset_generation : uint64 = 0ul
 
-// Editor state. Declared below as a component, but transient and hidden: it never reaches a
-// scene or a prefab and the Inspector does not draw it.
-struct private EditorCameraTag {
-    enabled : bool = true
-}
-
-%ecs~("editorCameraTag", type<EditorCameraTag>, hidden = true, transient = true) %%
-
 // The editor owns its clock and hangs it off the engine root: editor tools (camera, gizmos)
 // keep running while the game is paused, and play mode never slows them down. The tag is
 // `@live` so a reload does not reset the camera movement delta to zero.
@@ -65,42 +56,42 @@ struct EditorClock : ClockTag {}
 var @live editor_clock = EditorClock()
 
 def private OnSceneLoaded(name : string; path : string; empty : bool) {
-    print("Загрузка\n")
-    // A scene load replaces the whole DECS heap, so an id from the previous scene is no
-    // longer even in range of the lookup table. Panels that query `selected_eid` would
-    // index past it; clear the selection at the one place every load goes through.
+    print("Scene loaded\n")
+    // A scene load replaces the whole ECS world, so an id from the previous scene is not
+    // alive any more. Panels that read `selected_eid` would touch a dead or recycled slot;
+    // clear the selection at the one place every load goes through.
     selected_eid = INVALID_ENTITY_ID
     // The history refers to entities of the world that has just been thrown away.
     UndoRedo::ClearHistory()
 
     // Play runs GameStart unchanged; the editor camera is editor state layered on top.
-    // It is tagged `editorCameraTag`, so the game camera query and GameUpdate ignore it,
+    // It carries `EditorCameraTag`, so the game camera query and GameUpdate ignore it,
     // while Mover and the Scene viewport keep working during Play.
-    create_entity() @(eid : EntityId; var cmp : ComponentMap) {
-        cmp.tag := "EditorCamera"
-        cmp |> set("editorCameraTag", EditorCameraTag(enabled = true))
-        ApplyEntityTransform(cmp, float3(0, 0, 5), float4(0, 0, 0, 1), float3(1, 1, 1))
-        apply_decs_template(cmp, Camera())
-        cmp |> set(RELATIONSHIP_FIELD, Relationship())
-    }
-    decs::commit()
+    let eid = Spawn()
+    EcsSet(eid, Tag(value = "EditorCamera"))
+    ApplyEntityTransform(eid, float3(0.0f, 0.0f, 5.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
+                         float3(1.0f, 1.0f, 1.0f))
+    EcsSet(eid, EditorCameraTag())
+    EcsSet(eid, Camera())
 }
 
 def private OnSceneUnloaded() {
-    print("Выгрузка\n")
+    print("Scene unloaded\n")
     UndoRedo::ClearHistory()
-    // A scene load replaces the whole DECS heap, so an id from the previous scene is no
-    // longer even in range of the lookup table. Panels that query `selected_eid` would
-    // index past it; clear the selection at the one place every load goes through.
+    // A scene load replaces the whole ECS world, so an id from the previous scene is not
+    // alive any more. Clear the selection at the one place every load goes through.
     selected_eid = INVALID_ENTITY_ID
 
-    // Play runs GameStart unchanged; the editor camera is editor state layered on top.
-    // It is tagged `editorCameraTag`, so the game camera query and GameUpdate ignore it,
-    // while Mover and the Scene viewport keep working during Play.
-    query() $[REQUIRE(editorCameraTag)] (eid : EntityId, transform : Transform, camera : Camera) {
-        delete_entity(eid)
+    // The editor camera is editor state, not scene content: it must not survive the unload
+    // of the scene it was created for. Structural changes are not allowed inside a query,
+    // so the ids are collected first and destroyed after it.
+    var ids : array<EntityId>
+    query() $(eid : EntityId; tag : EditorCameraTag) {
+        ids |> push(eid)
     }
-    decs::commit()
+    for (eid in ids) {
+        Ecs::Destroy(eid)
+    }
 }
 
 [export]

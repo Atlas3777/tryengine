@@ -43,8 +43,6 @@ require imgui/imgui_file_dialog
 
 require TryEditor
 require tryengine/Profiling
-require tryengine/EcsMacro
-require daslib/decs
 
 [profile]
 def DrawMainMenu() {
@@ -201,7 +199,7 @@ def DrawPlayControls() {
     // compiles would hide the error behind a running game. Fix the script and reload (F5).
     let healthy  = ScriptsHealthy()
 
-    // 1. Считаем, сколько места займут кнопки в текущем режиме
+    // 1. How much room the buttons need in the current mode.
     var total_w = 0.0f
     if (!is_playing) {
         total_w = CalcTextSize("Play").x + pad * 2.0f
@@ -213,12 +211,12 @@ def DrawPlayControls() {
         total_w = CalcTextSize(pause_txt).x    + pad * 2.0f + spacing + CalcTextSize("One frame").x  + pad * 2.0f + spacing + CalcTextSize("Stop").x       + pad * 2.0f
     }
 
-    // 2. Ставим курсор так, чтобы кнопки прижались к правому краю с отступом
+    // 2. Put the cursor so the buttons hug the right edge with a margin.
     let win_w  = GetWindowWidth()
     let margin = 12.0f
     SetCursorPosX(win_w - total_w - margin)
 
-    // 3. Рисуем кнопки как раньше
+    // 3. Draw the buttons.
     if (!is_playing) {
         with_disabled(!healthy) {
             if (button(PLAY_BTN, (text = "Play"))) { BeginPlay() }

@@ -24,8 +24,8 @@ module Gizmo shared public
 
 require math
 require daslib/math_boost
-require daslib/decs
-require daslib/decs_boost
+require tryengine/Ecs
+require tryengine/EcsMacros
 require tryengine/Types
 require tryengine/TransformSystem
 require tryengine/Input
@@ -209,11 +209,11 @@ def private GizmoBasis(target : GizmoTarget; mode : GizmoMode; space : GizmoSpac
 
 def private GetGizmoCamera(var camera : GizmoCamera&) : bool {
     var found = false
-    query() $[REQUIRE(editorCameraTag)] (let _world : Transform, let camera_component : Camera) {
-        camera.position = _world.position
-        camera.forward = quat_mul_vec(_world.rotation, float3(0.0f, 1.0f, 0.0f))
-        camera.right = quat_mul_vec(_world.rotation, float3(1.0f, 0.0f, 0.0f))
-        camera.up = quat_mul_vec(_world.rotation, float3(0.0f, 0.0f, 1.0f))
+    query() $(world : WorldTransform; camera_component : Camera; editor_camera : EditorCameraTag) {
+        camera.position = world.position
+        camera.forward = quat_mul_vec(world.rotation, float3(0.0f, 1.0f, 0.0f))
+        camera.right = quat_mul_vec(world.rotation, float3(1.0f, 0.0f, 0.0f))
+        camera.up = quat_mul_vec(world.rotation, float3(0.0f, 0.0f, 1.0f))
         camera.fov = camera_component.fov
         found = true
     }
@@ -493,26 +493,25 @@ def public GizmoHitTest(target : GizmoTarget; mode : GizmoMode; space : GizmoSpa
 }
 
 def private SelectedTarget(var target : GizmoTarget&) : bool {
-    if (selected_eid == INVALID_ENTITY_ID || !is_alive(selected_eid)) {
+    if (selected_eid == INVALID_ENTITY_ID || !EcsIsAlive(selected_eid)) {
         return false
     }
-    var found = false
-    var editable_scale = float3(1.0f, 1.0f, 1.0f)
-    query(selected_eid) $(let transform : Transform; let _world : Transform) {
-        editable_scale = transform.scale
-        target = GizmoTarget(position = _world.position, rotation = _world.rotation, scale = editable_scale)
-        found = true
+    var transform : Transform = Transform()
+    var world : WorldTransform = WorldTransform()
+    if (!EcsTryGet(selected_eid, type<Transform>, transform) ||
+        !EcsTryGet(selected_eid, type<WorldTransform>, world)) {
+        return false
     }
-    if (found) {
-        // An authored mesh scale is the object's size; the scale handles edit it instead of
-        // Transform.scale, so a placed box is resized without turning its size into a
-        // transform scale. Entities without meshScale keep the old behaviour.
-        query(selected_eid) $(meshScale : MeshScale) {
-            editable_scale = meshScale.scale
-        }
-        target.scale = editable_scale
+    // An authored mesh scale is the object's size; the scale handles edit it instead of
+    // Transform.scale, so a placed box is resized without turning its size into a
+    // transform scale. Entities without `MeshScale` keep the old behaviour.
+    var editable_scale = transform.scale
+    var mesh_scale : MeshScale = MeshScale()
+    if (EcsTryGet(selected_eid, type<MeshScale>, mesh_scale)) {
+        editable_scale = mesh_scale.scale
     }
-    return found
+    target = GizmoTarget(position = world.position, rotation = world.rotation, scale = editable_scale)
+    return true
 }
 
 def public GizmoBeginDrag(target : GizmoTarget; mode : GizmoMode; space : GizmoSpace; size : float; ray : GizmoRay;
@@ -740,44 +739,28 @@ def public CancelGizmoInteraction() {
 // Applying a delta to the selected entity.
 // ---------------------------------------------------------------------------
 
-def private ParentWorld(eid : EntityId; var parent_world : Transform&) : bool {
-    var parent_eid = INVALID_ENTITY_ID
-    query(eid) $(relationship : Relationship) {
-        parent_eid = relationship.parent
-    }
-    if (parent_eid == INVALID_ENTITY_ID) {
+def private ParentWorld(eid : EntityId; var parent_world : WorldTransform&) : bool {
+    let parent = ParentOf(eid)
+    if (parent == ECS_NULL_ENTITY) {
         return false
     }
-    var has_parent = false
-    query(parent_eid) $(_world : Transform) {
-        parent_world = _world
-        has_parent = true
-    }
-    return has_parent
+    return EcsTryGet(parent, type<WorldTransform>, parent_world)
 }
 
 def private ApplyDeltaToSelection(delta : GizmoDelta) {
-    if (selected_eid == INVALID_ENTITY_ID || !is_alive(selected_eid)) {
+    if (selected_eid == INVALID_ENTITY_ID || !EcsIsAlive(selected_eid)) {
         return
     }
 
-    var local = Transform()
-    var has_transform = false
-    query(selected_eid) $(transform : Transform) {
-        local = transform
-        has_transform = true
-    }
-    if (!has_transform) {
+    var local : Transform = Transform()
+    if (!EcsTryGet(selected_eid, type<Transform>, local)) {
         return
     }
 
-    var parent_transform = Transform()
+    var parent_transform : WorldTransform = WorldTransform()
     let has_parent = ParentWorld(selected_eid, parent_transform)
 
-    var has_mesh_scale = false
-    query(selected_eid) $(meshScale : MeshScale) {
-        has_mesh_scale = true
-    }
+    let has_mesh_scale = EcsHas(selected_eid, type<MeshScale>)
 
     let start = g_drag.target
     if (g_drag.mode == GizmoMode.Translate) {
@@ -803,24 +786,18 @@ def private ApplyDeltaToSelection(delta : GizmoDelta) {
 
     if (g_drag.mode == GizmoMode.Scale && has_mesh_scale) {
         // `GizmoDelta.scale` is the total multiplier from the drag start, and
-        // `start.scale` is the meshScale captured by SelectedTarget, so this cannot
+        // `start.scale` is the `MeshScale` captured by SelectedTarget, so this cannot
         // accumulate. Transform stays the object pose.
         let authored = ClampScale(start.scale * delta.scale)
-        update_entity(selected_eid) @(eid, cmp) {
-            cmp |> set("meshScale", MeshScale(scale = authored))
-        }
-        commit()
+        EcsSet(selected_eid, MeshScale(scale = authored))
         return
     }
 
-    update_entity(selected_eid) @(eid, cmp) {
-        cmp |> set("transform", local)
-    }
-    commit()
+    EcsSet(selected_eid, local)
 
-    // The object is rendered from `_world` in the same frame the gizmo is refreshed from it,
-    // so the new pose must not wait for the next EngineUpdate tick.
-    UpdateWorldTransforms()
+    // The object is rendered from `WorldTransform` in the same frame the gizmo is refreshed
+    // from it, so the new pose must not wait for the next EngineUpdate tick.
+    UpdateWorldTransformsFor(selected_eid)
 }
 
 // ---------------------------------------------------------------------------
