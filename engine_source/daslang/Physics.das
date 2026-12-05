@@ -503,17 +503,14 @@ def private ColliderSettings(eid : EntityId) : RigidBody {
 }
 
 //! Reconciles the ECS components into Jolt bodies. The five collider queries are ordered by
-//! priority and every lower-priority one skips entities that carry a higher-priority
+//! priority and every lower-priority one excludes entities that carry a higher-priority
 //! collider, so an entity is handled exactly once; a collider without RigidBody is static.
-//! The query macro has no "without" term, so the skip is one presence check per row.
 [profile]
 def private ReconcileComponents() {
     var changed = false
 
     query() $(eid : EntityId; transform : Transform; boxCollider : BoxCollider) {
-        if (EcsHas(eid, type<CharacterController>)) {
-            return
-        }
+        REQUIRE_NOT(CharacterController)
         let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Box,
                                 boxCollider.half_extents, 0.0f, 0.0f)
         if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
@@ -522,9 +519,7 @@ def private ReconcileComponents() {
     }
 
     query() $(eid : EntityId; transform : Transform; sphereCollider : SphereCollider) {
-        if (EcsHas(eid, type<BoxCollider>) || EcsHas(eid, type<CharacterController>)) {
-            return
-        }
+        REQUIRE_NOT(BoxCollider, CharacterController)
         let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Sphere,
                                 float3(0.0f, 0.0f, 0.0f), sphereCollider.radius, 0.0f)
         if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
@@ -533,10 +528,7 @@ def private ReconcileComponents() {
     }
 
     query() $(eid : EntityId; transform : Transform; capsuleCollider : CapsuleCollider) {
-        if (EcsHas(eid, type<BoxCollider>) || EcsHas(eid, type<SphereCollider>) ||
-            EcsHas(eid, type<CharacterController>)) {
-            return
-        }
+        REQUIRE_NOT(BoxCollider, SphereCollider, CharacterController)
         let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Capsule,
                                 float3(0.0f, 0.0f, 0.0f), capsuleCollider.radius, capsuleCollider.half_height)
         if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
@@ -545,10 +537,7 @@ def private ReconcileComponents() {
     }
 
     query() $(eid : EntityId; transform : Transform; cylinderCollider : CylinderCollider) {
-        if (EcsHas(eid, type<BoxCollider>) || EcsHas(eid, type<SphereCollider>) ||
-            EcsHas(eid, type<CapsuleCollider>) || EcsHas(eid, type<CharacterController>)) {
-            return
-        }
+        REQUIRE_NOT(BoxCollider, SphereCollider, CapsuleCollider, CharacterController)
         let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Cylinder,
                                 float3(0.0f, 0.0f, 0.0f), cylinderCollider.radius, cylinderCollider.half_height)
         if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
@@ -557,11 +546,7 @@ def private ReconcileComponents() {
     }
 
     query() $(eid : EntityId; transform : Transform; planeCollider : PlaneCollider) {
-        if (EcsHas(eid, type<BoxCollider>) || EcsHas(eid, type<SphereCollider>) ||
-            EcsHas(eid, type<CapsuleCollider>) || EcsHas(eid, type<CylinderCollider>) ||
-            EcsHas(eid, type<CharacterController>)) {
-            return
-        }
+        REQUIRE_NOT(BoxCollider, SphereCollider, CapsuleCollider, CylinderCollider, CharacterController)
         let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Plane,
                                 planeCollider.half_extents, 0.0f, 0.0f)
         if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
@@ -582,12 +567,8 @@ def private ReconcileComponents() {
     // Managed bodies whose entity lost every collider. Manual bodies (managed = false) are
     // left alone: they belong to the caller who created them.
     query() $(eid : EntityId; physicsBody : PhysicsBody) {
+        REQUIRE_NOT(BoxCollider, SphereCollider, CapsuleCollider, CylinderCollider, PlaneCollider)
         if (!physicsBody.managed) {
-            return
-        }
-        if (EcsHas(eid, type<BoxCollider>) || EcsHas(eid, type<SphereCollider>) ||
-            EcsHas(eid, type<CapsuleCollider>) || EcsHas(eid, type<CylinderCollider>) ||
-            EcsHas(eid, type<PlaneCollider>)) {
             return
         }
         PhysicsDestroyBody(physicsBody.handle)
