@@ -10,6 +10,7 @@
 #include "engine/async/GlobalExecutors.hpp"
 #include "engine/async/RunAndForget.hpp"
 #include "engine/async/Task.hpp"
+#include "engine/core/Log.hpp"
 #include "engine/resources/AssetBytes.hpp"
 
 namespace tryengine::resources {
@@ -31,14 +32,27 @@ public:
 
     //! Начинает одно чтение. Возвращает 0, если id неизвестен реестру.
     uint64_t Request(uint64_t asset_id) {
-        if (asset_id == 0 || !state_->registry->GetAssetLocation(asset_id).has_value())
+        const auto location =
+            asset_id == 0 ? eastl::optional<AssetLocation>{} : state_->registry->GetAssetLocation(asset_id);
+        if (!location)
             return 0;
+
+        // Локация — единственное место, где видно, откуда реально придут байты: пустой
+        // документ, пришедший «из ниоткуда» (чужой путь, чанк нулевой длины), иначе
+        // приходится искать по одному логу на кадр.
+        if (const auto* loose = eastl::get_if<LooseFileLocation>(&*location))
+            LogTrace("content text: asset {} reads loose '{}'", asset_id, loose->path.c_str());
+        else if (const auto* pak = eastl::get_if<PakChunkLocation>(&*location))
+            LogTrace("content text: asset {} reads pak chunk ({} bytes at {})", asset_id, pak->size, pak->offset);
+        else
+            LogError("content text: asset {} has an unsupported location", asset_id);
 
         uint64_t handle = 0;
         {
             std::lock_guard lock(state_->mutex);
             handle = state_->next_handle++;
             state_->entries[handle] = std::make_unique<Entry>();
+            state_->entries[handle]->asset_id = asset_id;
         }
 
         async::RunAndForget(async::ThreadPool(), Load(state_, handle, asset_id));
@@ -57,13 +71,21 @@ public:
     eastl::string Take(uint64_t handle) {
         std::lock_guard lock(state_->mutex);
         auto it = state_->entries.find(handle);
-        if (it == state_->entries.end())
+        if (it == state_->entries.end()) {
+            // Запрос уже забрали/отменили, либо handle не наш. Молча вернуть "" нельзя: это
+            // ровно тот случай, когда документ попадает в разбор пустым и формат рапортует
+            // «unsupported version 0» вместо причины.
+            LogError("text request {} is unknown (already taken or cancelled)", handle);
             return {};
+        }
 
         eastl::string text;
         if (it->second->state.load(std::memory_order_acquire) == EntryState::Ready)
             text = std::move(it->second->text);
+        const uint64_t asset_id = it->second->asset_id;
         state_->entries.erase(it);
+        if (text.empty())
+            LogError("text request {} for asset {} is ready but empty", handle, asset_id);
         return text;
     }
 
@@ -79,6 +101,7 @@ private:
     struct Entry {
         std::atomic<EntryState> state{EntryState::Loading};
         eastl::string text;
+        uint64_t asset_id{0};
     };
 
     struct Shared {
@@ -109,6 +132,12 @@ private:
             co_return {};  // запрос отменён, пока чтение было в полёте
 
         if (!text.has_value()) {
+            LogError("text request {} for asset {} failed: {}", handle, asset_id, text.error().Message());
+            it->second->state.store(EntryState::Failed, std::memory_order_release);
+            co_return {};
+        }
+        if (text->empty()) {
+            LogError("text request {} for asset {} read 0 bytes", handle, asset_id);
             it->second->state.store(EntryState::Failed, std::memory_order_release);
             co_return {};
         }

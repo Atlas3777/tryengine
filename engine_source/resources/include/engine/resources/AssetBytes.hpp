@@ -35,18 +35,31 @@ inline async::Task<eastl::vector<uint8_t>> ReadAssetBytes(AsyncFileManager& file
         file_manager.Submit();
         co_await stat_handle;
         if (stat_handle.IsFailed())
-            co_return LogAndMakeError("Failed to stat artifact path: '{}'", loose->path);
+            co_return LogAndMakeError("Failed to stat '{}'", loose->path);
+        if (!stat_handle.IsReady())
+            co_return LogAndMakeError("stat of '{}' finished without a result", loose->path);
 
-        FileHandle read_handle =
-            file_manager.ReadChunkAsync(loose->path.c_str(), 0, static_cast<uint32_t>(stat_handle.GetFileSize()));
+        const uint64_t size = stat_handle.GetFileSize();
+        if (size == 0)
+            co_return LogAndMakeError("'{}' is empty on disk (stat reported 0 bytes)", loose->path);
+
+        FileHandle read_handle = file_manager.ReadChunkAsync(loose->path.c_str(), 0, static_cast<uint32_t>(size));
         if (!read_handle.IsValid())
             co_return LogAndMakeError("File manager refused a read for '{}'", loose->path);
         file_manager.Submit();
         co_await read_handle;
         if (read_handle.IsFailed())
-            co_return LogAndMakeError("Failed to read artifact: {}", loose->path);
+            co_return LogAndMakeError("Failed to read '{}'", loose->path);
+        // `TakeData` на незавершённом запросе молча отдаёт пустой вектор: незавершённый
+        // handle — это ошибка чтения, а не пустой файл.
+        if (!read_handle.IsReady())
+            co_return LogAndMakeError("read of '{}' finished without a result ({} of {} bytes)", loose->path,
+                                      read_handle.BytesRead(), size);
 
-        co_return eastl::move(read_handle.TakeData());
+        eastl::vector<uint8_t> data = eastl::move(read_handle.TakeData());
+        if (data.size() != size)
+            co_return LogAndMakeError("read '{}' returned {} of {} bytes", loose->path, data.size(), size);
+        co_return eastl::move(data);
     }
 
     if (const auto* pak = eastl::get_if<PakChunkLocation>(&*location)) {

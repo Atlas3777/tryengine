@@ -130,7 +130,8 @@ def public AdvanceText(var values : table<uint64; auto(TT)?>; id : uint64;
     }
     if (empty(text)) {
         // An empty document is a storage problem, not a format one: say so here, or the kind
-        // reports "unsupported version 0" and the reason is lost.
+        // reports "unsupported version 0" and the reason is lost. The storage layer logs
+        // which request it was: the text request itself now refuses to become ready empty.
         LogError("asset {id:d}: the storage returned an empty text")
         g_meta[id].state = AssetState.Failed
         return AssetState.Failed
