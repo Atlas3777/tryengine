@@ -1,14 +1,15 @@
 options gen2
 options relaxed_assign = false
 
-//! Prefab format validation: exactly one root stored first, no root parent id, unique local
-//! ids, no entity ids and no runtime components. A file with the old `entities` array or an
-//! old version is rejected too — the format has no compatibility path.
+//! Template format validation. A scene and a prefab share one typed format; the reader either
+//! produces a spawn plan or records one error. Nothing here panics: a malformed file must not
+//! kill the editor.
 
-require daslib/decs
 require strings
-require tryengine/Content
-require tryengine/Prefab
+require tryengine/Ecs
+require tryengine/EcsIO
+require tryengine/EcsMacros
+require tryengine/TransformSystem
 require tryengine/Types
 
 var g_failures : int
@@ -20,81 +21,61 @@ def Check(ok : bool; what : string) {
     }
 }
 
+//! A two-node plan in the typed format, produced by the writer, so the reader is tested
+//! against the real output rather than a hand-written copy.
 def BaseText() : string {
-    var text = "version: u32 = 7\n"
-    text += "name: string = \"validation\"\n"
-    text += "nodes: PrefabNode[] = [\n"
-    text += "  \{\n"
-    text += "    transform: Transform = \{\n"
-    text += "      position: f32x3 = [1 2 3]\n"
-    text += "      rotation: f32x4 = [0 0 0 1]\n"
-    text += "      scale: f32x3 = [1 1 1]\n"
-    text += "    \}\n"
-    text += "    tag: string = \"root\"\n"
-    text += "    localId: i32 = 0\n"
-    text += "  \}\n"
-    text += "  \{\n"
-    text += "    transform: Transform = \{\n"
-    text += "      position: f32x3 = [0 0 5]\n"
-    text += "      rotation: f32x4 = [0 0 0 1]\n"
-    text += "      scale: f32x3 = [1 1 1]\n"
-    text += "    \}\n"
-    text += "    tag: string = \"child\"\n"
-    text += "    localId: i32 = 1\n"
-    text += "    parentLocalId: i32 = 0\n"
-    text += "  \}\n"
-    text += "]\n"
-    return text
+    let root = Spawn()
+    EcsSet(root, Tag(value = "root"))
+    ApplyEntityTransform(root, float3(1.0f, 2.0f, 3.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
+                         float3(1.0f, 1.0f, 1.0f))
+    let child = Spawn()
+    EcsSet(child, Tag(value = "child"))
+    ApplyEntityTransform(child, float3(0.0f, 0.0f, 5.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
+                         float3(1.0f, 1.0f, 1.0f))
+    AddChild(root, child)
+    return EcsIO::WriteTemplate(root, EcsIO::EcsTemplateKind.Prefab, "validation")
 }
 
-// Every case must parse as ConfigFormat; the prefab compiler is what rejects it.
 def Rejected(text : string; what : string) {
-    var document = Content::ParseFor(DocumentKind.Prefab, "content/validation.prefab", text)
-    Check(document != null, "{what}: the document parses")
-    if (document == null) {
-        return
+    var tpl <- EcsIO::ReadTemplate(text)
+    let error = EcsIO::TakeReadError()
+    Check(!empty(error), "{what}: the reader rejects it")
+    if (empty(error)) {
+        print("  (accepted) {what}\n")
     }
-    Check(Prefab::CompilePrefab(document) == null, "{what}: the prefab compiler rejects it")
 }
 
 [export]
 def main() : int {
     let base = BaseText()
-    var document = Content::ParseFor(DocumentKind.Prefab, "content/validation.prefab", base)
-    Check(document != null, "the valid prefab parses")
-    var compiled = Prefab::CompilePrefab(document)
-    Check(compiled != null, "the valid prefab compiles")
-    if (compiled != null) {
-        Check(length(compiled.nodes) == 2, "the valid prefab keeps both nodes")
-        Check(compiled.nodes[0].parent == -1, "the valid root has no parent")
-        Check(compiled.nodes[1].parent == 0, "the valid child points at the root")
+
+    var tpl <- EcsIO::ReadTemplate(base)
+    Check(empty(EcsIO::TakeReadError()), "the valid plan reads")
+    Check(length(tpl.nodes) == 2, "the valid plan keeps both nodes")
+    var ids <- Ecs::SpawnTemplate(tpl)
+    Check(length(ids) == 2, "the valid plan spawns both nodes")
+    if (length(ids) == 2) {
+        Check(ParentOf(ids[1]) == ids[0], "the valid plan links the child to the root")
+        Check(EcsGet(ids[0], type<Tag>).value == "root", "the root keeps its tag")
     }
 
-    Rejected(
-        replace(base, "    localId: i32 = 0\n", "    localId: i32 = 0\n    parentLocalId: u32 = 4294967295\n"),
-        "an explicit root parent id"
-    )
-    Rejected(replace(base, "    localId: i32 = 1\n", "    localId: i32 = 0\n"), "a duplicate localId")
-    Rejected(replace(base, "    parentLocalId: i32 = 0\n", ""), "two roots")
-    Rejected(replace(base, "version: u32 = 7", "version: u32 = 6"), "an unsupported version")
-    Rejected(replace(base, "    localId: i32 = 0\n", "    localId: u32 = 4294967295\n"), "the reserved localId")
-    Rejected(
-        replace(base, "    tag: string = \"child\"\n",
-                "    tag: string = \"child\"\n    eid: EntityId = \{ id: u32 = 0, generation: i32 = 0 \}\n"),
-        "an entity id"
-    )
-    Rejected(
-        replace(base, "    tag: string = \"child\"\n",
-                "    tag: string = \"child\"\n    _world: Transform = \{ position: f32x3 = [0 0 0] \}\n"),
-        "a runtime component"
-    )
-
-    var old_format = "version: u32 = 7\n"
-    old_format += "name: string = \"old\"\n"
-    old_format += "entities: PrefabEntity[] = [\n"
-    old_format += "  \{ localId: i32 = 0 \}\n"
-    old_format += "]\n"
-    Rejected(old_format, "the old entities array")
+    Rejected(replace(base, "type: string = \"Tag\"", "type: string = \"NoSuchComponent\""),
+             "an unknown component")
+    Rejected(replace(base, "type: string = \"Transform\"", "type: string = \"NoSuchComponent\""),
+             "an unknown component inside a value")
+    Rejected(replace(base, "parent: i32 = 0\n", "parent: i32 = 1\n"), "a self parent")
+    Rejected(replace(base, "parent: i32 = 0\n", "parent: i32 = 99\n"), "a parent out of range")
+    Rejected(replace(base, "parent: i32 = 0\n", "parent: i32 = -2\n"), "a negative parent")
+    Rejected(replace(base, "nodes: Node[] =", "points: Node[] ="), "a missing node list")
+    Rejected(replace(base, "relations: Relation[] = []",
+                     "relations: Relation[] = [\n  \{\n    source: i32 = 0\n    rel: string = \"NoSuchRelationship\"\n    target: NodeRef = \{ node: i32 = 1 \}\n  \}\n]"),
+             "an unknown relationship")
+    Rejected(replace(base, "relations: Relation[] = []",
+                     "relations: Relation[] = [\n  \{\n    source: i32 = 0\n    rel: string = \"ChildOf\"\n    target: NodeRef = \{ node: i32 = 1 \}\n  \}\n]"),
+             "ChildOf in the relation tail")
+    Rejected(replace(base, "relations: Relation[] = []",
+                     "relations: Relation[] = [\n  \{\n    source: i32 = 9\n    rel: string = \"IsA\"\n    target: NodeRef = \{ node: i32 = 1 \}\n  \}\n]"),
+             "a relation source out of range")
 
     print("-- {g_failures} check(s) failed --\n")
     return g_failures == 0 ? 0 : 1

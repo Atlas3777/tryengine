@@ -1,21 +1,14 @@
 options gen2
 options relaxed_assign = false
 
-//! Headless check for the camera query used by game/scripts/Player.das: only entities with a
-//! Camera template and without the editor-camera tag are moved. Runs without physics.
+//! Headless check for the camera query used by game/scripts/Player.das: only a `Camera`
+//! without the editor-camera marker is moved. Runs without physics.
 
 require math
-require daslib/decs
-require daslib/decs_boost
-require tryengine/EcsMacro
+require tryengine/Ecs
+require tryengine/EcsMacros
 require tryengine/TransformSystem
 require tryengine/Types
-
-struct private EditorCameraTag {
-    enabled : bool = true
-}
-
-%ecs~("editorCameraTag", type<EditorCameraTag>, hidden = true, transient = true) %%
 
 var g_failures : int
 
@@ -29,30 +22,34 @@ def private Check(cond : bool; what : string) {
 }
 
 def private PositionOf(eid : EntityId) : float3 {
-    return get_component(eid, "transform", Transform()).position
+    return EcsGet(eid, type<Transform>).position
 }
 
 [export]
 def main() : int {
-    let game_camera = create_entity() @(e, cmp) {
-        cmp.tag := "GameCamera"
-        ApplyEntityTransform(cmp, float3(0.0f, 0.0f, 1.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
-        apply_decs_template(cmp, Camera())
-    }
-    let editor_camera = create_entity() @(e, cmp) {
-        cmp.tag := "EditorCamera"
-        ApplyEntityTransform(cmp, float3(0.0f, 0.0f, 5.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
-        cmp |> set("editorCameraTag", EditorCameraTag())
-        apply_decs_template(cmp, Camera())
-    }
-    let plain = create_entity() @(e, cmp) {
-        cmp.tag := "Plain"
-        ApplyEntityTransform(cmp, float3(9.0f, 9.0f, 9.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
-    }
-    commit()
+    let game_camera = Spawn()
+    EcsSet(game_camera, Tag(value = "GameCamera"))
+    ApplyEntityTransform(game_camera, float3(0.0f, 0.0f, 1.0f),
+                         float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
+    EcsSet(game_camera, Camera())
+
+    let editor_camera = Spawn()
+    EcsSet(editor_camera, Tag(value = "EditorCamera"))
+    ApplyEntityTransform(editor_camera, float3(0.0f, 0.0f, 5.0f),
+                         float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
+    EcsSet(editor_camera, EditorCameraTag())
+    EcsSet(editor_camera, Camera())
+
+    let plain = Spawn()
+    EcsSet(plain, Tag(value = "Plain"))
+    ApplyEntityTransform(plain, float3(9.0f, 9.0f, 9.0f),
+                         float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
 
     let eye = float3(2.0f, 3.0f, 4.0f)
-    query() $[REQUIRE_NOT(editorCameraTag)] (var transform : Transform; camera : Camera) {
+    query() $(eid : EntityId; transform : Transform; camera : Camera) {
+        if (EcsHas(eid, type<EditorCameraTag>)) {
+            return
+        }
         transform.position = eye
         transform.rotation = float4(0.0f, 0.0f, 0.0f, 1.0f)
     }

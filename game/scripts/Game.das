@@ -4,7 +4,6 @@ options rtti = true
 
 module Game shared public
 
-require daslib/decs
 require math
 require tryengine/AssetMap
 require tryengine/AsyncTaskManager

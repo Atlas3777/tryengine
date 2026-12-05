@@ -15,10 +15,8 @@ module Player shared public
 //! above the character's feet.
 
 require math
-require daslib/decs
-require daslib/decs_boost
-require tryengine/ConfigFormatBoost
-require tryengine/EcsMacro
+require tryengine/Ecs
+require tryengine/EcsMacros
 require tryengine/Input
 // The live host only exists in the development hosts (the editor, the CLI gate and
 // the probes). The game pak is compiled without it, so these modules stay clean of
@@ -26,14 +24,13 @@ require tryengine/Input
 require ?live_host live_host
 require ?live_host live/live_vars
 require tryengine/Physics
-require tryengine/Serializable
 require tryengine/TransformSystem
 require tryengine/Types
 require tryengine/Ui
 
 //! Player controls over a CharacterController. Needs a CapsuleCollider and a
 //! CharacterController on the same entity; add it to an entity to make that entity playable.
-[DecsSerializable]
+[Component]
 struct PlayerInput {
     @min = 0.0
     move_speed : float = 6.0f
@@ -44,8 +41,6 @@ struct PlayerInput {
     @min = 0.0
     eye_height : float = 1.6f
 }
-
-%ecs~("playerInput", type<PlayerInput>) %%
 
 let private WORLD_UP = float3(0.0f, 0.0f, 1.0f)
 let private FORWARD = float3(0.0f, 1.0f, 0.0f)
@@ -146,18 +141,23 @@ def public Update() {
     // The capsule faces where the camera looks. The entity rotation is written in the same
     // frame, so the physics-side pose push does not mistake the turn for an Inspector edit.
     Physics::SetCharacterRotation(handle, q_yaw)
-    if (decs::is_alive(player_eid)) {
-        query(player_eid) $(var transform : Transform) {
+    if (EcsIsAlive(player_eid)) {
+        var transform : Transform = Transform()
+        if (EcsTryGet(player_eid, type<Transform>, transform)) {
             transform.rotation = q_yaw
+            EcsSet(player_eid, transform)
         }
     }
 
     let feet = Physics::GetCharacterPosition(handle)
     let eye = feet + float3(0.0f, 0.0f, input.eye_height)
 
-    // The argument name is the component name: `transform`, not a local alias. `camera` keeps
-    // the query on entities that actually have a Camera template.
-    query() $[REQUIRE_NOT(editorCameraTag)] (var transform : Transform; camera : Camera) {
+    // Every camera without the editor marker: the editor camera is editor state layered over
+    // the game and must not be moved by gameplay.
+    query() $(eid : EntityId; transform : Transform; camera : Camera) {
+        if (EcsHas(eid, type<EditorCameraTag>)) {
+            return
+        }
         transform.position = eye
         transform.rotation = view
     }
@@ -170,14 +170,11 @@ def public Spawn(feet : float3) : EntityId {
     let radius = 0.35f
     let half_height = 0.55f
     let center = feet + float3(0.0f, 0.0f, radius + half_height)
-    let eid = create_entity() @(e, cmp) {
-        ApplyEntityTransform(cmp, center, float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
-        cmp |> set("capsuleCollider", CapsuleCollider(radius = radius, half_height = half_height))
-        cmp |> set("characterController", CharacterController())
-        cmp |> set("playerInput", PlayerInput())
-        cmp |> set(RELATIONSHIP_FIELD, Relationship())
-        cmp.tag := "Player"
-    }
-    commit()
+    let eid = Spawn()
+    ApplyEntityTransform(eid, center, float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
+    EcsSet(eid, CapsuleCollider(radius = radius, half_height = half_height))
+    EcsSet(eid, CharacterController())
+    EcsSet(eid, PlayerInput())
+    EcsSet(eid, Tag(value = "Player"))
     return eid
 }

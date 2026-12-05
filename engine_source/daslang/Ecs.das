@@ -27,6 +27,7 @@ module Ecs shared public
 //! component per archetype, no 64-byte ceiling, no string names, no eraser/cloner/GC
 //! callbacks, and a snapshot is a byte copy.
 
+require daslib/archive
 require daslib/rtti public
 require daslib/typemacro_boost
 require daslib/algorithm
@@ -831,6 +832,36 @@ def public ecs_get_into(t : type<auto(TT)>; e : Entity; var out : TT) {
     }
 }
 
+//! Entity handles travel as their raw 64-bit value: the handle is a number, and a distinct
+//! type needs its own serializer for `@live` variables, tables and archives.
+def public serialize(var arch : archive::Archive; var value : Entity) {
+    var raw = *value
+    archive::serialize(arch, raw)
+    value = Entity(raw)
+}
+
+// ---------------------------------------------------------------- value access
+//
+// A POD component lives in an archetype column; a component that owns das-managed values
+// (string, array, table) lives in a typed side table of its declaring module. The per-entity
+// helpers below must not care which, so the declaring macro registers an accessor for the
+// side-table kind and the helpers route by hash.
+
+//! Typed side-table access to one component.
+struct public EcsValueAccess {
+    get    : lambda<(eid : EntityId; out : void?) : bool>
+    set    : lambda<(eid : EntityId; value : void?) : void>
+    ensure : lambda<(eid : EntityId) : void>
+    remove : lambda<(eid : EntityId) : void>
+}
+
+var private g_value_access : table<uint64; EcsValueAccess>
+
+def public RegisterValueAccess(hash : uint64; access : EcsValueAccess) {
+    //! Called from the generated `[init]` of a GC-owning `[Component]`.
+    g_value_access[hash] = access
+}
+
 // ---------------------------------------------------------------- world state
 //
 // `ecs_snapshot` copies the archetype bytes. A component that owns das-managed values
@@ -887,33 +918,27 @@ def public EcsIsAlive(e : EntityId) : bool {
 
 //! True when the entity carries the component `TT`.
 def public EcsHas(e : EntityId; t : type<auto(TT)>) : bool {
+    let hash = ecs_hash(type<TT>)
+    if (key_exists(g_value_access, hash)) {
+        var probe <- default<TT -const>
+        return g_value_access[hash].get(e, unsafe(addr(probe)))
+    }
     return unsafe(ecs_has_any(type<TT>, e))
 }
 
 //! Copy of the component; the default value when the entity does not carry it.
 def public EcsGet(e : EntityId; t : type<auto(TT)>) : TT {
-    var out := default<TT>
-    unsafe {
-        ecs_get_into(type<TT>, e, out)
-    }
+    var out <- default<TT -const>
+    EcsTryGet(e, type<TT>, out)
     return out
-}
-
-//! Address of the component inside archetype storage, null when the entity lacks it.
-//! Valid until the next structural change that moves the entity; the Inspector draws one
-//! value in place and never keeps the pointer.
-[unsafe_operation]
-def public EcsPtr(e : EntityId; t : type<auto(TT)>) : void? {
-    if (!ecs_is_alive(e)) return null
-    let info = g_ecs.entity_lookup[ecs_entity_index(e)]
-    var arch & = ecs_archetype(info.archetype)
-    let ci = ecs_column_index(arch, ecs_hash(type<TT>))
-    if (ci < 0) return null
-    return unsafe(addr(arch.columns[ci].data[info.row * arch.columns[ci].stride]))
 }
 
 //! Copies the component into `out`; false (and `out` untouched) when it is missing.
 def public EcsTryGet(e : EntityId; t : type<auto(TT)>; var out : TT) : bool {
+    let hash = ecs_hash(type<TT>)
+    if (key_exists(g_value_access, hash)) {
+        return g_value_access[hash].get(e, unsafe(addr(out)))
+    }
     if (!unsafe(ecs_has_any(type<TT>, e))) return false
     unsafe {
         ecs_get_into(type<TT>, e, out)
@@ -924,13 +949,24 @@ def public EcsTryGet(e : EntityId; t : type<auto(TT)>; var out : TT) : bool {
 //! Writes the component, adding it when the entity does not carry it yet. Immediate: a
 //! structural change inside a pass is refused, queue it with `EcsAdd` instead.
 def public EcsSet(e : EntityId; value : auto(TT)) {
+    let hash = ecs_hash(type<TT>)
+    if (key_exists(g_value_access, hash)) {
+        g_value_access[hash].set(e, unsafe(addr(value)))
+        return
+    }
     unsafe {
         ecs_add_any(e, type<TT>, unsafe(addr(value)))
     }
 }
 
-//! Queues a component add with this value; `commit()` applies it.
+//! Queues a component add with this value; `commit()` applies it. A side-table component has
+//! no archetype row to move, so it is written immediately.
 def public EcsAdd(e : EntityId; value : auto(TT)) {
+    let hash = ecs_hash(type<TT>)
+    if (key_exists(g_value_access, hash)) {
+        g_value_access[hash].set(e, unsafe(addr(value)))
+        return
+    }
     unsafe {
         ecs_queue_add(e, type<TT>, unsafe(addr(value)))
     }
@@ -938,8 +974,13 @@ def public EcsAdd(e : EntityId; value : auto(TT)) {
 
 //! Adds the component with its default value when it is missing. Immediate, like `EcsSet`.
 def public EcsEnsure(e : EntityId; t : type<auto(TT)>) {
+    let hash = ecs_hash(type<TT>)
+    if (key_exists(g_value_access, hash)) {
+        g_value_access[hash].ensure(e)
+        return
+    }
     if (unsafe(ecs_has_any(type<TT>, e))) return
-    var v := default<TT>
+    var v <- default<TT -const>
     unsafe {
         ecs_add_any(e, type<TT>, addr(v))
     }
@@ -947,13 +988,23 @@ def public EcsEnsure(e : EntityId; t : type<auto(TT)>) {
 
 //! Queues a component removal; `commit()` applies it.
 def public EcsRemove(e : EntityId; t : type<auto(TT)>) {
+    let hash = ecs_hash(type<TT>)
+    if (key_exists(g_value_access, hash)) {
+        g_value_access[hash].remove(e)
+        return
+    }
     unsafe {
         ecs_queue_remove(e, type<TT>)
     }
 }
 
-//! Queues a component removal with a group count, for callers that remove several at once.
+//! Removes the component now, without the queue.
 def public EcsRemoveNow(e : EntityId; t : type<auto(TT)>) {
+    let hash = ecs_hash(type<TT>)
+    if (key_exists(g_value_access, hash)) {
+        g_value_access[hash].remove(e)
+        return
+    }
     unsafe {
         ecs_remove_any(e, type<TT>)
     }
@@ -963,6 +1014,20 @@ def public EcsRemoveNow(e : EntityId; t : type<auto(TT)>) {
 //! it". Value writes need no commit; adds, removals, destroys and pair changes do.
 def public commit() {
     ecs_commit()
+}
+
+//! Address of the component inside archetype storage, null when the entity lacks it.
+//! Valid until the next structural change that moves the entity; the Inspector draws one
+//! value in place and never keeps the pointer. A side-table component is not addressed this
+//! way: its catalog row returns the table entry instead.
+[unsafe_operation]
+def public EcsPtr(e : EntityId; t : type<auto(TT)>) : void? {
+    if (!ecs_is_alive(e)) return null
+    let info = g_ecs.entity_lookup[ecs_entity_index(e)]
+    var arch & = ecs_archetype(info.archetype)
+    let ci = ecs_column_index(arch, ecs_hash(type<TT>))
+    if (ci < 0) return null
+    return unsafe(addr(arch.columns[ci].data[info.row * arch.columns[ci].stride]))
 }
 
 // ---------------------------------------------------------------- raw-id access
@@ -3376,6 +3441,16 @@ def public CaptureTemplateRoots(roots : array<Entity>) : EcsTemplate {
             AddTemplateRelation(t, rr.source + base, rr.target + base, rr.rel, rr.stride,
                                 rr.stride > 0 ? unsafe(addr(rr.data[0])) : null)
         }
+    }
+    return <- t
+}
+
+def public CaptureNodeOnly(root : Entity) : EcsTemplate {
+    //! One node of a plan: its own components and scripts, no children and no pairs. The
+    //! editor snapshots one entity with it.
+    var t : EcsTemplate
+    if (ecs_is_alive(root)) {
+        CaptureNode(t, root, -1)
     }
     return <- t
 }

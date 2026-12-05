@@ -55,6 +55,9 @@ struct public EcsComponentInfo {
     add       : lambda<(eid : EntityId) : void>
     remove    : lambda<(eid : EntityId) : void>
     has       : lambda<(eid : EntityId) : bool>
+    //! Copies the value from one entity to another, adding it when the target lacks it.
+    //! The editor restores a per-entity snapshot by copying from a scratch entity.
+    copy      : lambda<(from : EntityId; to : EntityId) : void>
     //! Pointer to a module-level value of this component/script type, so the Inspector can
     //! draw it in place; null when the entity does not carry it. `write` stores it back.
     read      : lambda<(eid : EntityId) : void?>
@@ -854,6 +857,35 @@ class ComponentMacro : AstStructureAnnotation {
             fnStateLoad.flags.generated = true
             fnStateLoad.body |> force_at(st.at)
             if (!AddGenerated(st._module, fnStateLoad, errors)) return false
+
+            // The per-entity helpers (EcsGet/EcsSet/...) route a GC-owning component to its
+            // side table through this accessor.
+            var fnRegAccess = qmacro_function("__ecs_reg_access_{st.name}") $() : void {
+                Ecs::RegisterValueAccess(Ecs::ecs_hash(type<$t(st)>), Ecs::EcsValueAccess(
+                    get = @(eid : EntityId; out : void?) : bool {
+                        if (!key_exists($i(tableName), eid)) return false
+                        unsafe {
+                            *reinterpret<$t(st)?>(out) := $i(tableName)[eid]
+                        }
+                        return true
+                    },
+                    set = @(eid : EntityId; value : void?) {
+                        unsafe {
+                            $i(tableName)[eid] := *reinterpret<$t(st)?>(value)
+                        }
+                    },
+                    ensure = @(eid : EntityId) {
+                        if (key_exists($i(tableName), eid)) return
+                        $i(tableName)[eid] := default<$t(st)>
+                    },
+                    remove = @(eid : EntityId) {
+                        $i(tableName) |> erase(eid)
+                    }))
+            }
+            fnRegAccess.flags.generated = true
+            fnRegAccess.flags.init = true
+            fnRegAccess.body |> force_at(st.at)
+            if (!AddGenerated(st._module, fnRegAccess, errors)) return false
         } else {
             var fnAddTpl = qmacro_function("Add{st.name}ToTemplate") $(var t : Ecs::EcsTemplate; idx : int; value : $t(st)) : void {
                 unsafe {
@@ -953,6 +985,28 @@ class ComponentMacro : AstStructureAnnotation {
         fnScratchWrite.body |> force_at(st.at)
         if (!AddGenerated(st._module, fnScratchWrite, errors)) return false
 
+        // Copy between two entities: the editor restores a per-entity snapshot by copying the
+        // values of a scratch entity that was spawned from the snapshot text.
+        var fnCopy : FunctionPtr
+        if (needsGc) {
+            fnCopy = qmacro_function("__ecs_inspect_copy_{st.name}") $(from : EntityId; to : EntityId) : void {
+                if (!key_exists($i(tableName), from)) return
+                // Through a local: two lookups in one assignment may collide.
+                var value := $i(tableName)[from]
+                $i(tableName)[to] := value
+            }
+        } else {
+            fnCopy = qmacro_function("__ecs_inspect_copy_{st.name}") $(from : EntityId; to : EntityId) : void {
+                var value : $t(st) = default<$t(st)>
+                if (!Ecs::EcsTryGet(from, type<$t(st)>, value)) return
+                Ecs::EcsSet(to, value)
+            }
+        }
+        fnCopy.flags.generated = true
+        fnCopy.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnCopy, errors)) return false
+
+
         if (needsGc) {
             var fnRegState = qmacro_function("__ecs_reg_state_{st.name}") $() : void {
                 Ecs::RegisterStateChunk(Ecs::EcsStateChunk(
@@ -1000,6 +1054,9 @@ class ComponentMacro : AstStructureAnnotation {
                 },
                 has = @(eid : EntityId) : bool {
                     return Ecs::EcsHas(eid, type<$t(st)>)
+                },
+                copy = @(from : EntityId; to : EntityId) {
+                    $c("__ecs_inspect_copy_{st.name}")(from, to)
                 },
                 read = @(eid : EntityId) : void? {
                     return $c("__ecs_inspect_read_{st.name}")(eid)
@@ -1596,6 +1653,18 @@ class ScriptMacro : AstStructureAnnotation {
         fnScratchWrite.body |> force_at(st.at)
         if (!AddGenerated(st._module, fnScratchWrite, errors)) return false
 
+        // Copy a script block between entities: the editor restores a per-entity snapshot by
+        // copying from a scratch entity spawned from the snapshot text.
+        var fnInspectCopy = qmacro_function("__ecs_inspect_copy_{st.name}") $(from : EntityId; to : EntityId) : void {
+            if (!Ecs::HasScript(from, Ecs::ecs_hash(type<$t(st)>))) return
+            var payload <- $c("Save{st.name}")(from)
+            $c("Load{st.name}")(to, payload)
+        }
+        fnInspectCopy.flags.generated = true
+        fnInspectCopy.body |> force_at(st.at)
+        if (!AddGenerated(st._module, fnInspectCopy, errors)) return false
+
+
         // A non-POD script field lives in a side table, and a side table is a module global
         // that a reload replaces: it is archived next to the archetype snapshot.
         EnsureArchive(st._module)
@@ -1678,6 +1747,9 @@ class ScriptMacro : AstStructureAnnotation {
                 },
                 has = @(eid : EntityId) : bool {
                     return Ecs::HasScript(eid, Ecs::ecs_hash(type<$t(st)>))
+                },
+                copy = @(from : EntityId; to : EntityId) {
+                    $c("__ecs_inspect_copy_{st.name}")(from, to)
                 },
                 read = @(eid : EntityId) : void? {
                     return $c("__ecs_inspect_read_{st.name}")(eid)

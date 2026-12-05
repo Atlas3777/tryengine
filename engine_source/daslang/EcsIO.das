@@ -344,12 +344,16 @@ def public WriteTemplate(root : Ecs::Entity; kind : EcsTemplateKind = EcsTemplat
     return WriteTemplateRoots(roots, kind, name)
 }
 
-def public WriteTemplateRoots(roots : array<Ecs::Entity>; kind : EcsTemplateKind = EcsTemplateKind.Scene;
-                              name : string = "") : string {
-    //! Serializes a live forest (a scene has several roots). Components are sorted by type
-    //! name, scripts keep attach order, object fields are sorted by key: the same world always
-    //! gives the same text.
-    var tpl <- Ecs::CaptureTemplateRoots(roots)
+def public WriteNode(eid : Ecs::Entity) : string {
+    //! Serializes one node without its children: the editor's per-entity undo snapshot.
+    var tpl <- Ecs::CaptureNodeOnly(eid)
+    return WriteTemplateOf(tpl, EcsTemplateKind.Prefab, "")
+}
+
+def public WriteTemplateOf(var tpl : Ecs::EcsTemplate; kind : EcsTemplateKind = EcsTemplateKind.Scene;
+                           name : string = "") : string {
+    //! Serializes a ready spawn plan. Components are sorted by type name, scripts keep attach
+    //! order, object fields are sorted by key: the same world always gives the same text.
     var componentHashes : array<uint64>
     for (h in keys(g_io_components)) {
         componentHashes |> push(h)
@@ -474,6 +478,14 @@ def public WriteTemplateRoots(roots : array<Ecs::Entity>; kind : EcsTemplateKind
             w |> write("]\n")
         }
     }
+}
+
+def public WriteTemplateRoots(roots : array<Ecs::Entity>; kind : EcsTemplateKind = EcsTemplateKind.Scene;
+                              name : string = "") : string {
+    //! Serializes a live forest: a scene has several roots, and each is captured with its
+    //! subtree before the plan is written.
+    var tpl <- Ecs::CaptureTemplateRoots(roots)
+    return WriteTemplateOf(tpl, kind, name)
 }
 
 // ---------------------------------------------------------------- reader
