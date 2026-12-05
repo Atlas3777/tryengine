@@ -114,8 +114,12 @@ public:
         {
             std::lock_guard lock(mutex_);
             locations_[uid] = location;
-            if (!path.empty())
+            if (!path.empty()) {
                 IndexPath(path, uid);
+                // Путь чанка — единственный способ вернуть документу путь по uid: в игре
+                // content/... адресуется uid, а очередь загрузчика и кеш документов — путём.
+                pak_paths_[uid] = eastl::string(path.data(), path.size());
+            }
         }
         if (miss_handler_)
             miss_handler_->OnRegistered(uid);
@@ -182,6 +186,24 @@ public:
                     return loose->path;
         }
         return MakeGuidRef(id);
+    }
+
+    // id -> путь, по которому лежат байты: loose-файл или чанк пака. Это не авторская
+    // ссылка (см. AssetRefOf), а адрес для загрузчика: документ называет uid, а очередь
+    // документов и кеш адресуются путём. nullopt — ресурс не зарегистрирован.
+    eastl::optional<eastl::string> AssetPathOf(uint64_t id) const {
+        if (id == 0)
+            return eastl::nullopt;
+        std::lock_guard lock(mutex_);
+        auto it = locations_.find(id);
+        if (it == locations_.end())
+            return eastl::nullopt;
+        if (const auto* loose = eastl::get_if<LooseFileLocation>(&it->second))
+            return loose->path;
+        auto pak = pak_paths_.find(id);
+        if (pak != pak_paths_.end())
+            return pak->second;
+        return eastl::nullopt;
     }
 
     // Импортируемый ресурс (в том числе запечённый в pak) — производный, его нельзя править
@@ -286,6 +308,8 @@ private:
     eastl::hash_map<uint64_t, AssetLocation> locations_;
     // Авторский путь -> id. Ключ — строка: хеш внутри таблицы не является идентичностью.
     eastl::hash_map<eastl::string, uint64_t, detail::PathHash, detail::PathEqual> path_index_;
+    // uid -> путь чанка пака. Loose-файл свой путь уже держит в AssetLocation.
+    eastl::hash_map<uint64_t, eastl::string> pak_paths_;
     IAssetMissHandler* miss_handler_ = nullptr;
 };
 

@@ -76,6 +76,19 @@ def public IdOf(path : string) : uint64 {
     return ResolveAssetPath(AssetPath(path))
 }
 
+//! Where the bytes of `id` live: a loose file path or the authored path of a pak chunk.
+//! `""` means the id is not registered. This is number -> path, the reverse of `IdOf`; the
+//! loader uses it when a document names a resource by uid (a nested prefab).
+def public PathOf(id : uint64) : string {
+    return AssetPathOf(id)
+}
+
+//! True for a derived asset: an imported artifact (a model drop's editor prefab) or a chunk
+//! in the game pak. An authored `content/...` file in the editor is not derived.
+def public IsDerived(id : uint64) : bool {
+    return IsImportedAsset(id)
+}
+
 // Editor-only: makes a loose file known to the registry when it came from a file dialog
 // (an absolute path, or a file created after the last tree rebuild). The game never
 // calls this: its paths are already in the pak.

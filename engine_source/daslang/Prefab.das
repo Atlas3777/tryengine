@@ -24,6 +24,7 @@ require tryengine/AssetCache
 require tryengine/Assets
 require tryengine/Content
 require tryengine/Ecs
+require tryengine/EcsMacros
 require tryengine/EcsIO
 require tryengine/FileReader
 require tryengine/Log
@@ -48,6 +49,7 @@ def public CompilePrefab(path : string; var text : string;
         LogError("prefab '{path}': {error}")
         return null
     }
+    clone(deps.prefabs, tplDeps.prefabs)
     clone(deps.meshes, tplDeps.meshes)
     clone(deps.materials, tplDeps.materials)
     return new Ecs::EcsTemplate(nodes <- tpl.nodes, relations <- tpl.relations)
@@ -58,6 +60,60 @@ def public CompilePrefab(path : string; var text : string;
 // ---------------------------------------------------------------------------
 
 var private g_values : table<string; PrefabTemplate?>
+
+//! Document id an instance root came from. Runtime-only: the scene text carries the same id
+//! as the node's `prefab` field, and capture reads this marker to write the reference back.
+[Component(hidden, transient)]
+struct PrefabInstance {
+    prefab : uint64 = 0ul
+}
+
+//! Wires `Ecs` to content: how to read/store the instance id and how to find a template by
+//! document id. Ecs would otherwise need Prefab, and Prefab already requires Ecs.
+[init]
+def prefab_instance_support() {
+    Ecs::RegisterPrefabInstanceSupport(
+        @(eid : EntityId) : uint64 {
+            if (!EcsHas(eid, type<PrefabInstance>)) {
+                return 0ul
+            }
+            return EcsGet(eid, type<PrefabInstance>).prefab
+        },
+        @(eid : EntityId; id : uint64) : void {
+            EcsSet(eid, PrefabInstance(prefab = id))
+        },
+        @(id : uint64; depth : int) : PrefabTemplate? {
+            // A prefab that references itself through another document recurses forever
+            // without the bound; the loader cannot see the cycle because it queues by id.
+            if (depth > 16) {
+                LogError("prefab instance chain is too deep at prefab {id:d}; a prefab may reference itself")
+                return null
+            }
+            let ref = Assets::PathOf(id)
+            if (empty(ref)) {
+                LogError("prefab {id:d} is not a registered asset")
+                return null
+            }
+            // The cache key is the content path the loader used, so the same normalization
+            // applies here; an absolute editor path must land on `game/content/...`.
+            let path = Content::ResolvePath(DocumentKind.Prefab, ref)
+            if (!key_exists(g_values, path)) {
+                LogError("prefab '{path}' was not preloaded; add it to the LoaderRequest first")
+                return null
+            }
+            var roots = 0
+            for (node in g_values[path].nodes) {
+                if (unsafe((*node).parent) < 0) {
+                    roots += 1
+                }
+            }
+            if (roots != 1) {
+                LogError("prefab '{path}' has {roots} roots; an instance needs exactly one")
+                return null
+            }
+            return g_values[path]
+        })
+}
 
 //! Starts loading one prefab document. False means the storage layer does not know the path.
 def public Request(path : string) : bool {
@@ -105,13 +161,9 @@ def public InvalidatePrefab(name_or_path : string) {
 // One spawn for both entry points: spawn the plan, move it to `origin`, resolve the models.
 // The reservation is the entity's own reference, which outlives the loader's; a model that is
 // not resident is a spawn error, because the frame loop never loads.
-def private SpawnTemplate(data : PrefabTemplate?; origin : float3;
-                          var out_ids : array<EntityId>) : EntityId {
-    if (data == null) {
-        return INVALID_ENTITY_ID
-    }
-
-    var ids <- Ecs::SpawnTemplate(unsafe(*data))
+def private SpawnIds(tpl : Ecs::EcsTemplate; origin : float3;
+                     var out_ids : array<EntityId>) : EntityId {
+    var ids <- Ecs::SpawnTemplate(tpl)
     if (empty(ids)) {
         return INVALID_ENTITY_ID
     }
@@ -149,6 +201,14 @@ def private SpawnTemplate(data : PrefabTemplate?; origin : float3;
     return ids[0]
 }
 
+def private SpawnTemplate(data : PrefabTemplate?; origin : float3;
+                          var out_ids : array<EntityId>) : EntityId {
+    if (data == null) {
+        return INVALID_ENTITY_ID
+    }
+    return SpawnIds(unsafe(*data), origin, out_ids)
+}
+
 //! Spawns a compiled prefab and returns its first node.
 [profile]
 def public SpawnPrefabTemplate(data : PrefabTemplate?; origin : float3) : EntityId {
@@ -157,7 +217,8 @@ def public SpawnPrefabTemplate(data : PrefabTemplate?; origin : float3) : Entity
 }
 
 //! Same spawn, plus the created ids in node order: `out_ids[i]` is the entity of
-//! `data.nodes[i]`. The editor's undo remaps the ids a deleted subtree was recorded with.
+//! `data.nodes[i]`; the entities a nested prefab instance expanded into are appended after
+//! the plan's own nodes. The editor's undo remaps the ids a deleted subtree was recorded with.
 def public SpawnPrefabTemplateIds(data : PrefabTemplate?; origin : float3;
                                   var out_ids : array<EntityId>) : EntityId {
     return SpawnTemplate(data, origin, out_ids)
@@ -165,13 +226,37 @@ def public SpawnPrefabTemplateIds(data : PrefabTemplate?; origin : float3;
 
 //! Synchronous spawn from the prefab cache. The prefab must have been loaded by a
 //! `LoaderRequest` first; an unknown prefab returns INVALID_ENTITY_ID.
+//!
+//! The spawn is an *instance*: one node that names the prefab document. The expanded
+//! entities belong to the prefab, so saving the scene keeps the reference and re-reads the
+//! document on the next load.
 def public Spawn(name_or_path : string; origin : float3 = float3(0.0f, 0.0f, 0.0f)) : EntityId {
-    let data = GetPrefabTemplate(name_or_path)
+    let path = Content::ResolvePath(DocumentKind.Prefab, name_or_path)
+    let data = GetPrefabTemplate(path)
     if (data == null) {
         LogError("prefab '{name_or_path}' was not preloaded; add it to the LoaderRequest first")
         return INVALID_ENTITY_ID
     }
-    return SpawnPrefabTemplate(data, origin)
+    let id = Assets::IdOf(path)
+    if (id == 0ul) {
+        LogError("prefab '{path}' has no uid; it is not a registered content asset")
+        return INVALID_ENTITY_ID
+    }
+
+    // An imported prefab (the editor artifact of a model drop) is not packed, and a pak chunk
+    // cannot be edited as a document. Both spawn flat, so the scene owns the entities; only
+    // an authored content prefab becomes a reference the scene can save.
+    if (Assets::IsDerived(id)) {
+        return SpawnPrefabTemplate(data, origin)
+    }
+
+    var plan <- Ecs::EcsTemplate()
+    let idx = Ecs::AddTemplateNode(plan)
+    unsafe {
+        (*plan.nodes[idx]).prefab = id
+    }
+    var ids : array<EntityId>
+    return SpawnIds(plan, origin, ids)
 }
 
 // ---------------------------------------------------------------------------

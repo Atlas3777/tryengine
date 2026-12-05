@@ -125,6 +125,7 @@ def public Advance(var values : table<string; auto(TT)?>; path : string;
     }
 
     // Dependencies are copied before `compile` takes the document.
+    clone(g_meta[path].deps.prefabs, document.deps.prefabs)
     clone(g_meta[path].deps.meshes, document.deps.meshes)
     clone(g_meta[path].deps.materials, document.deps.materials)
     clone(g_meta[path].deps.textures, document.deps.textures)
@@ -158,6 +159,7 @@ def public AdvanceText(var values : table<string; auto(TT)?>; path : string;
         return AssetState.Failed
     }
 
+    clone(g_meta[path].deps.prefabs, deps.prefabs)
     clone(g_meta[path].deps.meshes, deps.meshes)
     clone(g_meta[path].deps.materials, deps.materials)
     clone(g_meta[path].deps.textures, deps.textures)
@@ -175,6 +177,7 @@ def public Store(var values : table<string; auto(TT)?>; kind : string; path : st
     var meta : AssetMeta
     meta.kind = kind
     meta.state = value != null ? AssetState.Ready : AssetState.Failed
+    clone(meta.deps.prefabs, deps.prefabs)
     clone(meta.deps.meshes, deps.meshes)
     clone(meta.deps.materials, deps.materials)
     clone(meta.deps.textures, deps.textures)
@@ -197,6 +200,7 @@ def public Has(path : string) : bool {
 def public Dependencies(path : string) : Content::Dependencies {
     var deps : Content::Dependencies
     if (key_exists(g_meta, path)) {
+        clone(deps.prefabs, g_meta[path].deps.prefabs)
         clone(deps.meshes, g_meta[path].deps.meshes)
         clone(deps.materials, g_meta[path].deps.materials)
         clone(deps.textures, g_meta[path].deps.textures)

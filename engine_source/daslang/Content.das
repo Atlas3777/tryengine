@@ -89,10 +89,19 @@ def public KindName(kind : DocumentKind) : string {
 // asset table. Scenes and prefabs fill this from `EcsIO::EcsTemplateDeps`, a bundle from its
 // `assets` table.
 struct public Dependencies {
+    //! Prefab documents a scene or prefab instantiates, addressed by uid. The loader queues
+    //! them before it applies the plan; they are not resources held by the scene.
+    prefabs   : array<uint64>
     meshes    : array<uint64>
     materials : array<uint64>
     textures  : array<uint64>
     fonts     : array<uint64>
+}
+
+def public AddPrefabDependency(var deps : Dependencies; id : uint64) {
+    if (id != 0ul && !deps.prefabs.contains(id)) {
+        deps.prefabs |> push(id)
+    }
 }
 
 def public AddMeshDependency(var deps : Dependencies; id : uint64) {

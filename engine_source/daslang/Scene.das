@@ -110,6 +110,7 @@ def public CompileScene(path : string; var text : string; var deps : Content::De
         LogError("scene '{path}': {error}")
         return null
     }
+    clone(deps.prefabs, tplDeps.prefabs)
     clone(deps.meshes, tplDeps.meshes)
     clone(deps.materials, tplDeps.materials)
     return new Ecs::EcsTemplate(nodes <- tpl.nodes, relations <- tpl.relations)
@@ -322,10 +323,20 @@ def private ResolveModels(ids : array<EntityId>) {
         if (refs.mesh != 0ul && !Model::IsReady(refs)) {
             LogError("scene entity mesh {refs.mesh:d} is not resident; preload the scene first")
         }
-        Model::WriteRefs(eid, refs)
-        if (refs.material != 0ul && !active_scene.requireMaterials.contains(refs.material)) {
-            active_scene.requireMaterials |> push(refs.material)
+        // A prefab instance brings entities the scene document does not name, so their
+        // meshes and materials are not in the scene's own dependency set. Take the hold here
+        // and let `UnloadActiveScene` release it with the rest of the active scene.
+        if (refs.mesh != 0ul && !active_scene.requireMeshs.contains(refs.mesh)) {
+            if (HoldMeshResource(refs.mesh)) {
+                active_scene.requireMeshs |> push(refs.mesh)
+            }
         }
+        if (refs.material != 0ul && !active_scene.requireMaterials.contains(refs.material)) {
+            if (HoldMaterialResource(refs.material)) {
+                active_scene.requireMaterials |> push(refs.material)
+            }
+        }
+        Model::WriteRefs(eid, refs)
     }
 }
 

@@ -358,7 +358,23 @@ def private ProcessJobs(phase : LoadPhase) {
             continue
         }
 
-        AddDependencies(AssetCache::Dependencies(job.path), job.path)
+        let deps <- AssetCache::Dependencies(job.path)
+        AddDependencies(deps, job.path)
+
+        // Scenes and prefabs may instantiate other prefab documents by uid. The path comes
+        // from the asset registry (number -> path); everything else in the loader is still
+        // addressed by path, and the queue dedups by uid.
+        for (prefab_id in deps.prefabs) {
+            let ref = Assets::PathOf(prefab_id)
+            if (empty(ref)) {
+                Fail("'{job.path}': prefab {prefab_id:d} is not a registered asset")
+                return
+            }
+            if (!QueuePrefab(ref)) {
+                Fail("'{job.path}': prefab '{ref}' was not found")
+                return
+            }
+        }
 
         // A bundle declares its parent as another document that must be ready before the
         // hierarchy can be linked, and expands into its own prefabs; both join the queue in

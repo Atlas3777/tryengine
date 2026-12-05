@@ -3308,6 +3308,10 @@ def public InheritFrom(e : Entity; base : Entity) {
 
 struct public EcsTemplateNode {
     parent     : int = -1
+    //! Prefab document this node instantiates (0 = a plain node). The spawn expands the
+    //! prefab and applies this node's own components on its root; capture writes the
+    //! reference and does not descend into the prefab's entities.
+    prefab     : uint64 = 0ul
     eid        : Entity = ECS_NULL_ENTITY
     components : array<lambda<(eid : Entity) : void>>
     scripts    : array<lambda<(eid : Entity) : void>>
@@ -3328,6 +3332,38 @@ struct public EcsTemplate {
 }
 
 var g_component_capture : table<uint64; lambda<(var t : EcsTemplate; idx : int; eid : Entity) : void>>
+
+// ---------------------------------------------------------------- prefab instances
+//
+// A node may be an instance of another prefab document (`prefab: u64` in the text). This
+// module knows nothing about content paths or caches: `tryengine/Prefab` registers how to
+// read and write the instance marker on an entity and how to find a template by document id.
+// The registration keeps Ecs below Prefab in the module graph (Prefab requires Ecs, not the
+// other way around).
+
+//! `depth` is the instance nesting level, so a cycle is reported by the provider instead of
+//! recursing forever.
+typedef public PrefabTemplateProvider = lambda<(id : uint64; depth : int) : EcsTemplate?>
+
+//! Before `tryengine/Prefab` registers, a plan has no instances to expand and no entity
+//! carries an instance id; the no-ops keep Ecs usable on its own (tests, tools).
+var g_instance_id : lambda<(eid : Entity) : uint64> = @(eid : Entity) : uint64 {
+    return 0ul
+}
+var g_instance_mark : lambda<(eid : Entity; id : uint64) : void> = @(eid : Entity; id : uint64) : void {
+}
+var g_prefab_provider : PrefabTemplateProvider = @(id : uint64; depth : int) : EcsTemplate? {
+    return null
+}
+
+def public RegisterPrefabInstanceSupport(instanceId : lambda<(eid : Entity) : uint64>;
+                                         mark : lambda<(eid : Entity; id : uint64) : void>;
+                                         provide : PrefabTemplateProvider) {
+    //! Called from the `[init]` of `tryengine/Prefab`.
+    g_instance_id = instanceId
+    g_instance_mark = mark
+    g_prefab_provider = provide
+}
 
 def public RegisterComponentCapture(hash : uint64;
                                     fn : lambda<(var t : EcsTemplate; idx : int; eid : Entity) : void>) {
@@ -3369,10 +3405,43 @@ def public SpawnTemplate(t : EcsTemplate) : array<Entity> {
     //! Creates every entity first, then writes components/scripts and finally links
     //! `ChildOf`, so a parent may come after its child in the plan. Pair callbacks are
     //! suppressed, like prefab instantiation. The plan is read, never changed.
+    return <- SpawnTemplateDepth(t, 0)
+}
+
+def private SpawnTemplateDepth(t : EcsTemplate; depth : int) : array<Entity> {
+    //! One instance node becomes the prefab's root: its components are written after the
+    //! prefab's, so they act as overrides. The prefab's other entities are appended to the
+    //! result after the plan's own nodes.
     if (g_ecs.in_pass != 0) panic("ecs: SpawnTemplate inside a pass")
     var ids : array<Entity>
-    for (n in t.nodes) {
-        ids |> push(ecs_create())
+    var expanded : array<Entity>
+    for (i in range(length(t.nodes))) {
+        let n & = unsafe(*(t.nodes[i]))
+        if (n.prefab == 0ul) {
+            ids |> push(ecs_create())
+            continue
+        }
+        var sub = g_prefab_provider(n.prefab, depth)
+        if (sub == null) {
+            // The provider already reported why (unknown or not loaded). The node keeps an
+            // empty root, so the instance reference is still captured and saved.
+            let eid = ecs_create()
+            ids |> push(eid)
+            g_instance_mark(eid, n.prefab)
+            continue
+        }
+        var sub_ids <- SpawnTemplateDepth(unsafe(*sub), depth + 1)
+        if (empty(sub_ids)) {
+            let eid = ecs_create()
+            ids |> push(eid)
+            g_instance_mark(eid, n.prefab)
+            continue
+        }
+        ids |> push(sub_ids[0])
+        g_instance_mark(ids[length(ids) - 1], n.prefab)
+        for (k in range(1, length(sub_ids))) {
+            expanded |> push(sub_ids[k])
+        }
     }
     for (i in range(length(t.nodes))) {
         let n & = unsafe(*(t.nodes[i]))
@@ -3408,6 +3477,9 @@ def public SpawnTemplate(t : EcsTemplate) : array<Entity> {
             }
         }
     }
+    for (eid in expanded) {
+        ids |> push(eid)
+    }
     return <- ids
 }
 
@@ -3415,6 +3487,12 @@ def private CaptureNode(var t : EcsTemplate; eid : Entity; parent : int) : int {
     let idx = AddTemplateNode(t, parent)
     unsafe {
         (*t.nodes[idx]).eid = eid
+    }
+    let instance = g_instance_id(eid)
+    if (instance != 0ul) {
+        unsafe {
+            (*t.nodes[idx]).prefab = instance
+        }
     }
     let ai = ecs_entity_archetype(eid)
     if (ai >= 0) {
@@ -3440,6 +3518,11 @@ def private CaptureNode(var t : EcsTemplate; eid : Entity; parent : int) : int {
             }
         }
     }
+    // The subtree of an instance belongs to the prefab document: the scene stores the
+    // reference and the root's overrides, never the expanded entities.
+    if (instance != 0ul) {
+        return idx
+    }
     for (c in ChildrenOf(eid)) {
         CaptureNode(t, c, idx)
     }
@@ -3459,6 +3542,7 @@ def public CaptureTemplateRoots(roots : array<Entity>) : EcsTemplate {
             let idx = AddTemplateNode(t, src.parent >= 0 ? src.parent + base : -1)
             unsafe {
                 (*t.nodes[idx]).eid = src.eid
+                (*t.nodes[idx]).prefab = src.prefab
                 for (c in src.components) {
                     (*t.nodes[idx]).components |> push(c)
                 }

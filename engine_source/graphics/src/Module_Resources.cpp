@@ -241,6 +241,18 @@ uint64_t ResolveAssetRef(const char* ref, das::Context* ctx) {
     return id.has_value() ? *id : 0;
 }
 
+// id -> путь, по которому лежат байты (loose-файл или чанк пака). Документ называет
+// вложенный префаб uid; очередь загрузчика и кеш документов адресуются путём.
+char* AssetPathOf(uint64_t id, das::Context* ctx, LineInfoArg* at) {
+    auto* res_manager = GetResourceManager(ctx);
+    if (!res_manager)
+        return nullptr;
+    const auto path = res_manager->GetAssetRegistry().AssetPathOf(id);
+    if (!path.has_value())
+        return nullptr;
+    return ctx->allocateString(path->c_str(), path->size(), at);
+}
+
 // id -> каноническая авторская ссылка (путь для авторитетного файла, guid: для остальных).
 char* AssetRefOf(uint64_t id, das::Context* ctx, LineInfoArg* at) {
     auto* res_manager = GetResourceManager(ctx);
@@ -426,6 +438,9 @@ public:
 
         das::addExtern<DAS_BIND_FUN(AssetRefOf)>(*this, lib, "AssetRefOf", das::SideEffects::accessGlobal,
                                                  "AssetRefOf");
+
+        das::addExtern<DAS_BIND_FUN(AssetPathOf)>(*this, lib, "AssetPathOf", das::SideEffects::accessGlobal,
+                                                  "AssetPathOf");
 
         das::addExtern<DAS_BIND_FUN(IsImportedAsset)>(*this, lib, "IsImportedAsset", das::SideEffects::accessGlobal,
                                                       "IsImportedAsset");

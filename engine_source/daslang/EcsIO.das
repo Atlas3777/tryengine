@@ -20,8 +20,9 @@ module EcsIO shared public
 //!     nodes: Node[] = [
 //!         {
 //!             parent: i32 = -1
+//!             prefab: u64 = 123                 // instance of another prefab document
 //!             components: Component[] = [
-//!                 Transform = { ... }
+//!                 Transform = { ... }           // overrides of the prefab root
 //!             ]
 //!             scripts: Script[] = [
 //!                 Door = { ... }
@@ -37,10 +38,13 @@ module EcsIO shared public
 //! in the registries, and the registered reader already knows the C++ struct type, so the text
 //! never repeats it (`type: string = "X"` + `value: X` is gone).
 //! `parent` is the special hierarchy field (`ChildOf` stays out of `relations`); an absent
-//! `parent` is a root.
+//! `parent` is a root. `prefab` is the uid of a prefab document: the node becomes that
+//! prefab's root with this node's components as overrides, and capture writes the reference
+//! rather than the expanded subtree.
 
 require tryengine/Ecs public
 require math
+require daslib/linq
 require daslib/strings_boost
 require tryengine/ConfigFormat public
 require tryengine/ConfigFormatBoost public
@@ -82,6 +86,9 @@ struct RelationIO {
 //! Resource ids one template needs before it can be spawned. Filled while the text is read,
 //! so the loader knows what to request without spawning anything.
 struct public EcsTemplateDeps {
+    //! Prefab documents this template instantiates. The loader must bring them before the
+    //! plan is spawned; the spawn itself resolves them from the prefab cache.
+    prefabs   : array<uint64>
     meshes    : array<uint64>
     materials : array<uint64>
     textures  : array<uint64>
@@ -410,7 +417,8 @@ def public WriteTemplateOf(var tpl : Ecs::EcsTemplate; kind : EcsTemplateKind = 
                 }
 
                 write_chars(w, '\t', 1)
-                if (n.parent < 0 && length(entries) == 0 && length(scriptEntries) == 0) {
+                if (n.parent < 0 && n.prefab == 0ul && length(entries) == 0 &&
+                    length(scriptEntries) == 0) {
                     // An empty root is one token; nothing to indent.
                     w |> write("\{\}\n")
                     continue
@@ -419,6 +427,10 @@ def public WriteTemplateOf(var tpl : Ecs::EcsTemplate; kind : EcsTemplateKind = 
                 if (n.parent >= 0) {
                     write_chars(w, '\t', 2)
                     w |> write("parent: i32 = {n.parent}\n")
+                }
+                if (n.prefab != 0ul) {
+                    write_chars(w, '\t', 2)
+                    w |> write("prefab: u64 = {n.prefab:d}\n")
                 }
                 WriteEntries(w, "components: Component[]", entries, 2)
                 WriteEntries(w, "scripts: Script[]", scriptEntries, 2)
@@ -487,6 +499,20 @@ def public TakeReadError() : string {
     var message := g_read_error
     g_read_error = ""
     return <- message
+}
+
+def private CfgU64(var obj : table<string; ConfigFormat::StructField?>; name : string;
+                   defaultValue : uint64) : uint64 {
+    if (!key_exists(obj, name)) return defaultValue
+    var cf = obj[name]
+    if (cf == null) return defaultValue
+    assume v = cf.value
+    if (v is _uint64) return v as _uint64
+    if (v is _uint) return uint64(v as _uint)
+    if (v is _int64) return uint64(v as _int64)
+    if (v is _int) return uint64(v as _int)
+    Fail("field '{name}' is not an unsigned integer")
+    return defaultValue
 }
 
 def private CfgInt(var obj : table<string; ConfigFormat::StructField?>; name : string;
@@ -565,6 +591,15 @@ def private ParseNodes(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate
         }
         var nodeObj := n.value as _object
         let idx = Ecs::AddTemplateNode(t, CfgInt(nodeObj, "parent", -1))
+        let prefab = CfgU64(nodeObj, "prefab", 0ul)
+        if (prefab != 0ul) {
+            unsafe {
+                (*t.nodes[idx]).prefab = prefab
+            }
+            if (!deps.prefabs.contains(prefab)) {
+                deps.prefabs |> push(prefab)
+            }
+        }
         if (key_exists(nodeObj, "components")) {
             var comps = nodeObj["components"]
             if (!ParseValues(comps, t, idx, false, deps)) return false
