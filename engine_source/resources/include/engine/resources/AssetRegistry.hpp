@@ -127,6 +127,16 @@ public:
             miss_handler_->OnRegistered(uid);
     }
 
+    // Импортируемый ассет: авторский исходник (`game/assets/...`) тоже становится ключом
+    // пути, чтобы документ бандла мог назвать файл путём, а не только `guid:`. Артефакт
+    // индексируется отдельно (`RegisterLooseArtifact`), поэтому оба пути ведут к одному id.
+    void RegisterLooseSource(uint64_t id, eastl::string_view path) {
+        if (id == 0 || path.empty())
+            return;
+        std::lock_guard lock(mutex_);
+        IndexPath(path, id);
+    }
+
     void RegisterLooseArtifact(uint64_t guid, eastl::string path) {
         {
             std::lock_guard lock(mutex_);

@@ -488,6 +488,7 @@ Task<void> AssetPipeline::ImportOrphanAsset(eastl::string asset_path, AssetMount
     // 7. Регистрация артефактов и обновление карт под мьютексом
     RegisterArtifactPaths(mount, res.main_guid, CollectRuntimeSubGuids(res));
     RegisterEditorArtifactPaths(mount, CollectArtifactPaths(res));
+    registry_.RegisterLooseSource(res.main_guid, asset_path);
 
     {
         std::lock_guard lock(db_mutex_);
@@ -565,6 +566,7 @@ Task<void> AssetPipeline::ProcessExistingAsset(DiscoveredAssetPair asset_pair, A
     }
 
     RegisterArtifactPaths(mount, header.guid, header.sub_assets);
+    registry_.RegisterLooseSource(header.guid, asset_path);
 
     IAssetImporter* importer = import_system_.GetImporterByName(header.importer_type);
     if (!importer)
@@ -676,6 +678,7 @@ Task<void> AssetPipeline::ProcessExistingAsset(DiscoveredAssetPair asset_pair, A
 
     RegisterArtifactPaths(mount, res.main_guid, CollectRuntimeSubGuids(res));
     RegisterEditorArtifactPaths(mount, CollectArtifactPaths(res));
+    registry_.RegisterLooseSource(res.main_guid, asset_path);
 
     if (force)
         Post(TreeCommand::Kind::Reimported, asset_path, {}, res.main_guid);
