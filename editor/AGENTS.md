@@ -294,6 +294,12 @@
   `table<string; NarrativeState>` / `TreeNodeState` и передавай `[key]`; `with_id` даёт
   уникальный ImGui ID, но не отменяет проверку call site (пример — дерево компонентов в
   `PrefabInspector.das`).
+- Это касается и «пустых» помощников раскладки: `same_line`/`separator`/`dummy` — такие же
+  виджеты со своим глобальным состоянием на call site. `same_line()` в строке списка падает
+  на второй строке, а паника внутри `child`/`window` оставляет открытым контейнер, и ImGui
+  убивает редактор на `Missing EndChild()`. Поэтому у строки своё `table<string;
+  EmptyMarkerState>` и вызов `same_line(ROW[key])`. Проверка — headless-рендер панели
+  (`tools/tests/bundle_window.das`): компиляция такую ошибку не видит.
 - **`var x : auto(T)` — параметр по значению.** Дженерик, который должен менять объект
   вызывающего, объявляется `var x : auto(T)&`; без `&` запись уходит в копию и теряется молча
   (форма Import Settings так «рисовала, но не сохраняла» ни одного поля). Это касается и
@@ -494,6 +500,9 @@
 - Кнопка **Build** берёт папку сборки из BuildSettings (`BuildManager.CurrentBuildDir`) и
   зовёт тот же `CreateBuild`, что и Create Build; сборка асинхронна, результат — в Log.
   Сначала надо сохранить: кнопка отказывает при несохранённых правках.
+- `SelectBundle` и `AddDroppedAsset` публичные не для красоты: это то, что делают клик по
+  списку и дроп, и то, чем `tools/tests/bundle_window.das` рисует панель без мыши. Панель —
+  строки, а повторный call site виджета видно только при отрисовке (см. выше).
 
 ## Transform и editor camera
 

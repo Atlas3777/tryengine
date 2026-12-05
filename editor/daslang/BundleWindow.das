@@ -67,6 +67,7 @@ var private g_issues : array<string>
 var private g_bundle_rows : table<string; ClickState>
 var private g_require_rows : table<string; ClickState>
 var private g_remove_rows : table<string; ClickState>
+var private g_same_line_rows : table<string; EmptyMarkerState>
 var private g_key_text : table<string; InputTextState>
 var private g_path_text : table<string; NarrativeState>
 var private g_issue_text : table<int; NarrativeState>
@@ -261,6 +262,7 @@ def private ClearRowStates() {
     clear(g_bundle_rows)
     clear(g_require_rows)
     clear(g_remove_rows)
+    clear(g_same_line_rows)
     clear(g_key_text)
     clear(g_path_text)
     clear(g_issue_text)
@@ -357,11 +359,7 @@ def private CreateBundle(name : string) {
         return
     }
     LoadAll()
-    for (i in range(length(g_bundles))) {
-        if (g_bundles[i].file == name) {
-            g_selected = i
-        }
-    }
+    SelectBundle(name)
     g_status = "created 'game/bundles/{name}.bundle'"
 }
 
@@ -382,6 +380,18 @@ def private BuildBundles() {
 def private HasRequire(index : int; name : string) : bool {
     for (required in g_bundles[index].requires) {
         if (required == name) {
+            return true
+        }
+    }
+    return false
+}
+
+//! Selects a bundle by its file stem. A click on the list does the same; `CreateBundle` uses it
+//! after writing the file, and the suite uses it to draw a bundle other than the first one.
+def public SelectBundle(file : string) : bool {
+    for (i in range(length(g_bundles))) {
+        if (g_bundles[i].file == file) {
+            g_selected = i
             return true
         }
     }
@@ -426,9 +436,18 @@ def private PathAlreadyListed(index : int; path : string) : bool {
     return false
 }
 
-def private AddDroppedAsset(path : string) {
+//! Adds an entry for an asset path: the drop zone calls this, and the suite calls it to build
+//! rows without a mouse. An unsupported extension or a path already in the bundle is refused
+//! with a status line, not appended twice.
+def public AddDroppedAsset(path : string) {
     if (g_selected < 0 || g_selected >= length(g_bundles)) {
         g_status = "select a bundle before dropping an asset"
+        return
+    }
+    // A glTF source is not a bundle entry: the build takes the meshes a prefab needs out of the
+    // model's artifacts. Drop the prefab instead.
+    if (ends_with(path, ".glb") || ends_with(path, ".gltf")) {
+        g_status = "'{path}' is a model: save a prefab from it and add the prefab"
         return
     }
     let kind = BundleKindOfPath(path)
@@ -481,7 +500,8 @@ def private DrawKeyRow(index : int; documents : bool; at : int) : bool {
             g_dirty = true
         }
     }
-    same_line()
+    // A widget call site runs once per frame, so a row's `same_line` needs its own state.
+    same_line(g_same_line_rows[entry_key])
     var remove_clicked = false
     with_id("bundle_remove_{entry_key}") {
         if (button(g_remove_rows[entry_key], (text = "x"))) {
@@ -499,7 +519,7 @@ def private DrawRequires(index : int) {
             continue
         }
         let name = g_bundles[i].name
-        let row_key = "{g_bundles[index].file}|req|{name}"
+        let row_key = "{g_bundles[index].file}|req|{i}"
         let checked = HasRequire(index, name)
         let marker = checked ? "[x] " : "[ ] "
         if (selectable_label(g_require_rows[row_key], "{marker}{name}", checked)) {
@@ -509,11 +529,12 @@ def private DrawRequires(index : int) {
     // A name no file declares would fail the build; it is shown so it can be removed here. The
     // removal waits for the loop: erasing shifts the indices the loop still walks.
     var missing = ""
-    for (name in g_bundles[index].requires) {
+    for (at in range(length(g_bundles[index].requires))) {
+        let name = g_bundles[index].requires[at]
         if (IsLoadedBundle(name)) {
             continue
         }
-        let row_key = "{g_bundles[index].file}|missing|{name}"
+        let row_key = "{g_bundles[index].file}|missing|{at}"
         if (selectable_label(g_require_rows[row_key], "[x] missing: {name}", true)) {
             missing = name
         }
