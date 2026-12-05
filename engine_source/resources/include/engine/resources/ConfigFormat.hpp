@@ -13,11 +13,11 @@
 
 namespace tryengine::resources {
 
-// C++-зеркало daslang-модуля tryengine/ConfigFormat. Грамматика, набор типов и
+// C++-зеркало daslang-модуля tryengine/content/ConfigFormat. Грамматика, набор типов и
 // раскладка полей должны совпадать: файл, записанный C++, читается daslang, и наоборот.
 //
 // Формат: `name: TYPE = VALUE`; объекты в `{ ... }`, массивы в `[ ... ]`, комментарии
-// `//` и `/* ... */`. Полное описание — в engine_source/daslang/ConfigFormat.das.
+// `//` и `/* ... */`. Полное описание — в engine_source/daslang/content/ConfigFormat.das.
 
 struct ConfigObject;
 struct ConfigArray;

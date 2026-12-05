@@ -35,7 +35,7 @@ public:
     void Setup(RenderGraphBuilder& builder) override;
     void Execute(RGExecuteContext& ctx) override;
 
-    //! Mirror of [cpp_layout] UiDrawCmd in tryengine/UiTypes.das.
+    //! Mirror of [cpp_layout] UiDrawCmd in tryengine/ui/UiTypes.das.
     struct UiDrawCmd {
         uint32_t kind;
         uint32_t text_id;

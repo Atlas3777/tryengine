@@ -27,7 +27,7 @@ struct TextureImportSettings {
 };
 
 //! Поля блока `settings` в .meta текстуры. Зеркало для редактора — `TextureImportSettings`
-//! в editor/daslang/ImportSettings.das: имена полей обязаны совпадать.
+//! в editor/daslang/panels/assets/ImportSettings.das: имена полей обязаны совпадать.
 template <>
 struct MetaSettingsCodec<TextureImportSettings> {
     static constexpr const char* kTypeName = "TextureImportSettings";

@@ -5,13 +5,13 @@ options persistent_heap
 options intern_strings
 options relaxed_assign = false
 
-require tryengine/Engine
-require tryengine/LiveEcs
+require tryengine/core/Engine
+require tryengine/ecs/LiveEcs
 
-require tryengine/Render
-require tryeditor/EditorUI
-require tryeditor/Editor
+require tryengine/render/Render
+require tryeditor/core/EditorUI
+require tryeditor/core/Editor
 
-require tryengine/Scene
-require tryengine/Input
+require tryengine/world/Scene
+require tryengine/core/Input
 require trygame/Game

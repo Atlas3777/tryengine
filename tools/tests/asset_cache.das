@@ -11,9 +11,9 @@ options relaxed_assign = false
 //! A kind's table is an ordinary `table<uint64; T?>`, so the check runs on a plain `int?` with
 //! a fake compile function: no files, no scene.
 
-require tryengine/AssetCache
-require tryengine/Content
-require tryengine/Log
+require tryengine/content/AssetCache
+require tryengine/content/Content
+require tryengine/core/Log
 
 struct private ProbeValue {
     value : int

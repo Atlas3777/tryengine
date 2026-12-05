@@ -6,7 +6,7 @@ options relaxed_assign = false
 //! state and the game drains it on its own frame. Covers: a request is delivered once, an
 //! empty request means "nothing pending", and a second request replaces the first.
 
-require trygame/GameState
+require trygame/core/GameState
 
 var g_failures : int
 

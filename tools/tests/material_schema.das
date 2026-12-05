@@ -1,8 +1,8 @@
 options gen2
 options relaxed_assign = false
 
-require tryengine/ConfigFormat
-require tryengine/ConfigFormatBoost
+require tryengine/content/ConfigFormat
+require tryengine/content/ConfigFormatBoost
 require strings
 
 //! The material schema that C++ writes (`BuildMaterialSchemaConfig`) has to be readable by

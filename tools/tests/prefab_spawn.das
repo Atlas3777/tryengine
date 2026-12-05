@@ -6,12 +6,12 @@ options relaxed_assign = false
 //! editor's undo relies on, and writing a live subtree back to text.
 
 require math
-require tryengine/Ecs
-require tryengine/EcsIO
-require tryengine/EcsMacros
-require tryengine/Prefab
-require tryengine/TransformSystem
-require tryengine/Types
+require tryengine/ecs/Ecs
+require tryengine/ecs/EcsIO
+require tryengine/ecs/EcsMacros
+require tryengine/world/Prefab
+require tryengine/ecs/TransformSystem
+require tryengine/ecs/Types
 
 var g_failures : int
 

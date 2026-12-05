@@ -1,14 +1,14 @@
 options gen2
 options relaxed_assign = false
 
-//! Headless check for the camera query used by game/scripts/Player.das: only a `Camera`
+//! Headless check for the camera query used by game/scripts/gameplay/Player.das: only a `Camera`
 //! without the editor-camera marker is moved. Runs without physics.
 
 require math
-require tryengine/Ecs
-require tryengine/EcsMacros
-require tryengine/TransformSystem
-require tryengine/Types
+require tryengine/ecs/Ecs
+require tryengine/ecs/EcsMacros
+require tryengine/ecs/TransformSystem
+require tryengine/ecs/Types
 
 var g_failures : int
 

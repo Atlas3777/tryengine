@@ -34,7 +34,7 @@
 * **Рендер:** Vulkan-граф `RenderGraph` (узел = pass + scope), swapchain и кадровая
   синхронизация — плюс ImGui на Vulkan backend.
 * **Scripting/ECS:** логика игры и редактора — на daslang. Компоненты (`Transform`,
-  `Camera`, `PointLight`, ...) описаны в `engine_source/daslang/Types.das`, доступ к ECS —
+  `Camera`, `PointLight`, ...) описаны в `engine_source/daslang/ecs/Types.das`, доступ к ECS —
   через макросы `create_entity`, `update_entity`, `apply_decs_template` из
   `engine_source/daslang/EcsMacro.das`.
 * **Tooling:** редактор интегрирован в общую систему через ImGui Dockspace, включая
@@ -98,7 +98,7 @@ cmake --build build-release --target das_modules -j "$(nproc)"
 
 Физика — это Jolt Physics 5.7, закреплённый через CPM и собранный в отдельном слое
 `engine_source/physics`. C++ владеет миром (`PhysicsWorld`), а в daslang уходит узкое API
-модуля `tryPhysics`. На стороне ECS физика — это компоненты `tryengine/Physics.das`:
+модуля `tryPhysics`. На стороне ECS физика — это компоненты `tryengine/physics/Physics.das`:
 `RigidBody` (motion, масса, трение, упругость, sensor) и по одному компоненту на
 примитив — `BoxCollider`, `SphereCollider`, `CapsuleCollider`, `CylinderCollider`,
 `PlaneCollider`. Размеры коллайдеров и параметры тела правятся в инспекторе и

@@ -2,13 +2,13 @@ options gen2
 options relaxed_assign = false
 
 //! A bundle document is one file read by two sides: the editor window writes it
-//! (`tryeditor/BundleWindow`) and the build packs it (`BuildSystem`). This checks the half the
+//! (`tryeditor/panels/build/BundleWindow`) and the build packs it (`BuildSystem`). This checks the half the
 //! panel owns — how a kind and a default key follow from a path, what the reader accepts and
 //! what it rejects, and that writing and reading back the same document is lossless. The
 //! build's own half (dependencies, hoisting, nested prefabs) is only reachable through a
 //! packed build, so it is not covered here.
 
-require tryeditor/BundleWindow
+require tryeditor/panels/build/BundleWindow
 
 let kUiBundle = "version: u32 = 1\nname: string = \"ui\"\nassets: AssetRef[] = [\n\t\{\n\t\tkey: string = \"ui/body.ttf\"\n\t\tpath: string = \"game/assets/fonts/body.ttf\"\n\t\}\n\t\{\n\t\tkey: string = \"ui/ui.mat\"\n\t\tpath: string = \"game/data/materials/ui.mat\"\n\t\}\n]\n"
 

@@ -38,7 +38,7 @@ EditorApp::Run / GameApp::Run        корень, его длительност
   Input.PollEvents
   Time.NewFrame
   Async.Pull
-  EngineUpdate                       [profile] в engine_source/daslang/Engine.das
+  EngineUpdate                       [profile] в engine_source/daslang/core/Engine.das
   EditorUpdate / GameUpdate          [profile] в скриптах
   Async.Submit
   Render
@@ -71,10 +71,10 @@ C++:
 - Не оборачивай в зону ожидание, которое уже названо (`Render.*`), и GPU-пассы.
 - `TRY_PROFILE_ENABLED=0` выключает всё на этапе компиляции: макрос — `((void)0)`.
 
-daslang (`tryengine/Profiling`):
+daslang (`tryengine/core/Profiling`):
 
 ```das
-require tryengine/Profiling
+require tryengine/core/Profiling
 
 [export, profile]
 def UpdateEnemies() { ... }

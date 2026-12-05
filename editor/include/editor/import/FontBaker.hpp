@@ -25,7 +25,7 @@ struct FontBakeSettings {
 };
 
 //! Поля блока `settings` в .meta шрифта. Зеркало для редактора — `FontBakeSettings`
-//! в editor/daslang/ImportSettings.das: имена полей обязаны совпадать.
+//! в editor/daslang/panels/assets/ImportSettings.das: имена полей обязаны совпадать.
 template <>
 struct MetaSettingsCodec<FontBakeSettings> {
     static constexpr const char* kTypeName = "FontBakeSettings";

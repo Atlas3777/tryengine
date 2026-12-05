@@ -7,9 +7,9 @@ options gc
 //! A script struct is a handle + methods; its data fields become separate components.
 //! Run with the project file: daslang -project project.das_project tools/tests/ecs_core.das
 
-require tryengine/Ecs
-require tryengine/EcsMacros
-require tryengine/EcsIO
+require tryengine/ecs/Ecs
+require tryengine/ecs/EcsMacros
+require tryengine/ecs/EcsIO
 
 var g_script_order : array<string>
 var g_event_order : array<string>

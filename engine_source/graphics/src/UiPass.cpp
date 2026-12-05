@@ -44,7 +44,8 @@ VkRect2D ComposeScissor(const das::float4& scissor, VkExtent2D extent) {
 }  // namespace
 
 // The pass reads the layout from daslang and the shader from Ui.slang; both are contracts.
-static_assert(sizeof(UiPass::UiDrawCmd) == 80, "UiDrawCmd must match [cpp_layout] UiDrawCmd in tryengine/UiTypes.das");
+static_assert(sizeof(UiPass::UiDrawCmd) == 80,
+              "UiDrawCmd must match [cpp_layout] UiDrawCmd in tryengine/ui/UiTypes.das");
 static_assert(offsetof(UiPass::UiDrawCmd, kind) == 0);
 static_assert(offsetof(UiPass::UiDrawCmd, text_id) == 4);
 static_assert(offsetof(UiPass::UiDrawCmd, material) == 8);

@@ -8,8 +8,8 @@ options relaxed_assign = false
 //!
 //! Run: daslang -project project.das_project tools/tests/ecs_script_field_negative.das
 
-require tryengine/Ecs
-require tryengine/EcsMacros
+require tryengine/ecs/Ecs
+require tryengine/ecs/EcsMacros
 
 [Script]
 struct S {

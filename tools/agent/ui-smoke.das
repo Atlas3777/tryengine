@@ -15,7 +15,7 @@ module UiSmoke shared public
 
 require strings
 require math
-require tryengine/Ui
+require tryengine/ui/Ui
 
 var private g_failures : int = 0
 var private g_checks : int = 0

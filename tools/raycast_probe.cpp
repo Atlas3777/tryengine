@@ -1,7 +1,7 @@
 // Headless probe for the physics raycast API.
 //
 // Builds a tiny Jolt world through the real PhysicsWorld system, then runs a daslang script
-// that calls the native tryPhysics extern the same way `tryengine/Physics` does. No window,
+// that calls the native tryPhysics extern the same way `tryengine/physics/Physics` does. No window,
 // no GPU, no editor. The script owns the assertions: closest-hit geometry, the sensor skip,
 // the ignored body, a non-normalized direction and the entity field Physics.das maps back to
 // an EntityId.
@@ -20,7 +20,7 @@ DECLARE_MODULE(Module_Physics);
 namespace {
 
 // The host side of a script generation: the probe needs the native physics module only.
-// Everything `tryengine/Physics` pulls on top of it (Profiling -> tryRenderer) is not part
+// Everything `tryengine/physics/Physics` pulls on top of it (Profiling -> tryRenderer) is not part
 // of this probe; that facade is covered by the compile gate.
 void RegisterProbeModules() {
     das::setDasRoot(DAS_ROOT_DIR);

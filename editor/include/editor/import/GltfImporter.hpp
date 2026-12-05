@@ -14,7 +14,7 @@ struct GltfImportSettings {
 };
 
 //! Поля блока `settings` в .meta модели. Зеркало для редактора — `GltfImportSettings`
-//! в editor/daslang/ImportSettings.das.
+//! в editor/daslang/panels/assets/ImportSettings.das.
 template <>
 struct MetaSettingsCodec<GltfImportSettings> {
     static constexpr const char* kTypeName = "GltfImportSettings";

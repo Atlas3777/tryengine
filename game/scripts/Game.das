@@ -5,31 +5,31 @@ options rtti = true
 module Game shared public
 
 require math
-require tryengine/AsyncTaskManager
-require tryengine/Content
-require tryengine/Engine
-require tryengine/Input
-require tryengine/Log
+require tryengine/core/AsyncTaskManager
+require tryengine/content/Content
+require tryengine/core/Engine
+require tryengine/core/Input
+require tryengine/core/Log
 // The live host only exists in the development hosts (the editor, the CLI gate and
 // the probes). The game pak is compiled without it, so these modules stay clean of
 // live: the guarded require is skipped and @live is just an unused annotation.
 require ?live_host live_host
 require ?live_host live/live_vars
-require tryengine/Loader
-require tryengine/Physics
-require tryengine/Render
-require tryengine/Profiling
-require tryengine/Scene
-require tryengine/Ui
-require trygame/GameScreens
-require trygame/GameState
-require trygame/GameTime public
-require trygame/GameUi
-require trygame/Player
-require trygame/ScreenHud
-require trygame/ScreenPause
-require trygame/ScreenShop
-require trygame/UiTheme
+require tryengine/content/Loader
+require tryengine/physics/Physics
+require tryengine/render/Render
+require tryengine/core/Profiling
+require tryengine/world/Scene
+require tryengine/ui/Ui
+require trygame/core/GameScreens
+require trygame/core/GameState
+require trygame/core/GameTime public
+require trygame/core/GameUi
+require trygame/gameplay/Player
+require trygame/screens/ScreenHud
+require trygame/screens/ScreenPause
+require trygame/screens/ScreenShop
+require trygame/ui/UiTheme
 
 
 //! A scene is applied and gameplay runs. `@live`: the world and the scene come back after a

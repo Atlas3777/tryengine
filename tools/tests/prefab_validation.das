@@ -6,11 +6,11 @@ options relaxed_assign = false
 //! kill the editor.
 
 require strings
-require tryengine/Ecs
-require tryengine/EcsIO
-require tryengine/EcsMacros
-require tryengine/TransformSystem
-require tryengine/Types
+require tryengine/ecs/Ecs
+require tryengine/ecs/EcsIO
+require tryengine/ecs/EcsMacros
+require tryengine/ecs/TransformSystem
+require tryengine/ecs/Types
 
 [Relationship]
 struct Owns {

@@ -73,7 +73,7 @@ Debug-сборка затирает Release-модуль. Отсюда прав�
 ```bash
 tools/agent/das-check.sh                      # изменённые .das
 tools/agent/das-check.sh --all                # все 26
-tools/agent/das-check.sh editor/daslang/Editor.das
+tools/agent/das-check.sh editor/daslang/core/Editor.das
 ```
 
 Внутри — одна команда на файл:
@@ -98,7 +98,7 @@ daslang -dry-run -no-lint \
 - `-load_module` всё равно нужен: нативные модули (`tryInput`, `tryRenderer`, ...)
   регистрируются дескрипторами `modules/*/.das_module`. Без него —
   `error[20605]: missing prerequisite 'tryInput'`.
-- `/opt/daslang/modules/dasLLVM` нужен, потому что `engine_source/daslang/Engine.das`
+- `/opt/daslang/modules/dasLLVM` нужен, потому что `engine_source/daslang/core/Engine.das`
   требует `daslib/just_in_time`; без модуля LLVM симуляция падает с
   `LLVM JIT: the emitter module llvm/daslib/llvm_macro did not load`.
 - `-dry-run` компилирует и **симулирует** (строже, чем `-compile-only`), но не выполняет.

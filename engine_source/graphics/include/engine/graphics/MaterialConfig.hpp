@@ -15,7 +15,7 @@ namespace tryengine::graphics {
 // динамические: их имена и типы задаёт рефлексия Slang, поэтому C++ не знает конкретный
 // набор параметров (albedo_color, roughness, ...) и не должен его знать.
 //
-// C++-зеркало daslang-структуры `MaterialConfig` из editor/daslang/Material.das:
+// C++-зеркало daslang-структуры `MaterialConfig` из editor/daslang/panels/assets/Material.das:
 // обе стороны пишут один и тот же ConfigFormat.
 struct MaterialConfig {
     eastl::string name;

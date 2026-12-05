@@ -8,7 +8,7 @@ options relaxed_assign = false
 //! array must be skipped by both paths.
 
 require strings
-require tryengine/ConfigFormat
+require tryengine/content/ConfigFormat
 
 var g_failures : int
 

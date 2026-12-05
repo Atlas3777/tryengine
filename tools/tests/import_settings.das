@@ -2,7 +2,7 @@ options gen2
 options relaxed_assign = false
 options gc
 
-require tryeditor/ImportSettings
+require tryeditor/panels/assets/ImportSettings
 require TryEditor
 require daslib/strings_boost
 require daslib/enum_trait

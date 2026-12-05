@@ -6,11 +6,11 @@ options relaxed_assign = false
 //! clipboard is a template like everything else.
 
 require math
-require tryengine/Ecs
-require tryengine/EcsMacros
-require tryengine/TransformSystem
-require tryengine/Types
-require tryeditor/UndoRedo
+require tryengine/ecs/Ecs
+require tryengine/ecs/EcsMacros
+require tryengine/ecs/TransformSystem
+require tryengine/ecs/Types
+require tryeditor/panels/scene/UndoRedo
 
 var g_failures : int
 

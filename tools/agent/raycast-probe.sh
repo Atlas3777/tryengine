@@ -6,7 +6,7 @@
 # Builds a tiny Jolt world through the real PhysicsWorld system and runs a daslang script
 # against the native tryPhysics extern, so a pass means the query, the sensor/ignore filters
 # and the RaycastHit binding all work without a window, a GPU or the editor. The facade in
-# `tryengine/Physics` is compiled by the daslang gate; this probe covers the layer under it.
+# `tryengine/physics/Physics` is compiled by the daslang gate; this probe covers the layer under it.
 set -euo pipefail
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/env.sh"
 

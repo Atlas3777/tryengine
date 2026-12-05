@@ -68,7 +68,7 @@
   `0xFFFFFFFEu` — «не материал для меша» (UI, debug-проходы). `ShaderCompilerSystem`
   разбирает объявление, `ShaderReflectionData::required_attributes` едет в `.tshd`, а
   `BuildMaterialSchemaConfig` кладёт маску в схему материала. Редактор сравнивает её с
-  `Mesh::attribute_flags` и предлагает только совместимые `.mat` (`tryeditor/MaterialCompat`).
+  `Mesh::attribute_flags` и предлагает только совместимые `.mat` (`tryeditor/panels/assets/MaterialCompat`).
 - JSON-варианта материала нет: `MaterialLoader` разбирает только `MaterialConfig`, а
   glTF-импортёр пишет суб-ассеты тем же `WriteMaterialConfig`. Меняется содержимое
   артефактов — поднимай `GltfImporter::GetVersion()`, иначе старые JSON-артефакты
@@ -88,7 +88,7 @@
   `string`. Вернуть C++-объект `das::string` нельзя: его тип для скрипта — handled
   `das_string`, а `cast_res<das::string>` в ABI биндинга нет. Пока шейдер не загружен,
   функция отдаёт `null`.
-- Панель — `editor/daslang/Material.das`. Стартует пустой: материал открывается выбором
+- Панель — `editor/daslang/panels/assets/Material.das`. Стартует пустой: материал открывается выбором
   `.mat` в Asset Browser (`AssetSelection::serial` растёт на каждый клик, поэтому повторный
   выбор того же файла — тоже событие), кнопкой **New...** или галкой Follow selection.
   Follow selection следует за выделением: материал сущности — это оверрайд
@@ -152,15 +152,15 @@
   (`engine`/`game`/`content`/`data`/`engine_shaders`/`game_shaders`), а не подпапка; `ext`
   фильтрует всё дерево домена,
   поэтому сцены и префабы ищутся по всему `content`. Точка в `ext` необязательна:
-  `data:mat` и `data:.mat` — одно и то же. Разбор аннотации — `tryengine/AssetKind`
-  (`ParseAssetField` -> `AssetFieldInfo`), сам список — `tryeditor/AssetPicker`, который
+  `data:mat` и `data:.mat` — одно и то же. Разбор аннотации — `tryengine/content/AssetKind`
+  (`ParseAssetField` -> `AssetFieldInfo`), сам список — `tryeditor/panels/assets/AssetPicker`, который
   рисует input с кнопкой `...`. Отдельного реестра видов и привязки «имя компонента ->
   kind» нет; malformed-аннотация выводится текстом вместо виджета. Picker принимает
   несколько доменов (`domains`) и несколько расширений (`ext_keys`), поэтому текстуры
   ищутся сразу в game и engine; `AssetPickerSelectionGuid` отдаёт guid импортируемого
   ассета.
 - Обёрток-структур (`MaterialRef`, `SceneRef`, `PrefabRef`) больше нет: ссылка на ассет —
-  это id. `model.material` (`tryengine/Types`) — `uint64`, uid авторитетного `.mat`,
+  это id. `model.material` (`tryengine/ecs/Types`) — `uint64`, uid авторитетного `.mat`,
   ноль означает материал по умолчанию из артефакта меша. Поле помечено `@asset = "data:mat"`,
   и инспектор рисует для `uint64`-поля picker с подписью пути (число руками не набирается).
 - Обход дерева — `FileSystemUtils.ForEachFile(domain, ext_key)`, ключ расширения даёт
@@ -176,8 +176,8 @@
 
 ## Undo/redo, удаление и копирование сущностей
 
-- История — `editor/daslang/UndoRedo.das`, привязка к выделению и горячие клавиши —
-  `editor/daslang/EditorCommands.das`. Операция одна из трёх: правка компонентов одной
+- История — `editor/daslang/panels/scene/UndoRedo.das`, привязка к выделению и горячие клавиши —
+  `editor/daslang/core/EditorCommands.das`. Операция одна из трёх: правка компонентов одной
   сущности, создание поддерева, удаление поддерева; `Undo`/`Redo` возвращают eid, на который
   команда переводит выделение (или `INVALID_ENTITY_ID`), потому что сама история про
   `selected_eid` ничего не знает и `Hierarchy` не требует.
@@ -200,7 +200,7 @@
   `ProcessGizmoHotkeys` не реагирует на клавиши с модификаторами, иначе Ctrl+V переключал бы
   `Scale With Distance`.
 - **Eid при восстановлении удаления.** `Prefab::SpawnPrefabTemplateIds` (новый вход в
-  `tryengine/Prefab`) отдаёт созданные id в порядке узлов текста; по нему старая пара
+  `tryengine/world/Prefab`) отдаёт созданные id в порядке узлов текста; по нему старая пара
   «узел → eid» переписывается в `g_alias`, и все более ранние записи истории попадают уже в
   новую сущность через `ResolveEid`. Тот же приём возвращает корень под прежнего родителя и в
   прежнее место списка детей; позиция корня в тексте обнулена (так пишется префаб), поэтому
@@ -228,7 +228,7 @@
 
 - Редактор работает на `persistent_heap` с `options gc` (`EntryPoint.das`), но сборщик
   нужно явно запускать: `EditorApp::Run` после `EditorUpdate` зовёт
-  `EngineCollectGarbage` (`engine_source/daslang/Engine.das`). Он сам ставит
+  `EngineCollectGarbage` (`engine_source/daslang/core/Engine.das`). Он сам ставит
   `gc_dummy`-корни (`MarkGcRoots`), вызывает `heap_collect_if_needed` и снимает корни
   через `decs::after_gc`. Строки и массивы компонентов лежат в сырой памяти архетипов,
   и без этих корней GC их не видит. `MarkGcRoots` берёт **только те компоненты, которые
@@ -274,7 +274,7 @@
 
 ## Панели ImGui (daslang)
 
-- Панели рисует `DrawEditor` (`editor/daslang/EditorUI.das`): одна функция на панель, свой
+- Панели рисует `DrawEditor` (`editor/daslang/core/EditorUI.das`): одна функция на панель, свой
   `window(WIN_ID, (text = "...", ...))` внутри. Новую панель добавляй вызовом из `DrawEditor`,
   а не вложенным окном в чужую панель: z-порядок и парность `Begin`/`End` держатся на стеке
   окон, и вложенное окно работает только по совпадению.
@@ -322,7 +322,7 @@
 
 ## Журнал (окно Log)
 
-- Панель — `editor/daslang/LogWindow.das`; данные берёт `tryengine/Log` из
+- Панель — `editor/daslang/panels/debug/LogWindow.das`; данные берёт `tryengine/core/Log` из
   `core::LogHistory` (два кольца на 4096 записей), куда пишут и C++, и скрипты. Отдельного
   списка строк в скрипте нет: скрипт читает готовое отфильтрованное представление.
 - Колец два: `Session` — весь запуск, `Play` — текущая игровая сессия. Sink пишет в оба,
@@ -360,7 +360,7 @@
 
 - Открытие сцены, дроп префаба и предпросмотр зависимостей билда — это одно и то же:
   «инвалидировать запись кеша → `LoaderRequest` → `await(Loader::Load(request))` →
-  синхронное применение». Обёртка живёт в `editor/daslang/EditorContent.das`
+  синхронное применение». Обёртка живёт в `editor/daslang/core/EditorContent.das`
   (`OpenScene`, `SpawnPrefab`, `ReleaseFailedLoad`), чтобы редактор не заводил второй
   читатель и не повторял разбор путей.
 - Пути здесь редакторские: абсолютный из диалога, репозиторный `game/...` из дерева
@@ -387,7 +387,7 @@
   поэтому `AssetPipeline` регистрирует их как `PathId(путь)` (`RegisterEditorArtifactPaths`)
   из `res.artifacts`/штампа импорта, в том числе на старте без реимпорта. Без этой
   регистрации `Assets::RequestText` не находит путь и префаб-артефакт не спавнится.
-- `tryengine/Prefab.das` — единственный парсер/спавнер префаба. В файле нет `eid`,
+- `tryengine/world/Prefab.das` — единственный парсер/спавнер префаба. В файле нет `eid`,
   `relationship` и других runtime-компонентов: хранятся только `localId` и `parentLocalId`
   у узлов с родителем (корень поля не пишет), а `first_child`/`prev`/`next` выводятся из
   порядка массива. Проверяются один корень,
@@ -409,8 +409,8 @@
   `GetModelPrefabArtifactPath` (путь к `artifacts/editor/<guid>/11`, домена `content` у него
   нет — это репозиторный путь, который загрузчик резолвит как любой другой). Точка спавна — луч
   камеры редактора до плоскости `Z=0`; при взгляде выше горизонта — точка перед камерой.
-- Кеш префабов живёт в `tryengine/AssetCache.das` (типизированная таблица `PrefabTemplate`
-  в `tryengine/Prefab.das`), а не в C++ `ResourceManager`: префаб нужен DECS в daslang, у
+- Кеш префабов живёт в `tryengine/content/AssetCache.das` (типизированная таблица `PrefabTemplate`
+  в `tryengine/world/Prefab.das`), а не в C++ `ResourceManager`: префаб нужен DECS в daslang, у
   content-файлов нет guid в игре, а `spawn` синхронный. На диске файл остаётся
   ConfigFormat-текстом; в памяти лежит `PrefabTemplate` — узлы `PrefabNode` с parent/sibling
   индексами, авторской локальной позицией и готовым `ComponentMap`, поэтому повторный спавн
@@ -442,7 +442,7 @@
   `Prefab::SavePrefabFromEntity` пишет текст
   через `FileReader::WriteFile` (файловый менеджер сам создаёт папки), сразу кладёт его в
   кеш и обновляет дерево ассетов.
-- `editor/daslang/PrefabInspector.das` выключен: панель обходила CF-дерево префаба, а его
+- `editor/daslang/panels/scene/PrefabInspector.das` выключен: панель обходила CF-дерево префаба, а его
   больше нет (компилированный префаб хранит готовые компоненты), и её модель
   взаимодействия всё равно требует переделки. Файл оставлен заглушкой, панели нет в меню
   Window. Спавн идёт через drag&drop из Asset Browser (запрос в загрузчик + синхронный
@@ -461,7 +461,7 @@
 - `game_client` не прогревает контент: `GameApp::Init` только монтирует паки и грузит
   `script_pak`, а `GameStart` собирает `LoaderRequest` и запускает
   `StartTask(Loader::Load(request, @@OnLoaded))`. Задача читает документы бандлов
-  через `tryengine/Assets`; когда всё готово, `OnLoaded` синхронно применяет сцену из
+  через `tryengine/content/Assets`; когда всё готово, `OnLoaded` синхронно применяет сцену из
   `AssetCache` и спавнит префабы. В редакторе Play тот же путь: loose-файл читается тем
   же API. `PlayMode.BeginPlay` до `GameStart` снимает снимок (DECS-heap, `SceneState`,
   выделение), а `EndPlay` делает `Loader::Abort` и возвращает снимок, включая
@@ -470,7 +470,7 @@
   **обнуляет сырые указатели**: `mesh`/`material` остаются в архетипе со значением null.
   Поэтому после `mem_archive_load` и `EcsApplyRegistry` (он возвращает в свежую кучу
   объявленные типы компонентов, которые `decs::restart` стирает) `Model::ReapplyPointers()`
-  зовут `PlayMode.EndPlay` и `tryengine/LiveEcs` (hot reload: он же делает `restart` и
+  зовут `PlayMode.EndPlay` и `tryengine/ecs/LiveEcs` (hot reload: он же делает `restart` и
   `EcsApplyRegistry`). `ReapplyPointers` заново
   резолвит авторский `model` каждой сущности в указатели (ресурсы к этому моменту
   резидентны) и сбрасывает кеш `ApplyToEntity`. Без этого все модели после Stop невидимы,
@@ -478,10 +478,10 @@
 
 ## Окно Bundles
 
-- Панель — `editor/daslang/BundleWindow.das`, вызов из `DrawEditor` рядом с Build Manager,
+- Панель — `editor/daslang/panels/build/BundleWindow.das`, вызов из `DrawEditor` рядом с Build Manager,
   пункт меню Window → Bundles. Это **единственный писатель** `game/bundles/*.bundle`:
   сборка (`BuildSystem`) и Play только читают эти файлы, поэтому окно держит свой reader и
-  writer (через `tryengine/ConfigFormat` + `from_CF`), а валидатор зависимостей остаётся в
+  writer (через `tryengine/content/ConfigFormat` + `from_CF`), а валидатор зависимостей остаётся в
   сборке. Версия формата — 1 с обеих сторон; меняешь её — меняешь обе.
 - Источник данных — C++ (`BuildSystem::ListBundles`/`ReadBundleText`/`WriteBundleText`,
   экстерны `list_bundles`/`read_bundle_text`/`write_bundle_text`/`bundle_uid_conflicts`).
@@ -514,7 +514,7 @@
   с identity-дефолтами. Его правит Inspector и сохраняет сцена; `default<Transform>`
   больше не даёт нулевой scale. `_world` — производный компонент **того же типа**
   `Transform`, объявленный как `%ecs~("_world", type<Transform>, hidden = true,
-  transient = true) %%`: `tryengine/TransformSystem` разворачивает Relationship-иерархию
+  transient = true) %%`: `tryengine/ecs/TransformSystem` разворачивает Relationship-иерархию
   каждый кадр, его читает `Render.das`. Второй структуры под мировую позу нет — поля те же,
   поэтому и композиция одна. `_world` не сохраняется и не виден в Inspector, но остаётся
   зарегистрированным типом, который проверяет валидация архетипов.
@@ -523,7 +523,7 @@
   и молча не находит ни одной сущности. Для шаблонов (`camera : Camera`) имя не важно: они
   разворачиваются по префиксу. Опечатка в имени запроса не диагностируется: валидация
   проверяет архетипы (создание компонента), а не текст `query`, — проверяй имена.
-- `UpdateWorldTransforms` вызывает `EngineUpdate` (то есть `engine_source/daslang/Engine.das`)
+- `UpdateWorldTransforms` вызывает `EngineUpdate` (то есть `engine_source/daslang/core/Engine.das`)
   до того, как кадр дойдёт до `EditorUpdate`/`GameUpdate` и `Render`; это единственное место,
   где считается иерархия. Меняешь сцену из скрипта — правь `transform`, не `_world`.
 - **Проход никогда не добавляет `_world`.** Добавление компонента переводит сущность в
@@ -583,7 +583,7 @@
 - Отрисовка и ввод разделены намеренно. `GizmoPass` (`editor/src/render/GizmoPass.cpp`,
   шейдер `engine_content/shaders/Gizmo.slang`) строит треугольники стрелок,
   плоскостей и колец на CPU и рисует их поверх `SceneColor` без depth-теста; мышь он не
-  читает. `editor/daslang/Gizmo.das` владеет режимом/пространством, экранно-постоянным
+  читает. `editor/daslang/panels/scene/Gizmo.das` владеет режимом/пространством, экранно-постоянным
   размером, аналитическим picking'ом и драгом. Picking идёт по точным формам ручек в
   локальном пространстве гизмо: те же константы (`AXIS_HIT_RADIUS`, `RING_RADIUS`,
   `PLANE_HIT_LOW/HIGH`) продублированы в `GizmoPass.cpp`, поэтому меняешь форму — меняй
@@ -681,7 +681,7 @@
   Имена полей, типы и значения по умолчанию обязаны совпадать: поле, добавленное в C++,
   появляется в форме только после правки зеркала, а сохранение из формы пишет только
   известные ей поля.
-- Панель **Import Settings** (`editor/daslang/AssetSettings.das`) раскладывает
+- Панель **Import Settings** (`editor/daslang/panels/assets/AssetSettings.das`) раскладывает
   `settings` на поля по структуре (`apply` + аннотации `@caption`, `@choices`,
   `@multiline`), а не показывает сырой текст. Идентичность (`guid`, `importer_type`,
   `sub_assets`) только читается: на guid ссылаются материалы, сцены и пак. Сохранение
@@ -691,7 +691,7 @@
   сбрасывает ресурс и зависимые материалы; скрипты узнают об этом по
   `AssetReimportGeneration`. Форма рисуется и проверяется без GUI тестом
   `tools/tests/import_settings.das` (headless ImGui).
-- Перед формой панель рисует превью выбранного файла (`editor/daslang/AssetPreview.das`):
+- Перед формой панель рисует превью выбранного файла (`editor/daslang/panels/assets/AssetPreview.das`):
   картинку у текстуры и шрифта (у шрифта — SDF-атлас), начало исходника у шейдера,
   материала, сцены, префаба и бандла, подсказку про вьюпорт у модели. Превью — это
   **импортированный** ресурс, а не пере-запекание: при несохранённых настройках видно
@@ -720,7 +720,7 @@
 
 ## ProBuilder: расстановка примитивов
 
-- Панель — `editor/daslang/ProBuilder.das`. Инструмент — режим вьюпорта: `B` включает/выключает,
+- Панель — `editor/daslang/panels/scene/ProBuilder.das`. Инструмент — режим вьюпорта: `B` включает/выключает,
   `Esc` снимает; в Play он принудительно выключается из `EditorUpdate`.
 - **Размер коробки не в `Transform.scale`.** Unit-куб `game/data/meshes/unit_box.mesh`
   (MeshBinary v4, 24 вершины, 36 индексов, позиции в `[-0.5, 0.5]`) масштабируется

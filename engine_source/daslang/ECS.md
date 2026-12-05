@@ -1,8 +1,8 @@
 # ECS — дизайн интерфейса (v3, реализация в движке)
 
-Статус: **внедрено в движок**. Модули — `engine_source/daslang/Ecs.das` (`tryengine/Ecs`,
-хранилище), `EcsMacros.das` (`tryengine/EcsMacros`: `[Component]`, `[Script]`, `[Relationship]`,
-`query`, `[system]`, каталог компонентов) и `EcsIO.das` (`tryengine/EcsIO`: текст сцен и
+Статус: **внедрено в движок**. Модули — `engine_source/daslang/ecs/Ecs.das` (`tryengine/ecs/Ecs`,
+хранилище), `EcsMacros.das` (`tryengine/ecs/EcsMacros`: `[Component]`, `[Script]`, `[Relationship]`,
+`query`, `[system]`, каталог компонентов) и `EcsIO.das` (`tryengine/ecs/EcsIO`: текст сцен и
 префабов). Типизированные архетипы, `Entity = index + generation` (надгробие — смена
 поколения), скрипт — handle + методы, **каждое поле скрипта — отдельный компонент**, а
 `self.field` не компилируется. `[reads]`/`[writes]` — заглушки для будущего планировщика.
@@ -374,7 +374,7 @@ let s = ecs_stats()
 
 Поэтому `IsA`/`Prefab`/`OnInstantiate` остаются экспериментом (проверка, что данные
 переезжают и скрипты attach'атся), но **не** направлением контента: префаб в движке —
-это `tryengine/Prefab` + `EntitySet` (скомпилированные байты + скрипты), а не runtime
+это `tryengine/world/Prefab` + `EntitySet` (скомпилированные байты + скрипты), а не runtime
 `(IsA, base)`. `inherit` не развиваем: shared-состояние — это `uses`, per-instance —
 копия при спавне. `ChildOf` остаётся, потому что это данные (трансформ-иерархия, UI).
 
@@ -1618,7 +1618,7 @@ GC-типов.
 5. `query() $(transform : Transform)` по именам → `[system]` с типизированными аргументами.
 6. `transform` и `_world` одного типа → два типа (`Transform`, `WorldTransform`) или
    отношение: один компонент на тип.
-7. Переход поэтапный: `engine_source/daslang` → адаптер `tryengine/Ecs` → удаление DECS.
+7. Переход поэтапный: `engine_source/daslang` → адаптер `tryengine/ecs/Ecs` → удаление DECS.
 
 ---
 

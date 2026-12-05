@@ -1,7 +1,7 @@
 options gen2
 options relaxed_assign = false
 
-//! Engine log from a script: `tryengine/Log` writes through the same Logger as C++, and the
+//! Engine log from a script: `tryengine/core/Log` writes through the same Logger as C++, and the
 //! ring view the editor's Log window draws answers the filter by level and by category. The
 //! play ring is opened and closed here too: it is dropped on Stop while the session ring
 //! keeps the whole run.
@@ -9,7 +9,7 @@ options relaxed_assign = false
 //! The probe covers the C++ side and the file sink; this test covers what scripts can do:
 //! write to the shared log, read it back through the filtered view, and clear the ring.
 
-require tryengine/Log
+require tryengine/core/Log
 
 var g_failures : int = 0
 

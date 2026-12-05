@@ -489,7 +489,7 @@ void ApplyUpAxis(ModelAssetMap& map, GltfUpAxis axis) {
 // ---------------------------------------------------------------------------
 
 constexpr uint32_t kPrefabRootParent = 0xFFFFFFFFu;
-// Должно совпадать с `PREFAB_VERSION` в `engine_source/daslang/Prefab.das`.
+// Должно совпадать с `PREFAB_VERSION` в `engine_source/daslang/world/Prefab.das`.
 // В 6 узлы несут `model` (гид меша плюс оверрайд материала) вместо `meshGuid`/`materialRef`.
 constexpr uint32_t kPrefabVersion = 7u;
 

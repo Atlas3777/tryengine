@@ -6,10 +6,10 @@ options gc
 //! snapshot and GC side tables (string/array components) restored from their chunks. This is
 //! the Play/Stop and hot-reload path.
 
-require tryengine/Ecs
-require tryengine/EcsMacros
-require tryengine/TransformSystem
-require tryengine/Types
+require tryengine/ecs/Ecs
+require tryengine/ecs/EcsMacros
+require tryengine/ecs/TransformSystem
+require tryengine/ecs/Types
 
 var g_failures : int
 

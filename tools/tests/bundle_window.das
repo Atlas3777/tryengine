@@ -12,7 +12,7 @@ options relaxed_assign = false
 //! Rows arrive the way the mouse makes them: `SelectBundle` (what a click on the list does)
 //! and `AddDroppedAsset` (what dropping an asset from the Asset Browser does).
 
-require tryeditor/BundleWindow
+require tryeditor/panels/build/BundleWindow
 
 require imgui
 require imgui_app_headless

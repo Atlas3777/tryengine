@@ -8,11 +8,11 @@ options relaxed_assign = false
 //! registry or the prefab cache.
 
 require strings
-require tryengine/Ecs
-require tryengine/EcsIO
-require tryengine/EcsMacros
-require tryengine/TransformSystem
-require tryengine/Types
+require tryengine/ecs/Ecs
+require tryengine/ecs/EcsIO
+require tryengine/ecs/EcsMacros
+require tryengine/ecs/TransformSystem
+require tryengine/ecs/Types
 
 [Component(hidden, transient)]
 struct Instance {

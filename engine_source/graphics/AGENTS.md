@@ -40,7 +40,7 @@
 
 ## Мост со скриптами
 
-- `engine_source/daslang/Render.das` описывает `[cpp_layout] struct DrawCall` и
+- `engine_source/daslang/render/Render.das` описывает `[cpp_layout] struct DrawCall` и
   `struct CameraC`. C++-зеркала: `DaslangDrawCall` в `OpaquePass.cpp` и `CameraData`
   в `RenderCommon.hpp` (`CameraC` = 140 байт). Меняешь поля в `.das` — обнови зеркало
   и `static_assert`.
@@ -59,12 +59,12 @@
 
 ## Модель и загрузка ресурсов
 
-- Компонент `model` (`ModelRender` в `tryengine/Types`) — единственная авторская форма
+- Компонент `model` (`ModelRender` в `tryengine/ecs/Types`) — единственная авторская форма
   внешности: `mesh` (гид примитива) и `material` (`uint64` — uid авторитетного `.mat`, поле помечено
   `@asset = "data:mat"`).
   Пустой путь означает «материал по умолчанию из артефакта меша»; `guid:` в этом поле
   запрещён, производный материал достигается через дефолт.
-- Указатели `mesh`/`material` — два runtime-компонента, их пишет `tryengine/Model` при
+- Указатели `mesh`/`material` — два runtime-компонента, их пишет `tryengine/render/Model` при
   создании сущности (`Prefab::Spawn`, `Scene::Load` вливают их в архетип сразу) или
   редактор (`Model::ApplyToEntity`). Render их только читает: в кадре ничего не грузится.
 - Готовность — обязанность загрузчика: `Loader::Load` ждёт меши, затем добирает материалы
@@ -73,7 +73,7 @@
   Нерезидентная модель — ошибка спавна/загрузки, а не pop-in.
 - `get_render_obj` требует компонент `model` и пропускает сущности с null
   `mesh`/`material`: снятый `model` прекращает рисование даже при старых указателях.
-- `meshScale` (`MeshScale` в `tryengine/Types`) — авторский масштаб меша поверх
+- `meshScale` (`MeshScale` в `tryengine/ecs/Types`) — авторский масштаб меша поверх
   `Transform.scale`. Матрица draw call'а = `_world` TRS, умноженный на `meshScale.scale`;
   `meshScale` виден и редактируется в Инспекторе и сохраняется в сцене. `get_render_obj`
   разложен на два `query`: с компонентом (`meshScale`) и `REQUIRE_NOT(meshScale)` для
@@ -93,7 +93,7 @@
   albedo).
 - Раскладка UBO берётся из рефлексии Slang; в `.mat` поле `type` — тип хранения
   (`u64` у текстур), а `kind` — `uniform` или `texture`. C++-сторона — `MaterialConfig`,
-  редакторская — `editor/daslang/Material.das`.
+  редакторская — `editor/daslang/panels/assets/Material.das`.
 - `ShaderReflectionData::required_attributes` — маска `MeshAttributeFlags`, которую читает
   вершинная стадия (`MESH_ATTRIBUTES` в исходнике шейдера). Она едет в `.tshd` рядом с
   биндингами, `BuildMaterialSchemaConfig` кладёт её в схему материала как `attributes:
@@ -285,7 +285,7 @@
   top=Phase.A:598.0,...`. Корень кадра в `top` не попадает (он всегда занимает всё окно),
   прирост считается по `total_ms` зон за окно, имена без пробелов и запятых — строка
   остаётся разборчивой скриптом.
-- Панель — `editor/daslang/ProfilerWindow.das`: слайдер всего захвата в самом верху, общий
+- Панель — `editor/daslang/panels/debug/ProfilerWindow.das`: слайдер всего захвата в самом верху, общий
   таймлайн (полоса на вызов, длина = длительность, дорожки по `depth`, зум по `Ctrl`+колесо и
   кнопками, панорамирование перетаскиванием), дерево вызовов закреплённого кадра и блок
   выделенного вызова. Обзорные вещи живут в отдельных окнах, которые рисует тот же
@@ -386,7 +386,7 @@
   `DrawEditor` и панели редактора через `[profile]`, `GameUpdate`. Без этого дерево
   выродится в один корень, а время кадра будет «теряться» между детьми корня.
 - Скрипты инструментируются макросом `[profile]` / `[profile(name = "...")]` из
-  `tryengine/Profiling`. Две аннотации в daslang нельзя писать двумя строками — только
+  `tryengine/core/Profiling`. Две аннотации в daslang нельзя писать двумя строками — только
   `[export, profile]`. При выключенном C++-профайлере `apply` макроса не трогает тело, и в
   скрипте не остаётся вызовов.
 - Язык `.das` — только английский (см. корневой `AGENTS.md` §7).

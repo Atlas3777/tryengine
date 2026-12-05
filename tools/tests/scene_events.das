@@ -5,7 +5,7 @@ options relaxed_assign = false
 //! set, and a listener registered before the load sees it. The editor uses the same event to
 //! spawn its camera after every load.
 
-require tryengine/Scene
+require tryengine/world/Scene
 require strings
 
 var g_failures : int

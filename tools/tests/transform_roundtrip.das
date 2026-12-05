@@ -7,11 +7,11 @@ options relaxed_assign = false
 
 require math
 require strings
-require tryengine/Ecs
-require tryengine/EcsIO
-require tryengine/EcsMacros
-require tryengine/TransformSystem
-require tryengine/Types
+require tryengine/ecs/Ecs
+require tryengine/ecs/EcsIO
+require tryengine/ecs/EcsMacros
+require tryengine/ecs/TransformSystem
+require tryengine/ecs/Types
 
 var g_failures : int
 

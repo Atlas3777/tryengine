@@ -18,7 +18,7 @@ description: 'Мост C++ ↔ daslang в tryengine: DECLARE_MODULE/PULL_MODULE,
    `PULL_MODULE(...)` — статически слинкованные модули.
 3. `daslang` CLI и подсветка в редакторе берут те же модули из `modules/<имя>/*.shared_module`
    через дескриптор `.das_module`.
-4. `.das`-файлы движка оборачивают C++ API: `require tryengine/Engine`, `tryengine/Render` и т.д.
+4. `.das`-файлы движка оборачивают C++ API: `require tryengine/core/Engine`, `tryengine/render/Render` и т.д.
 
 Важно: `DECLARE_MODULE` и функции регистрации должны быть в **глобальном** namespace,
 иначе `NEED_ALL_DEFAULT_MODULES` не найдёт символы:
@@ -41,7 +41,7 @@ description: 'Мост C++ ↔ daslang в tryengine: DECLARE_MODULE/PULL_MODULE,
 
 ## Точки входа и вызовы
 
-- Редактор грузит `./editor/daslang/EntryPoint.das`; тот требует `tryeditor/EditorUI`,
+- Редактор грузит `./editor/daslang/EntryPoint.das`; тот требует `tryeditor/core/EditorUI`,
   `trygame/Game` и т.д. То есть при старте редактора компилируется и игра.
 - Игра грузит `./game/scripts/Game.das` **из `script_pak`**, а не с диска.
 - C++ вызывает функции по имени: `EngineStart`, `GameStart`, `EngineUpdate`, `GameUpdate`
@@ -89,7 +89,7 @@ DECS (`daslib/decs`) — **единственная ECS проекта**. EnTT �
 `apply_decs_template`, `EcsRegister` и **единственный** способ объявить компонент —
 reader-макрос `%ecs`. Возможность *типа* быть записанным — отдельная аннотация
 `[DecsSerializable]` на структуре одного значения (`tryengine/Serializable`): она
-регистрирует ConfigFormat adder и writer. Типы компонентов приходят из `tryengine/Types`:
+регистрирует ConfigFormat adder и writer. Типы компонентов приходят из `tryengine/ecs/Types`:
 
 - `Types.das` — структура `Transform` (она же компонент `_world` — мировая поза того же
   типа), `Relationship`,
@@ -118,7 +118,7 @@ reader-макрос `%ecs`. Возможность *типа* быть запи�
 - Одиночной структуре, которая не `transient`, нужен `[DecsSerializable]` — иначе
   `EcsValidateRegistry` в `EngineStart` напечатает `[ECS ERROR]` про отсутствующий writer.
   Модулю с такой структурой нужны свои `require tryengine/Serializable` и
-  `require tryengine/ConfigFormatBoost`; объявляющему компонент — `require
+  `require tryengine/content/ConfigFormatBoost`; объявляющему компонент — `require
   tryengine/EcsMacro` (require не транзитивен).
 - Тип из объявления попадает в `decsState.componentTypeCheck`, поэтому компонент с тем же
   именем, но другим типом паникует при создании сущности. Новые архетипы раз в кадр

@@ -7,8 +7,8 @@ options gc
 //! not a presence check per row, so a query and a typed [system] both use the same decorator.
 //! Run with the project file: daslang -project project.das_project tools/tests/ecs_query_filter.das
 
-require tryengine/Ecs
-require tryengine/EcsMacros
+require tryengine/ecs/Ecs
+require tryengine/ecs/EcsMacros
 
 [Component]
 struct Pos {

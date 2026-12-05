@@ -2,7 +2,7 @@ options gen2
 options relaxed_assign = false
 options gc
 
-require tryeditor/AssetPreview
+require tryeditor/panels/assets/AssetPreview
 require TryEditor
 
 require imgui

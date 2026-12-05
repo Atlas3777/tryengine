@@ -53,7 +53,7 @@ options relaxed_assign = false
 
 require live_host
 require live/live_vars
-require tryengine/Time
+require tryengine/core/Time
 
 var @live counter = 0
 var @live title = "cold"

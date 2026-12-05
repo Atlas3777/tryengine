@@ -10,14 +10,14 @@ Retained UI на daslang: узлы (виджеты) живут между кад
 
 | Слой | Где | Отвечает за |
 | --- | --- | --- |
-| Виджеты | `engine_source/daslang/Ui.das` | `Panel`, `Label`, `Button`, `Slider`, ...; id, layout, hit-test, состояния, команды |
-| Типы | `engine_source/daslang/UiTypes.das` | `UiStyle`, `UiLayout`, `UiTheme`, `UiButtonTemplate`, `UiDrawCmd`, easing и цвета |
-| Тема игры | `game/scripts/UiTheme.das` | цвета, размеры, шаблоны кнопок, имена звуков — «как выглядит» |
-| Составные виджеты игры | `game/scripts/UiWidgets.das` | повторяющиеся пары/группы виджетов: `StatRow`, `MeterRow` |
+| Виджеты | `engine_source/daslang/ui/Ui.das` | `Panel`, `Label`, `Button`, `Slider`, ...; id, layout, hit-test, состояния, команды |
+| Типы | `engine_source/daslang/ui/UiTypes.das` | `UiStyle`, `UiLayout`, `UiTheme`, `UiButtonTemplate`, `UiDrawCmd`, easing и цвета |
+| Тема игры | `game/scripts/ui/UiTheme.das` | цвета, размеры, шаблоны кнопок, имена звуков — «как выглядит» |
+| Составные виджеты игры | `game/scripts/ui/UiWidgets.das` | повторяющиеся пары/группы виджетов: `StatRow`, `MeterRow` |
 | Экраны игры | `game/scripts/Screen*.das` | по файлу на экран (`main_menu`, `hud`, `pause`, `shop`): `Draw()`, «что и где стоит» |
-| Навигация | `game/scripts/GameScreens.das` | стек `ScreenRef` и политика поверх него (никогда не пустой) |
-| Boot/манифест | `game/scripts/GameUi.das` | boot-запрос меню, восстановление после горячей перезагрузки, `Frame()` |
-| Состояние экранов | `game/scripts/GameState.das` | hp/gold/volume, общие подписи, флаг паузы |
+| Навигация | `game/scripts/core/GameScreens.das` | стек `ScreenRef` и политика поверх него (никогда не пустой) |
+| Boot/манифест | `game/scripts/core/GameUi.das` | boot-запрос меню, восстановление после горячей перезагрузки, `Frame()` |
+| Состояние экранов | `game/scripts/core/GameState.das` | hp/gold/volume, общие подписи, флаг паузы |
 | Поток сцен | `game/scripts/Game.das` | загрузка сцены по `GameState::RequestScene(bundle, scene)`, флаг готовности для `GameUpdate` |
 | Биндинги | `engine_source/graphics/src/Module_Ui.cpp` | измерение текста, размер окна, таблица строк кадра |
 | Проход | `engine_source/graphics/src/UiPass.cpp` | вершины, батчи, scissor, блендинг, SDF-текст |
@@ -322,11 +322,11 @@ assets: AssetRef[] = [
 
 ## Свои виджеты
 
-Виджет-композиция — обычная функция над примитивами `tryengine/Ui`. Три правила держат её
+Виджет-композиция — обычная функция над примитивами `tryengine/ui/Ui`. Три правила держат её
 переиспользуемой: id приходит параметром, и локальные id детей живут под ним (две копии под
 разными родителями не конфликтуют); своего состояния нет — значения приходят аргументами,
 изменения уходят через `@@`/`var`; своих цветов нет — только стили темы. Пример —
-`game/scripts/UiWidgets.das`: HUD и экран паузы собираются из одних `StatRow`/`MeterRow`, но
+`game/scripts/ui/UiWidgets.das`: HUD и экран паузы собираются из одних `StatRow`/`MeterRow`, но
 это разные экраны.
 
 ## Экраны
@@ -343,7 +343,7 @@ assets: AssetRef[] = [
 
 В движке нет «активного экрана» и нет глобального стека: `Ui::ScreenStack` — обычное значение,
 которым владеет игра. Политика — что показать и когда — тоже в игре:
-`game/scripts/GameScreens.das` (стек никогда не пустой, `Show` заменяет всё, `Push` кладёт
+`game/scripts/core/GameScreens.das` (стек никогда не пустой, `Show` заменяет всё, `Push` кладёт
 слой, `Pop` снимает верхний, `Has` сравнивает указатель).
 
 ```das

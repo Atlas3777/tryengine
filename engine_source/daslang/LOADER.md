@@ -18,14 +18,14 @@
 | Слой | Отвечает за | Не делает |
 | --- | --- | --- |
 | `game/scripts/Game.das` | `LoaderRequest` (какие бандлы), callback, `Scene::Load`/`Prefab::Spawn`, gameplay | не читает текст и не парсит контент |
-| `tryengine/Catalog.das` | резолв виртуального пути в uid, `MountBundle`; тонкая обёртка над C++-каталогом | не грузит документы |
-| `tryengine/Loader.das` | задача `Load`, очередь документов, прогресс, callback, освобождение | не применяет сцены, не спавнит префабы |
-| `tryengine/Content.das` | путь по виду документа, stem, `Find`, общие `Dependencies` | не кеширует и не грузит ресурсы |
-| `tryengine/AssetCache.das` | ledger состояний по uid, разовые чтения текста, компиляция значения; публичные `Request`/`Advance`/`Cancel` объявляет сам модуль вида | не знает форматов документов и не ведёт реестр видов |
-| `tryengine/Assets.das` | loose-файл или чанк пака, `RequestTextById` (и редакторский `RequestText(path)`) | не знает форматов документов, не кеширует текст, не читает синхронно |
-| `tryengine/Ecs`/`EcsIO` | компилированный план спавна (`Ecs::EcsTemplate`), читатель/писатель текста | не знает бандлов |
-| `tryengine/Scene.das` | формат сцены, компиляция в план, синхронное применение, сохранение | не читает текст в `Load` |
-| `tryengine/Prefab.das` | формат префаба, компиляция в план, `Spawn` | не делает I/O в `Spawn` |
+| `tryengine/content/Catalog.das` | резолв виртуального пути в uid, `MountBundle`; тонкая обёртка над C++-каталогом | не грузит документы |
+| `tryengine/content/Loader.das` | задача `Load`, очередь документов, прогресс, callback, освобождение | не применяет сцены, не спавнит префабы |
+| `tryengine/content/Content.das` | путь по виду документа, stem, `Find`, общие `Dependencies` | не кеширует и не грузит ресурсы |
+| `tryengine/content/AssetCache.das` | ledger состояний по uid, разовые чтения текста, компиляция значения; публичные `Request`/`Advance`/`Cancel` объявляет сам модуль вида | не знает форматов документов и не ведёт реестр видов |
+| `tryengine/content/Assets.das` | loose-файл или чанк пака, `RequestTextById` (и редакторский `RequestText(path)`) | не знает форматов документов, не кеширует текст, не читает синхронно |
+| `tryengine/ecs/Ecs`/`EcsIO` | компилированный план спавна (`Ecs::EcsTemplate`), читатель/писатель текста | не знает бандлов |
+| `tryengine/world/Scene.das` | формат сцены, компиляция в план, синхронное применение, сохранение | не читает текст в `Load` |
+| `tryengine/world/Prefab.das` | формат префаба, компиляция в план, `Spawn` | не делает I/O в `Spawn` |
 
 `GameApp::Init` монтирует все паки из `bundles/` и `script_pak`; контент не прогревается.
 Редактор паков не монтирует: он разбирает `game/bundles/*.bundle` в C++ и регистрирует их

@@ -1,0 +1,95 @@
+options gen2
+options relaxed_assign = false
+
+module Types shared public
+
+//! The engine component set.
+//!
+//! A component is a struct, and the struct *is* the identity: there is no component name to
+//! keep in step with a type, and `%ecs("name", type<T>)` is gone. `[Component]` turns a
+//! struct into a component and generates everything the layers above need (template helpers,
+//! text I/O, the Inspector catalog entry). `[Script]` turns a struct into a gameplay script
+//! whose data fields become components of their own (`Door__open`, ...).
+//!
+//! Everything is saved and shown unless it says otherwise:
+//!  * `hidden` — the Inspector does not draw it and "Add component" does not list it;
+//!  * `transient` — scenes and prefabs neither write nor read it.
+
+require tryengine/ecs/Ecs
+require tryengine/ecs/EcsMacros
+
+// Authored appearance of one entity. `mesh` is the imported mesh guide per primitive;
+// `material` is an optional override to an authoritative `.mat`, addressed by the uid from
+// its sidecar — a derived (imported) material is reached through its mesh artifact default,
+// never addressed from authored content. 0 means "the material the mesh artifact carries by
+// default".
+// The pair of pointers a draw call needs lives in the runtime-only `mesh`/`material`
+// components, resolved once at entity creation — the frame loop never loads anything.
+[Component]
+struct ModelRender {
+    mesh     : uint64 = 0ul
+    @asset = "data:mat"
+    material : uint64 = 0ul
+}
+
+// Authored mesh scale, applied by the renderer on top of Transform.scale. The mesh keeps its
+// authored geometry and the transform keeps the object pose, so a tool can size a primitive
+// without turning the authoring size into a transform scale. 1,1,1 is the mesh as imported.
+// ProBuilder stores box dimensions here (its mesh is a unit cube, so the scale is metres).
+[Component]
+struct MeshScale {
+    scale : float3 = float3(1.0f, 1.0f, 1.0f)
+}
+
+// Authored local transform. The derived world transform is a separate type on purpose:
+// `WorldTransform` is transient and hidden, so it never reaches a scene, a prefab or the
+// Inspector, and the two cannot be confused at a call site — TransformSystem writes the
+// world one and Render reads it.
+[Component]
+struct Transform {
+    position : float3 = float3(0.0f, 0.0f, 0.0f)
+    rotation : float4 = float4(0.0f, 0.0f, 0.0f, 1.0f)
+    scale    : float3 = float3(1.0f, 1.0f, 1.0f)
+}
+
+[Component(hidden, transient)]
+struct WorldTransform {
+    position : float3 = float3(0.0f, 0.0f, 0.0f)
+    rotation : float4 = float4(0.0f, 0.0f, 0.0f, 1.0f)
+    scale    : float3 = float3(1.0f, 1.0f, 1.0f)
+}
+
+// Free-form label of an entity. Not a gameplay component: the editor and the tools use it to
+// name a node, and it survives a scene save because it is authored data.
+[Component]
+struct Tag {
+    value : string = ""
+}
+
+[Component]
+struct Camera {
+    @min = 1.0
+    @max = 179.0
+    fov         : float = 70.0f
+    @min = 0.001
+    @max = 10000.0
+    near_plane  : float = 0.1f
+    far_plane   : float = 1000.0f
+}
+
+[Component]
+struct PointLight {
+    color     : float3 = float3(1.0f, 1.0f, 1.0f)
+    @min = 0.0
+    intensity : float = 1.0f
+    @min = 0.0
+    radius    : float = 10.0f
+}
+
+// Editor-only marker of the editor camera. It lives here, not in the editor, because the
+// render pass of the engine has to tell the two cameras apart: the game camera is every
+// `Camera` without this marker. Never saved and never drawn.
+[Component(hidden, transient)]
+struct EditorCameraTag {
+    enabled : bool = true
+}

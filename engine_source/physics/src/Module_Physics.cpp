@@ -16,7 +16,7 @@ using tryengine::physics::PhysicsWorld;
 using tryengine::physics::RaycastHit;
 using tryengine::physics::ShapeType;
 
-// Индексы приходят из перечислений в tryengine/Physics.das; порядок должен совпадать.
+// Индексы приходят из перечислений в tryengine/physics/Physics.das; порядок должен совпадать.
 static_assert(static_cast<int32_t>(ShapeType::Box) == 0);
 static_assert(static_cast<int32_t>(ShapeType::Plane) == 4);
 static_assert(static_cast<int32_t>(MotionType::Static) == 0);

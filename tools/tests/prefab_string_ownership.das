@@ -6,10 +6,10 @@ options gc
 //! the code that built it returned, and a spawned entity still reads the same value after the
 //! heap was churned.
 
-require tryengine/Ecs
-require tryengine/EcsMacros
-require tryengine/EcsIO
-require tryengine/Types
+require tryengine/ecs/Ecs
+require tryengine/ecs/EcsMacros
+require tryengine/ecs/EcsIO
+require tryengine/ecs/Types
 
 var g_failures : int
 

@@ -8,7 +8,7 @@
 
 `tryengine` — небольшой 3D-движок на C++23. Рендер — Vulkan 1.4 напрямую (volk,
 vk-bootstrap, VMA, dynamic rendering), окно и ввод — SDL3, интерфейс
-редактора — ImGui с Vulkan backend. ECS — `tryengine/Ecs` внутри daslang: типизированные архетипы,
+редактора — ImGui с Vulkan backend. ECS — `tryengine/ecs/Ecs` внутри daslang: типизированные архетипы,
 сущности и компоненты живут в скриптах. Игровая и редакторская логика написана на daslang 0.6.5.
 Ассеты препроцессируются в собственные бинарные артефакты. Платформа разработки — Fedora
 Linux; сборка — CMake + Ninja с GCC 15, `ccache` и `mold`.
@@ -24,13 +24,13 @@ Linux; сборка — CMake + Ninja с GCC 15, `ccache` и `mold`.
 | `engine_source/platform` | окно SDL3, события, `InputService`, SDL-фильтры; биндинг `tryInput` (`src/Module_Input.cpp`) |
 | `engine_source/resources` | загрузка pak/артефактов, `ResourceManager`, `AsyncFileManager` (io_uring), загрузчики; биндинг `tryAsyncFile` (`src/Module_AsyncFileManager.cpp`) |
 | `engine_source/async` | корутины `Task<T>`, пул потоков и главный исполнитель, pollable-хендлы |
-| `engine_source/physics` | `PhysicsWorld` на Jolt Physics: тела, примитивные коллайдеры, рейкасты, контакты, debug-линии; биндинг `tryPhysics` (`src/Module_Physics.cpp`); ECS-компоненты `RigidBody`/`*Collider`, runtime-компонент `PhysicsBody` и синхронизация с ними — `engine_source/daslang/Physics.das` |
-| `engine_source/daslang` | исходники API движка для `.das` (`require tryengine/...`) |
+| `engine_source/physics` | `PhysicsWorld` на Jolt Physics: тела, примитивные коллайдеры, рейкасты, контакты, debug-линии; биндинг `tryPhysics` (`src/Module_Physics.cpp`); ECS-компоненты `RigidBody`/`*Collider`, runtime-компонент `PhysicsBody` и синхронизация с ними — `engine_source/daslang/physics/Physics.das` |
+| `engine_source/daslang` | исходники API движка для `.das` (`require tryengine/...`): `core/`, `ecs/`, `content/`, `world/`, `render/`, `physics/`, `ui/`, `inspect/` |
 | `editor/src`, `editor/include` | приложение редактора, панели ImGui, импортеры (glTF, Slang, текстуры), asset pipeline, `Module_TryEditor` |
-| `editor/daslang` | редакторские скрипты (`require tryeditor/...`), точка входа `EntryPoint.das` |
+| `editor/daslang` | редакторские скрипты (`require tryeditor/...`): `EntryPoint.das` остаётся в корне, остальное — `core/` и `panels/{assets,build,scene,debug}/` |
 | `game_client` | рантайм-приложение (читает `./script_pak`, `.das` не компилирует) |
 | `game_server` | headless-заглушка; в сборку пока не добавлена |
-| `game/scripts`, `game/assets`, `game/shaders`, `game/shader_modules`, `game/artifacts` | игровая логика, контент, шейдеры, их модули и артефакты |
+| `game/scripts`, `game/assets`, `game/shaders`, `game/shader_modules`, `game/artifacts` | игровая логика (`scripts/`: `Game.das` в корне, `core/`, `screens/`, `ui/`, `gameplay/`), контент, шейдеры, их модули и артефакты |
 | `engine_content` | поставляемый с движком контент: `assets`, `shaders`, `shader_modules` и их артефакты |
 | `modules/` | по папке на daslang-модуль: дескриптор `.das_module` (в git) и собранный `.shared_module` |
 | `build-debug`, `build-release` | каталоги сборки CMake (генерируются) |
@@ -144,7 +144,7 @@ daslang -dry-run \
   регистрируются дескрипторами `modules/<имя>/.das_module`, и без них `-project` даёт
   `error[20605] missing prerequisite 'tryInput'`. Список каталогов живёт в `DAS_MODULES`
   (`tools/agent/env.sh`) — добавляешь модуль, добавь его и туда.
-- `/opt/daslang/modules/dasLLVM` нужен потому, что `engine_source/daslang/Engine.das`
+- `/opt/daslang/modules/dasLLVM` нужен потому, что `engine_source/daslang/core/Engine.das`
   требует `daslib/just_in_time`; без модуля LLVM симуляция падает с
   `LLVM JIT: the emitter module llvm/daslib/llvm_macro did not load`.
 - `/opt/daslang/modules/dasLiveHost` нужен, потому что сгенерированный `@live`-код зовёт
@@ -202,7 +202,7 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - Системы: объяви класс, зарегистрируй через `engine.RegisterSystem<T>(args...)`, доставай
   через `engine.Get<T>()`. Поля — `snake_case_`, методы и типы — `PascalCase`, свободные
   функции — `PascalCase`.
-- ECS в C++ нет: сущности и компоненты живут в daslang (`tryengine/Ecs`). `SlotMap` и `TypeRegistry` в
+- ECS в C++ нет: сущности и компоненты живут в daslang (`tryengine/ecs/Ecs`). `SlotMap` и `TypeRegistry` в
   `core` — утилиты, а не реестр сущностей.
 - Заголовки лежат в `<lib>/include/engine/<lib>/*.hpp`, исходники — в `<lib>/src/*.cpp`,
   include пишется как `"engine/core/Engine.hpp"`.
@@ -234,8 +234,9 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - Резолвинг модулей — `project.das_project` → `module_get`: `tryengine/...` указывает на
   `engine_source/daslang`, `tryeditor/...` — на `editor/daslang`, `trygame/...` — на
   `game/scripts`, плюс `imgui/`, `llvm/`, `daslib/`, `live/`. `DAS_PAK_ROOT` абсолютный.
-  Модуль можно класть в подпапку (`trygame/ui/Widgets`): имя модуля — последний сегмент
-  пути, его же объявляет `module <имя>` в файле.
+  Модуль можно класть в подпапку любой глубины (`trygame/screens/ScreenHud`): имя модуля —
+  последний сегмент пути, его же объявляет `module <имя>` в файле. Глубина не ограничена,
+  но имена модулей общие на программу: два `Widgets.das` в разных папках — конфликт.
 - Точки входа — `[export] def Name()`; C++ вызывает их через
   `ScriptSystem::InvokeFunctionFast<"Name">()`/`InvokeFunctionSafe<"Name">()`, поэтому
   переименование молча ломает C++ сторону. Имя — template-параметр, поиск функции в
@@ -295,13 +296,13 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   `ApplyState` в reload-хуке больше не нужен.
 - Мир ECS (архетипы, байты компонентов и side-table строк/массивов) — это глобал
   `Ecs::g_ecs` плюс таблицы объявляющих модулей, `@live` на них не поставить. Их сохраняет
-  `tryengine/LiveEcs` (`engine_source/daslang/LiveEcs.das`, требуется из
+  `tryengine/ecs/LiveEcs` (`engine_source/daslang/ecs/LiveEcs.das`, требуется из
   `editor/daslang/EntryPoint.das`; в игру не входит) в то же хранилище live-хоста:
   `[before_reload]` кладёт `ecs_snapshot()` и чанки side-table
   (`Ecs::SaveStateChunks`), `[after_reload]` делает `ecs_restore` + `LoadStateChunks` и
   `Model::ClearRefs`/`Model::ReapplyPointers` (сырые указатели после снимка невалидны).
   Игра об этом не знает. `PlayMode` использует те же чанки для Play/Stop.
-- `editor/daslang/ReloadSession.das` — только координатор того, что сериализовать нельзя:
+- `editor/daslang/core/ReloadSession.das` — только координатор того, что сериализовать нельзя:
   стек экранов игры (`ScreenRef` = указатель на функцию; каталог имён живёт в C++ и
   reload переживает). До свапа он
   пишет в то же хранилище пару флагов (`is_playing`, `Game::IsReady()`), после свапа
@@ -311,12 +312,12 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - Мир физики — C++ (Jolt), он переживает перезагрузку, а `g_physics_attached` — скриптовый.
   Если `@live` не вернул привязку (хранилище от сборки без неё), координатор зовёт
   `Physics::Attach`: без этого сцена «жива» (камера вертится), но персонаж стоит.
-- ECS — `tryengine/Ecs` (`engine_source/daslang/Ecs.das`): типизированные архетипы, компонент
+- ECS — `tryengine/ecs/Ecs` (`engine_source/daslang/ecs/Ecs.das`): типизированные архетипы, компонент
   адресуется **хэшем типа**, а не именем. Идентичность компонента — структура: `[Component]`
   делает структуру компонентом и генерирует всё, что нужно слоям выше (хелперы спавн-плана,
   текст, строка каталога для Inspector). Имена `%ecs`/`DecsSerializable`/`EntitySet` удалены
   вместе с DECS; `ecs4`-эксперимент влит в движок. Подробности дизайна — `engine_source/daslang/ECS.md`.
-  - `[Component]` (`tryengine/EcsMacros`): флаги `hidden` (Inspector не рисует, «Add component»
+  - `[Component]` (`tryengine/ecs/EcsMacros`): флаги `hidden` (Inspector не рисует, «Add component»
     не предлагает) и `transient` (сцена/префаб не пишут и не читают), `on_instantiate`.
     GC-владеющий компонент (string/array/table) живёт не в архетипе, а в типизированной
     side-table модуля, который его объявил; `EcsHas/EcsGet/EcsSet/EcsAdd/EcsRemove/EcsEnsure`
@@ -334,29 +335,29 @@ transform pass, префабы, сцены, undo). Гейт компиляции
     `return` внутри тела — «пропустить строку», не выход из функции. `REQUIRE_NOT(A, B)`
     в начале тела `query()`/автовыведенной системы исключает сущности с этими
     компонентами — это терм архетипа, а не проверка на каждую строку.
-  - Текст сцен и префабов — только `tryengine/EcsIO`: `ReadTemplate(text)` ->
+  - Текст сцен и префабов — только `tryengine/ecs/EcsIO`: `ReadTemplate(text)` ->
     `Ecs::EcsTemplate` (план спавна) -> `SpawnTemplate`; обратно `WriteTemplate(root, kind,
     name)`/`WriteTemplateRoots`/`WriteNode`. ConfigFormat — транспорт, сцена/префаб его не
     читают. Зависимости (меши/материалы) отдаёт тот же reader: `ReadTemplateDeps`.
     Невалидный файл не паникует: `TakeReadError()`.
   - Каталог компонентов для редактора — `g_ecs_catalog` (`EcsComponentInfo`: `name/hash/kind/
     addable/hidden/transient/add/remove/has/copy/read/write/schema`). Inspector рисует по
-    `read`+`schema`, «Add component» — по `addable`. Схему полей даёт `tryengine/Inspect`
+    `read`+`schema`, «Add component» — по `addable`. Схему полей даёт `tryengine/inspect/Inspect`
     (`InspectField`, `CollectInspectFields`).
   - Живой мир: `ecs_snapshot`/`ecs_restore` (самоописывающий: ключи, типы, страйды, байты) +
     чанки GC side-table (`Ecs::SaveStateChunks`/`LoadStateChunks`, `EcsStateChunk`).
-    `tryengine/LiveEcs` использует их для hot reload, `PlayMode` — для Play/Stop.
+    `tryengine/ecs/LiveEcs` использует их для hot reload, `PlayMode` — для Play/Stop.
     Сырые указатели (`MeshRef`/`MaterialRef`) после восстановления сбрасываются и резолвятся
     заново (`Model::ClearRefs` + `Model::ReapplyPointers`).
-  - Компоненты движка — `engine_source/daslang/Types.das`: `Transform` (авторский),
+  - Компоненты движка — `engine_source/daslang/ecs/Types.das`: `Transform` (авторский),
     `WorldTransform` (**отдельный тип**, производный, hidden+transient), `Tag`,
     `ModelRender`, `MeshScale`, `Camera`, `PointLight`, `EditorCameraTag`; физика — в
     `Physics.das` (`RigidBody`, коллайдеры, `CharacterController`, `ConstantForce`,
     `PlayerInput`, runtime `PhysicsBody`/`CharacterBody`).
-  - Проход преобразований — `tryengine/TransformSystem` обходит `ChildOf` от корней
+  - Проход преобразований — `tryengine/ecs/TransformSystem` обходит `ChildOf` от корней
     (`ParentOf(eid) == ECS_NULL_ENTITY` или родитель без `Transform`), родитель всегда
     компонируется раньше ребёнка. `UpdateWorldTransformsFor(eid)` — то же для поддерева.
-- Префабы: `tryengine/Prefab.das` — `Prefab::Spawn("props/sword.prefab", origin)`
+- Префабы: `tryengine/world/Prefab.das` — `Prefab::Spawn("props/sword.prefab", origin)`
   синхронный cache-hit и `EntityId`; читает префаб только `Loader::Load`. Префаб — это
   `Ecs::EcsTemplate`, сцена компилируется в ту же форму, отдельного формата нет.
   `Prefab::BuildPrefabTextFromEntity` обнуляет позицию корня (спавн ставит его в `origin`).
@@ -366,21 +367,21 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   поэтому сохранение сцены не дублирует содержимое префаба. Лоадер ставит такие документы в
   очередь по uid, вложенность рекурсивна. Импортируемый артефакт (дроп
   модели) и чанк пака спавнятся плоско: на непакованный документ сцена ссылаться не может.
-- Сцены: `tryengine/Scene.das` — `Scene::Load(key)` (каталог) или `Scene::LoadPath(path)`
+- Сцены: `tryengine/world/Scene.das` — `Scene::Load(key)` (каталог) или `Scene::LoadPath(path)`
   (редактор) применяет готовый шаблон из `AssetCache`
   (не читает диск и не ждёт), `Scene::SaveSceneAsync` пишет `WriteTemplateRoots` всех
   корней, `UnloadActiveScene` делает `ecs_reset`. Активная сцена держит refcount'ы
   мешей/материалов, которые собрал reader.
 
-- Игровой UI: `tryengine/Ui` (`engine_source/daslang/Ui.das` + `UiTypes.das`) и нативный
+- Игровой UI: `tryengine/ui/Ui` (`engine_source/daslang/ui/Ui.das` + `UiTypes.das`) и нативный
   `tryUi` (`engine_source/graphics/src/Module_Ui.cpp`). Дерево retained: живёт между кадрами в
   daslang, но объявляется каждый кадр, узлы находятся по 64-битному id. Layout, состояния и
   анимации — в скриптах; геометрию строит C++ (`UiPass`), скрипт отдаёт только команды через
   `[export] get_ui_draw_cmds`. Звук наведения/нажатия — событие (`Ui::OnSound`), не
   воспроизведение: аудио-подсистемы в движке нет. Полный контракт — `engine_source/daslang/UI.md`.
-- Слои UI: виджеты-примитивы (`tryengine/Ui`, повторяются), составные виджеты игры
-  (`game/scripts/UiWidgets.das`: функция с id-параметром, без своего состояния и цветов),
-  тема (`game/scripts/UiTheme.das`: дефолтный `UiStyle` на вид + именованные стили, ставится
+- Слои UI: виджеты-примитивы (`tryengine/ui/Ui`, повторяются), составные виджеты игры
+  (`game/scripts/ui/UiWidgets.das`: функция с id-параметром, без своего состояния и цветов),
+  тема (`game/scripts/ui/UiTheme.das`: дефолтный `UiStyle` на вид + именованные стили, ставится
   явно `Ui::SetTheme` в `GameStart`, не из `[init]`) и экраны: **по файлу на экран**
   (`ScreenMainMenu.das`, `ScreenHud.das`, `ScreenPause.das`, `ScreenShop.das`), функция
   `def public Draw()`. Ни реестра, ни имён, ни `[init]`: движковый
@@ -414,7 +415,7 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - Шрифт игрового UI — импортируемый ассет `.ttf` в `game/assets/fonts`; `FontImporter` печёт
   SDF-атлас в `FontBinary`. Шрифт объявляется в корневом бандле `ui` (`assets` с `path`),
   а стиль ссылается на него ключом: `UiStyle(font = "ui/body.ttf")`. UI резолвит ключ
-  через `tryengine/Catalog` (C++, один на процесс), поэтому шрифт наследуется от `ui` и
+  через `tryengine/content/Catalog` (C++, один на процесс), поэтому шрифт наследуется от `ui` и
   перекрывается ребёнком. Базовый материал UI фиксирован (`UiConfig.material_path`), грузится
   boot-запросом (`AddResource`); см. `game/assets/fonts/README.md`.
 - Текстуры игрового UI: экран называет виртуальный путь —
@@ -424,17 +425,17 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   `generate_mips`, `max_size`, `filter`, `wrap`); сборка кладёт текстуру в пак этого бандла.
   Настройки импорта — **Import Settings**, **Reimport**; проверка —
   `tools/agent/texture-probe.sh`; см. `game/assets/ui/README.md`.
-- Текст контента читается только через `tryengine/Assets.das`: в игре документ приезжает
+- Текст контента читается только через `tryengine/content/Assets.das`: в игре документ приезжает
   чанком пака и адресуется uid, в редакторе — loose-файлом и путём, который редактор сам
   переводит в uid (`Assets::IdOf`/`RegisterPath`). Игровой код путей не называет: бандл
   приносит документы, а имена даёт каталог. Прямой `daslib/fio`/`FileReader` в игровой
   логике запрещён.
-- Общий слой документов: `tryengine/Content.das`. Здесь живут путь по виду документа
+- Общий слой документов: `tryengine/content/Content.das`. Здесь живут путь по виду документа
   (`DocumentKind.Scene/Prefab`), stem, `Find` через `Assets::Exists` и зависимость
   `Dependencies`. Бандлов в рантайме нет: `.bundle` разбирает сборщик, а имена живут в
-  `tryengine/Catalog`. `Content` документы не кеширует: готовые значения живут в
-  `tryengine/AssetCache.das`.
-- `tryengine/AssetCache.das` — один кеш на все виды документов: общая ledger-таблица по
+  `tryengine/content/Catalog`. `Content` документы не кеширует: готовые значения живут в
+  `tryengine/content/AssetCache.das`.
+- `tryengine/content/AssetCache.das` — один кеш на все виды документов: общая ledger-таблица по
   uid (`state`, `deps`, запрос текста) плюс типизированная `table<uint64; T?>` в модуле вида.
   Вид сам объявляет публичные `Request`/`Advance`/`Cancel` и владеет своей таблицей;
   реестра видов и строкового диспетчера нет, загрузчик называет виды явно. Поэтому новый
@@ -445,16 +446,16 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   (`version = 1`, `name`, `requires`, `documents: {key, path}[]`, `assets: {key, path}[]`).
   `BuildSystem` собирает ровно `<имя>.pak` в `<build>/bundles/`, оттуда его монтирует
   `PakManager`. `requires` — имена бандлов (DAG, специального корня нет). Адрес бандла — имя;
-  каталог имён едет в паке. Резолв — `tryengine/Catalog` (`key` или `bundle::key`): внутри
+  каталог имён едет в паке. Резолв — `tryengine/content/Catalog` (`key` или `bundle::key`): внутри
   иерархии ребёнок перекрывает родителя, несвязанные бандлы с одним ключом — ошибка,
   требующая скоупа. Экран не носит карту: `Catalog::Texture("ui/logo.png")` и
   `UiStyle(font = "ui/body.ttf")` бьют в один каталог. Имена экранов — константы
   `kHudBundle`/... в файлах экранов. Сборка поднимает общие ресурсы к ближайшему общему
-  предку; если его нет — ошибка. Файлы пишет окно **Bundles** (`editor/daslang/BundleWindow.das`):
+  предку; если его нет — ошибка. Файлы пишет окно **Bundles** (`editor/daslang/panels/build/BundleWindow.das`):
   дроп ассета из Asset Browser даёт запись `key` (путь от корня домена, с расширением) и
   `path` (`game/...`). Имя бандла — это имя файла и имя пака, поэтому только буквы, цифры,
   `_`, `-`; `.uid` рядом с бандлом — ошибка (сборка падает, Play и окно пишут в лог).
-- `Game.das` — игра, точка входа и весь поток сцен; boot/экраны — `trygame/GameUi.das`.
+- `Game.das` — игра, точка входа и весь поток сцен; boot/экраны — `trygame/core/GameUi.das`.
   Отдельного `GameFlow.das` нет: он существовал только чтобы разорвать цикл импортов (игра
   видит UI, UI видит экраны, экран не может видеть игру). Теперь это общее состояние:
   экран зовёт `GameState::RequestScene(bundle, scene)`, игра забирает их и грузит. `GameStart` ставит тему,
@@ -464,12 +465,12 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   два: `g_ready` (сцена применена) и путь запроса в полёте; «загружаемся» — это
   `Loader::IsActive()`, отдельного флага нет.
   Ни загрузчик, ни `Scene::Load`/`Prefab::Spawn` не читают диск. После горячей перезагрузки
-  координатор (`editor/daslang/ReloadSession.das`) зовёт `GameUi::Restore(true)`: игра
+  координатор (`editor/daslang/core/ReloadSession.das`) зовёт `GameUi::Restore(true)`: игра
   перечитывает бандлы и заново показывает HUD, мир и сцена уже восстановлены движком.
-  `Game.das` требует `tryengine/Engine` (C++-хост зовёт `EngineStart`/`EngineUpdate`:
-  `TimeInit`, `TimeTick`, физика, transform) и `tryengine/Render` (экспорты игрового
+  `Game.das` требует `tryengine/core/Engine` (C++-хост зовёт `EngineStart`/`EngineUpdate`:
+  `TimeInit`, `TimeTick`, физика, transform) и `tryengine/render/Render` (экспорты игрового
   рендера); ни то, ни другое не тянет live-хост.
-- `tryengine/Loader.das` — `Loader::Load(request, callback)` это `[async]`-задача,
+- `tryengine/content/Loader.das` — `Loader::Load(request, callback)` это `[async]`-задача,
   которую запускают через `StartTask`. Пока она идёт, `GetProgress(LoadPhase.Prefabs)` /
   `GetProgress(LoadPhase.Scenes)` отдают `float2(done, total)` по каждой фазе отдельно
   (`10/26` и т.п.), `PhaseName(phase)` — имя, `CurrentItem()` — путь документа, который
@@ -497,7 +498,7 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   дожидается задачи и читает кеш сам). `tryengine/startup`
   автоматически не загружается. Подробности — `engine_source/daslang/LOADER.md`.
 - Журнал — один на C++ и скрипты: нативные `LogInfo`/`LogWarn`/`LogError`/`LogCritical`/
-  `LogTrace` модуля `tryLog` (доступны через `tryengine/Log`) повторяют C++
+  `LogTrace` модуля `tryLog` (доступны через `tryengine/core/Log`) повторяют C++
   `LogInfo` и компанию; категория — второй, необязательный аргумент (`LogCategory.Physics`),
   по умолчанию `Script`. Запись идёт в консоль, в кольца `LogHistory` (окно **Log** в
   редакторе) и в `logs/engine-<дата>.log`; файл открыт до выхода, поэтому `tail -f` видит
@@ -510,7 +511,7 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   обоих концах), поэтому Play не вытесняет стартовые строки движка и не копится между
   запусками. Окно читает выбранный буфер (`Log::SetBuffer(LogBuffer.Session/Play)`) и само
   следует за границей Play; файл один на запуск и хранит метки начала/конца сессии.
-- Строки в `.das` движка, редактора и игры пишутся только через `tryengine/Log`: `print`
+- Строки в `.das` движка, редактора и игры пишутся только через `tryengine/core/Log`: `print`
   выводит в stdout daScript мимо кольца и файла, поэтому в этих слоях его нет. `print`
   остаётся в `tools/tests` и `tools/agent`, где stdout — интерфейс программы.
 - Форматирование: `das-fmt --verify` (или `das-fmt` для перезаписи). Линт: MCP `lint`.

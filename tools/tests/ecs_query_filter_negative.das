@@ -7,8 +7,8 @@ options relaxed_assign = false
 
 //! expect: compile-error
 
-require tryengine/Ecs
-require tryengine/EcsMacros
+require tryengine/ecs/Ecs
+require tryengine/ecs/EcsMacros
 
 [Component]
 struct Pos {
