@@ -39,11 +39,12 @@ bool EndsWith(eastl::string_view value, eastl::string_view suffix) {
 }
 
 // Авторский путь из бандла (`content/...`, `assets/...`) в ключ реестра: `game/...`.
-// Идентичность всё равно uid; путь здесь — только способ его найти на сборке.
+// Идентичность всё равно uid; путь здесь — только способ его найти на сборке. Путь,
+// который уже называет слой (`game/...`, `engine_content/...`), остаётся как есть.
 eastl::string RepoPath(eastl::string_view path) {
     if (path.empty())
         return {};
-    if (path[0] == '/' || StartsWith(path, "game/"))
+    if (path[0] == '/' || StartsWith(path, "game/") || StartsWith(path, "engine_content/"))
         return eastl::string(path);
     eastl::string result("game/");
     result.append(path.data(), path.size());
@@ -99,6 +100,62 @@ bool EnsureDirectory(const eastl::string& path) {
 #endif
     // Уже существует — тоже успех.
     return errno == EEXIST;
+}
+
+// Имя бандла — имя файла и имя пака: `game/bundles/<имя>.bundle` -> `<имя>.pak`. Набор
+// символов узкий, потому что по этому имени окно редактора пишет файл.
+bool IsPlainBundleName(eastl::string_view name) {
+    if (name.empty() || name.size() > 128 || name[0] == '.')
+        return false;
+    for (const char c : name) {
+        const bool ok =
+            (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+struct BundleScan {
+    eastl::vector<eastl::string> files;          // game/bundles/<name>.bundle
+    eastl::vector<eastl::string> uid_conflicts;  // game/bundles/<name>.bundle.uid
+};
+
+// Единственный обход `game/bundles`: его делят сборка, Play (loose-бандлы) и окно бандлов,
+// поэтому проверка «у бандла нет .uid» живёт здесь, а не только в сборке.
+bool ScanBundles(BundleScan& scan) {
+    const bool readable = tryengine::filesystem::ReadDirectory(
+        "game/bundles", [&](eastl::string_view name, tryengine::filesystem::EntryKind kind) {
+            if (kind != tryengine::filesystem::EntryKind::File)
+                return;
+            eastl::string path("game/bundles/");
+            path.append(name.data(), name.size());
+            if (EndsWith(name, ".uid")) {
+                scan.uid_conflicts.push_back(eastl::move(path));
+                return;
+            }
+            if (EndsWith(name, ".bundle"))
+                scan.files.push_back(eastl::move(path));
+        });
+    eastl::sort(scan.files.begin(), scan.files.end());
+    eastl::sort(scan.uid_conflicts.begin(), scan.uid_conflicts.end());
+    return readable;
+}
+
+// "game/bundles/ui.bundle" -> "ui"
+eastl::string BundleStemOf(eastl::string_view file) {
+    const size_t slash = file.rfind('/');
+    eastl::string_view name = slash == eastl::string_view::npos ? file : file.substr(slash + 1);
+    if (EndsWith(name, ".bundle"))
+        name = name.substr(0, name.size() - 7);
+    return eastl::string(name.data(), name.size());
+}
+
+eastl::string BundleFilePath(eastl::string_view name) {
+    eastl::string path("game/bundles/");
+    path.append(name.data(), name.size());
+    path += ".bundle";
+    return path;
 }
 
 eastl::string ConfigString(const ConfigField* field) {
@@ -344,24 +401,52 @@ Task<uint64_t> ReadMeshDefaultMaterial(AsyncFileManager& file_manager, AssetRegi
 
 }  // namespace
 
+eastl::vector<eastl::string> BuildSystem::ListBundles(eastl::vector<eastl::string>* uid_conflicts) {
+    BundleScan scan;
+    if (!ScanBundles(scan))
+        LogError(LogCategory::Importer, "cannot open 'game/bundles'");
+    if (uid_conflicts)
+        *uid_conflicts = eastl::move(scan.uid_conflicts);
+
+    eastl::vector<eastl::string> names;
+    names.reserve(scan.files.size());
+    for (const auto& file : scan.files)
+        names.push_back(BundleStemOf(file));
+    return names;
+}
+
+bool BuildSystem::ReadBundleText(eastl::string_view name, eastl::string& out) {
+    if (!IsPlainBundleName(name))
+        return false;
+    out = ReadTextFile(BundleFilePath(name));
+    return !out.empty();
+}
+
+bool BuildSystem::WriteBundleText(eastl::string_view name, eastl::string_view text) {
+    if (!IsPlainBundleName(name) || text.empty())
+        return false;
+    if (!EnsureDirectory("game/bundles"))
+        return false;
+
+    std::ofstream file(BundleFilePath(name).c_str(), std::ios::binary | std::ios::trunc);
+    if (!file.is_open())
+        return false;
+    file.write(text.data(), static_cast<std::streamsize>(text.size()));
+    return file.good();
+}
+
 void BuildSystem::RegisterLooseBundles() {
     auto& registry = res_m_.GetAssetRegistry();
 
-    eastl::vector<eastl::string> bundle_files;
-    const bool readable = tryengine::filesystem::ReadDirectory(
-        "game/bundles", [&](eastl::string_view name, tryengine::filesystem::EntryKind kind) {
-            if (kind != tryengine::filesystem::EntryKind::File || !EndsWith(name, ".bundle"))
-                return;
-            eastl::string path("game/bundles/");
-            path.append(name.data(), name.size());
-            bundle_files.push_back(eastl::move(path));
-        });
-    if (!readable) {
+    BundleScan scan;
+    if (!ScanBundles(scan)) {
         LogError(LogCategory::Importer, "cannot open 'game/bundles'");
         return;
     }
-    eastl::sort(bundle_files.begin(), bundle_files.end());
+    for (const auto& uid_file : scan.uid_conflicts)
+        LogError(LogCategory::Importer, "bundles/ must not have uid sidecars: '{}'", uid_file.c_str());
 
+    const eastl::vector<eastl::string>& bundle_files = scan.files;
     for (const auto& file : bundle_files) {
         const eastl::string text = ReadTextFile(file);
         if (text.empty()) {
@@ -397,26 +482,18 @@ Task<void> BuildSystem::Build(const char* build_directory) {
 
     // 1. Единственный вход сборки — `game/bundles/*.bundle`. Список сцен в настройках
     // редактора больше не участвует: что грузится, решает бандл.
-    eastl::vector<eastl::string> bundle_files;
-    const bool readable = tryengine::filesystem::ReadDirectory(
-        "game/bundles", [&](eastl::string_view name, tryengine::filesystem::EntryKind kind) {
-            if (kind != tryengine::filesystem::EntryKind::File)
-                return;
-            if (EndsWith(name, ".uid")) {
-                LogError(LogCategory::Importer, "bundles/ must not have uid sidecars: '{}'",
-                         eastl::string(name).c_str());
-                return;
-            }
-            if (!EndsWith(name, ".bundle"))
-                return;
-            eastl::string path("game/bundles/");
-            path.append(name.data(), name.size());
-            bundle_files.push_back(eastl::move(path));
-        });
-    if (!readable)
+    BundleScan scan;
+    if (!ScanBundles(scan))
         co_return LogAndMakeError("BuildSystem: cannot open 'game/bundles'");
+    // У бандла нет идентичности: `.uid` рядом с ним означает, что файл зарегистрировали
+    // как контент. Сборка не догадывается, что с ним делать, и останавливается.
+    if (!scan.uid_conflicts.empty()) {
+        for (const auto& uid_file : scan.uid_conflicts)
+            LogError(LogCategory::Importer, "bundles/ must not have uid sidecars: '{}'", uid_file.c_str());
+        co_return LogAndMakeError("BuildSystem: {} uid sidecar(s) under game/bundles", scan.uid_conflicts.size());
+    }
 
-    eastl::sort(bundle_files.begin(), bundle_files.end());
+    const eastl::vector<eastl::string>& bundle_files = scan.files;
     if (bundle_files.empty())
         co_return LogAndMakeError("BuildSystem: no *.bundle files under game/bundles");
 

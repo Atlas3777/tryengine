@@ -12,25 +12,13 @@ require imgui/imgui_boost_v2
 require strings
 require daslib/async_boost
 require daslib/coroutines
-require daslib/linq
 
-require tryengine/Assets
 require tryengine/AsyncTaskManager
-require tryengine/Loader
-require tryengine/Scene
 
 require TryEditor
 require tryeditor/EditorActions
-require tryeditor/EditorContent
-require tryeditor/FileSystemUtils
 require tryengine/Profiling
 require tryengine/FileReader
-
-struct BuildDependent {
-    scenes : array<SceneHeader>
-}
-
-var private build : BuildDependent
 
 var private build_dir : string
 var private build_status : string
@@ -38,8 +26,11 @@ var private create_status : string
 
 let private SCRIPT_ENTRY = "./game/scripts/Game.das"
 
-var private CHECKBOX_STATE : table<int; ToggleState -const>
-
+//! Build root chosen in BuildSettings. The bundles window builds into the same folder, so the
+//! two panels cannot disagree about where a build goes.
+def public CurrentBuildDir() : string {
+    return build_dir
+}
 
 def private ScriptPakPath() : string {
     if (build_dir.empty()) {
@@ -81,7 +72,7 @@ def private TestScripts() : bool {
 def private TestScriptPakTask(path : string) : void {
     let file_size : uint64 <- await(FileReader::GetFileSize(path))
     if (file_size == 0ul) {
-        build_status = "script_pak не найден: {path}"
+        build_status = "script_pak not found: {path}"
     } else {
         let bytes : array<uint8> <- await(FileReader::ReadFile(path, 0ul, uint(file_size)))
         if (TestCompileScriptPak(bytes)) {
@@ -93,11 +84,10 @@ def private TestScriptPakTask(path : string) : void {
 }
 
 
-// Шаги сборки: пакеты ассетов (по сценам, выбранным в этом окне) и script_pak
-// с тест-компиляцией. Create Build прогоняет их по порядку; упавший шаг останавливает сборку.
+// Build steps: bundles and script_pak with a test compile. Create Build runs them in order
+// and a failed step stops the build. What gets loaded is decided by `game/bundles`, not by
+// this window: there is no scene list here any more.
 def private AssetPaksStep(dir : string) : bool {
-    // The load set is no longer the scene list in this window: it lives in game/bundles.
-    // This step builds every bundle into the chosen folder.
     CreateBuild(dir)
     build_status = "bundles -> {dir}/bundles"
     return true
@@ -125,11 +115,11 @@ def private CreateBuildAction() {
     create_status = ""
 
     if (!AssetPaksStep(build_dir)) {
-        create_status = "Build: остановлен на шаге 'Asset paks'"
+        create_status = "Build: stopped at the bundles step"
         return
     }
     if (!ScriptPakStep()) {
-        create_status = "Build: остановлен на шаге 'Script pak'"
+        create_status = "Build: stopped at the script pak step"
         return
     }
     create_status = "Build: OK"
@@ -142,7 +132,7 @@ def DrawBuildManager(){
         if (!build_dir.empty()){
             text("{build_dir}");
         }
-        text("Build root: script_pak и content/");
+        text("Build root: bundles/ and script_pak");
         if (button(SELECT_BUILD_DIR, (text = "SELECT BUILD DIR"))){
             open_editor_file_dialog(
                 FileDialogConfig(
@@ -167,58 +157,5 @@ def DrawBuildManager(){
             text("{build_status}");
         }
 
-        var scene_row = 0
-        ForEachFile(StorageDomain.Content, asset_ext_key(".scene")) $(r) {
-            let scene <- TreeFile(StorageDomain.Content, r)
-            checkbox(CHECKBOX_STATE[scene_row], (text = "{scene.name}"))
-            scene_row++
-        }
-
-        if (button(BUILD_PREVIEW, (text = "Build preview"))){
-            var arr : array<string>
-
-            let str = build_string()$(var writer){
-                var preview_row = 0
-                ForEachFile(StorageDomain.Content, asset_ext_key(".scene")) $(r) {
-                    let scene <- TreeFile(StorageDomain.Content, r)
-                    if (CHECKBOX_STATE[preview_row].value){
-                        writer.write(scene.name)
-                        writer.write(" ")
-                        writer.write(scene.guid)
-                        writer.write(" ")
-                        arr.push(scene.path)
-                    }
-                    preview_row++
-                }
-            }
-
-            StartTask(FindPaks(arr))
-        }
-
-    }
-}
-
-
-def CrearBuildSettigs() {
-    build.scenes.clear()
-}
-
-
-[async]
-def FindPaks(var paths : array<string>&) : void {
-    CrearBuildSettigs()
-
-    // One request for every scene of the build; the loader does the reading, and the headers
-    // are then read from the compiled cache in the same order.
-    EditorContent::ReleaseFailedLoad()
-    var request <- LoaderRequest()
-    for (path in paths) {
-        request.AddDocument("scene", Assets::RegisterPath(path))
-    }
-    await(Loader::Load(request))
-
-    for (path in paths) {
-        var header <- Scene::GetSceneHeader(path)
-        build.scenes |> emplace(header)
     }
 }

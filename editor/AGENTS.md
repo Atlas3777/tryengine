@@ -466,6 +466,35 @@
   резидентны) и сбрасывает кеш `ApplyToEntity`. Без этого все модели после Stop невидимы,
   пока их не выберешь в Инспекторе — тот же `ApplyToEntity` починит только выбранную.
 
+## Окно Bundles
+
+- Панель — `editor/daslang/BundleWindow.das`, вызов из `DrawEditor` рядом с Build Manager,
+  пункт меню Window → Bundles. Это **единственный писатель** `game/bundles/*.bundle`:
+  сборка (`BuildSystem`) и Play только читают эти файлы, поэтому окно держит свой reader и
+  writer (через `tryengine/ConfigFormat` + `from_CF`), а валидатор зависимостей остаётся в
+  сборке. Версия формата — 1 с обеих сторон; меняешь её — меняешь обе.
+- Источник данных — C++ (`BuildSystem::ListBundles`/`ReadBundleText`/`WriteBundleText`,
+  экстерны `list_bundles`/`read_bundle_text`/`write_bundle_text`/`bundle_uid_conflicts`).
+  Список приходит одной строкой через `\n`: в биндинге нет типа «массив строк», а окну
+  хватает `split`. Имя бандла (оно же имя файла и имя пака) проверяет C++ перед записью:
+  буквы, цифры, `_`, `-`, не больше 128 — иначе скрипт мог бы выйти из каталога.
+- Дроп из Asset Browser — тот же payload `Asset`, что у вьюпорта: читается как `AssetItem`
+  (`{guid, ext, name, path}`, раскладка `AssetDrag` из `AssetBrowser.das`). Вид ресурса
+  выводится из расширения пути (`BundleKindOfPath` — зеркало `KindOfSource` в сборке:
+  добавляешь вид, правь обе стороны), сцены/префабы идут в `documents`, остальное — в
+  `assets`.
+  Ключ по умолчанию — путь от корня домена с расширением (`game/assets/ui/logo.png` →
+  `ui/logo.png`), и его можно переименовать в строке. Ключи уникальны в бандле.
+- Удаление строки и снятие `requires` откладываются до конца обхода: `erase` под
+  `for (at in range(length(...)))` сдвигает индексы, и следующая итерация читала бы за
+  границей массива.
+- `.uid` рядом с бандлом — ошибка, а не мусор: у бандла нет идентичности. Проверку делает
+  один обход каталога (`ScanBundles`), поэтому её видят сборка (падает), Play
+  (`RegisterLooseBundles` пишет в лог) и окно (красная строка).
+- Кнопка **Build** берёт папку сборки из BuildSettings (`BuildManager.CurrentBuildDir`) и
+  зовёт тот же `CreateBuild`, что и Create Build; сборка асинхронна, результат — в Log.
+  Сначала надо сохранить: кнопка отказывает при несохранённых правках.
+
 ## Transform и editor camera
 
 - `Transform` — один компонент `transform`: обычная структура `position/rotation/scale`

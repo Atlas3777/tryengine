@@ -22,6 +22,7 @@ require tryeditor/AssetSettings
 require tryeditor/EditorContent
 require tryeditor/QuadTreeDebugWindow
 require tryeditor/BuildManager
+require tryeditor/BundleWindow
 require tryeditor/Material
 require tryeditor/PrefabAuthoring
 require tryeditor/ProfilerWindow
@@ -147,6 +148,7 @@ def DrawMainMenu() {
             menu_label(WIN_SCENE_VIEW, (text = "Scene Viewport", selected = true))
             menu_label(WIN_QUADTREE, (text = "QuadTree Debug", selected = true))
             menu_label(WIN_BUILD_MGR, (text = "Build Manager", selected = true))
+            menu_label(WIN_BUNDLES, (text = "Bundles", selected = true))
             menu_label(WIN_MATERIAL, (text = "Material", selected = true))
             menu_label(WIN_PROFILER, (text = "Profiler", selected = true))
             menu_label(WIN_PROBUILDER, (text = "ProBuilder", selected = true))
@@ -267,6 +269,7 @@ def DrawEditor() {
     DrawGameSceneViewPort()
     DrawAssetSettings()
     DrawBuildManager()
+    DrawBundleWindow()
     DrawMaterialEditor()
     DrawProfilerWindow()
     DrawLogWindow()

@@ -107,6 +107,55 @@ void ReloadLooseBundles(das::Context* ctx) {
 
 namespace {
 
+// Строки окна бандлов — по одной на строку: в daslang приходит один `string` и режется
+// `split`. Так список файлов не требует отдельного array-типа в биндинге.
+eastl::string JoinLines(const eastl::vector<eastl::string>& lines) {
+    eastl::string out;
+    for (const eastl::string& line : lines) {
+        if (!out.empty())
+            out += '\n';
+        out += line;
+    }
+    return out;
+}
+
+}  // namespace
+
+// Имена бандлов для окна: без расширения, потому что имя бандла — это и имя пака, а не путь.
+char* ListBundleNames(das::Context* ctx, das::LineInfoArg* at) {
+    const eastl::string joined = JoinLines(tryeditor::BuildSystem::ListBundles());
+    if (!ctx)
+        return nullptr;
+    return ctx->allocateString(joined.c_str(), joined.size(), at);
+}
+
+// `.uid` рядом с бандлом: файл зарегистрировали как контент, а у бандла нет идентичности.
+char* BundleUidConflicts(das::Context* ctx, das::LineInfoArg* at) {
+    eastl::vector<eastl::string> uid_conflicts;
+    tryeditor::BuildSystem::ListBundles(&uid_conflicts);
+    if (!ctx)
+        return nullptr;
+    const eastl::string joined = JoinLines(uid_conflicts);
+    return ctx->allocateString(joined.c_str(), joined.size(), at);
+}
+
+char* LoadBundleText(const char* name, das::Context* ctx, das::LineInfoArg* at) {
+    if (!ctx || !name || !*name)
+        return nullptr;
+    eastl::string text;
+    if (!tryeditor::BuildSystem::ReadBundleText(eastl::string_view(name), text))
+        return nullptr;
+    return ctx->allocateString(text.c_str(), text.size(), at);
+}
+
+bool SaveBundleText(const char* name, const char* text) {
+    if (!name || !*name || !text)
+        return false;
+    return tryeditor::BuildSystem::WriteBundleText(eastl::string_view(name), eastl::string_view(text));
+}
+
+namespace {
+
 void WaitForFileHandle(tryengine::resources::AsyncFileManager& file_manager, tryengine::resources::FileHandle& handle) {
     file_manager.Submit();
     while (!handle.IsReady() && !handle.IsFailed()) {
@@ -720,6 +769,18 @@ public:
 
         das::addExtern<DAS_BIND_FUN(ReloadLooseBundles)>(*this, lib, "ReloadLooseBundles",
                                                          das::SideEffects::accessGlobal, "ReloadLooseBundles");
+
+        das::addExtern<DAS_BIND_FUN(ListBundleNames)>(*this, lib, "list_bundles", das::SideEffects::accessGlobal,
+                                                      "ListBundleNames");
+
+        das::addExtern<DAS_BIND_FUN(BundleUidConflicts)>(*this, lib, "bundle_uid_conflicts",
+                                                         das::SideEffects::accessGlobal, "BundleUidConflicts");
+
+        das::addExtern<DAS_BIND_FUN(LoadBundleText)>(*this, lib, "read_bundle_text", das::SideEffects::accessGlobal,
+                                                     "LoadBundleText");
+
+        das::addExtern<DAS_BIND_FUN(SaveBundleText)>(*this, lib, "write_bundle_text", das::SideEffects::accessGlobal,
+                                                     "SaveBundleText");
 
         das::addExtern<DAS_BIND_FUN(BuildScriptPak)>(*this, lib, "BuildScriptPak", das::SideEffects::accessGlobal,
                                                      "BuildScriptPak");
