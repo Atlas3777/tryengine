@@ -25,6 +25,7 @@ require daslib/strings_boost
 require tryengine/Assets
 require tryengine/ConfigFormat
 require tryengine/ConfigFormatBoost
+require tryengine/Log
 require tryResources
 
 enum public DocumentKind {
@@ -186,7 +187,7 @@ def public Parse(path : string; text : string) : Document? {
     var error : string
     var root = read_config(text, error)
     if (!empty(error) || root == null || !(root.value is _object)) {
-        print("[CONTENT ERROR] '{path}' is not a valid document: {error}\n")
+        LogError("content '{path}' is not a valid document: {error}")
         return null
     }
 

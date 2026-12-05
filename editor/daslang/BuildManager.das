@@ -219,12 +219,6 @@ def FindPaks(var paths : array<string>&) : void {
 
     for (path in paths) {
         var header <- Scene::GetSceneHeader(path)
-        for (a in header.requireMeshs) {
-            print("das Req Mesh {a:d}\n")
-        }
-        for (b in header.requireMaterials) {
-            print("das Req Mat {b:d}\n")
-        }
         build.scenes |> emplace(header)
     }
 }

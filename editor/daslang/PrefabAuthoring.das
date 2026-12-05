@@ -13,6 +13,7 @@ require daslib/async_boost
 
 require tryengine/AsyncTaskManager
 require tryengine/Ecs
+require tryengine/Log
 require tryengine/Prefab
 require tryengine/Profiling
 require tryengine/Types
@@ -48,16 +49,16 @@ def private SaveSelectionAsync(eid : EntityId; path : string) : void {
     if (saved) {
         // A new file becomes visible in the Asset Browser only after the trees rescan.
         RefreshAssetTrees()
-        print("[PREFAB] saved selection to '{path}'\n")
+        LogInfo("prefab saved to '{path}'")
     } else {
-        print("[PREFAB ERROR] failed to save selection to '{path}'\n")
+        LogError("failed to save prefab to '{path}'")
     }
 }
 
 //! Opens a save dialog for the current selection and writes it as a pre-order prefab.
 def public SaveSelectionAsPrefab() {
     if (selected_eid == INVALID_ENTITY_ID) {
-        print("[PREFAB ERROR] select an entity first\n")
+        LogWarn("select an entity before saving a prefab")
         return
     }
 

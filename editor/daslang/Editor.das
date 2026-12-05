@@ -15,6 +15,7 @@ require trygame/Game
 require math
 require tryengine/Ecs
 require tryengine/EcsMacros
+require tryengine/Log
 require tryengine/Model
 require tryengine/Scene
 require tryengine/Profiling
@@ -56,7 +57,7 @@ struct EditorClock : ClockTag {}
 var @live editor_clock = EditorClock()
 
 def private OnSceneLoaded(name : string; path : string; empty : bool) {
-    print("Scene loaded\n")
+    LogInfo("scene loaded")
     // A scene load replaces the whole ECS world, so an id from the previous scene is not
     // alive any more. Panels that read `selected_eid` would touch a dead or recycled slot;
     // clear the selection at the one place every load goes through.
@@ -76,7 +77,7 @@ def private OnSceneLoaded(name : string; path : string; empty : bool) {
 }
 
 def private OnSceneUnloaded() {
-    print("Scene unloaded\n")
+    LogInfo("scene unloaded")
     UndoRedo::ClearHistory()
     // A scene load replaces the whole ECS world, so an id from the previous scene is not
     // alive any more. Clear the selection at the one place every load goes through.

@@ -30,6 +30,7 @@ require daslib/math_boost
 require tryengine/AssetMap
 require tryengine/Time
 require tryengine/Input
+require tryengine/Log
 // The live host only exists in the development hosts (the editor, the CLI gate and
 // the probes). The game pak is compiled without it, so these modules stay clean of
 // live: the guarded require is skipped and @live is just an unused annotation.
@@ -370,7 +371,7 @@ def private NoopSound(path : string; node_id : uint64) {
     // `Ui::OnSound` replaces this sink.
     if (!key_exists(g_sound_reported, path)) {
         g_sound_reported[path] = 1
-        print("[UI SOUND] {path} (first event per path; install Ui::OnSound to handle every event)\n")
+        LogInfo("ui sound '{path}' (first event per path; install Ui::OnSound to handle every event)")
     }
 }
 
@@ -578,7 +579,7 @@ def private Acquire(local_id : string; kind : uint) : uint64 {
     } elif (g_nodes[nid].last_frame == g_frame) {
         if (!g_duplicate_warned) {
             g_duplicate_warned = true
-            print("[UI] duplicate widget id in one frame; ids must be unique among siblings\n")
+            LogWarn("ui duplicate widget id in one frame; ids must be unique among siblings")
         }
     }
 
@@ -629,7 +630,7 @@ def private ApplyStyle(nid : uint64; kind : uint; style : UiStyle; layout : UiLa
         node.font = g_assets.Font(node.style.font)
         if (node.font == 0ul && !key_exists(g_font_warned, node.style.font)) {
             g_font_warned[node.style.font] = 1
-            print("[UI ERROR] font '{node.style.font}' is not in the screen asset map\n")
+            LogError("ui font '{node.style.font}' is not in the screen asset map")
         }
     }
     g_nodes[nid] = node
@@ -802,7 +803,7 @@ def public Begin() {
     if (g_open) {
         // A previous frame was never closed (early return). Start over; stale nodes are swept
         // by the next End because their last_frame no longer matches.
-        print("[UI] Begin called while a frame is open; the previous frame was dropped\n")
+        LogWarn("ui Begin called while a frame is open; the previous frame was dropped")
     }
 
     if (g_viewport_size.x <= 0.0f || g_viewport_size.y <= 0.0f) {
@@ -1103,7 +1104,7 @@ def private MaterialFor(path : string) : TryMat? {
     if (guid == 0ul) {
         if (!key_exists(g_material_warned, path)) {
             g_material_warned[path] = 1
-            print("[UI ERROR] material '{path}' is not in the screen asset map\n")
+            LogError("ui material '{path}' is not in the screen asset map")
         }
         return null
     }
@@ -1301,7 +1302,7 @@ def get_ui_draw_cmds() : array<UiDrawCmd>? {
 //! stack passes the layer index), so two screens drawn in one frame do not share ids.
 def public Screen(ref : ScreenRef; layer : uint64 = 1ul) {
     if (ref.build == null) {
-        print("[UI] Screen with a null build ignored\n")
+        LogWarn("ui screen with a null build ignored")
         return
     }
     let saved_parent = g_parent
@@ -1360,7 +1361,7 @@ def public Top(self : ScreenStack) : ScreenRef {
 //! Replaces the whole stack with one screen.
 def public Show(var self : ScreenStack; ref : ScreenRef) {
     if (ref.build == null) {
-        print("[UI] ScreenStack::Show with a null build ignored\n")
+        LogWarn("ui ScreenStack::Show with a null build ignored")
         return
     }
     self.layers.clear()
@@ -1370,7 +1371,7 @@ def public Show(var self : ScreenStack; ref : ScreenRef) {
 //! Draws a screen on top of the current one.
 def public Push(var self : ScreenStack; ref : ScreenRef) {
     if (ref.build == null) {
-        print("[UI] ScreenStack::Push with a null build ignored\n")
+        LogWarn("ui ScreenStack::Push with a null build ignored")
         return
     }
     self.layers |> push(ref)

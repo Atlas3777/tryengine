@@ -19,18 +19,52 @@ module Log shared public
 //! (bit N = the enum value N), View* walks the filtered ring from oldest to newest. An
 //! index may go stale between a frame's ViewCount and the row read (the ring overwrote it);
 //! the row then comes back empty and is not drawn.
+//!
+//! There are two rings, split by lifetime. `LogBuffer.Session` covers the whole run
+//! (engine startup, the editor, and every play session); `LogBuffer.Play` covers only the
+//! current play session and is dropped on both play boundaries. The sink writes into both
+//! while Play runs, and the view functions read whichever buffer SetBuffer selected. The
+//! editor opens and closes the play session from `PlayMode`, so game code never has to
+//! know that the split exists.
 
 require tryLog public
 
-//! Drops every record from the in-memory ring. The file on disk is the run's history and
-//! is not touched: the Clear button clears the window, not the log file.
+//! Drops every record from the selected ring. The file on disk is the run's history and is
+//! not touched: the Clear button clears the window, not the log file. In the session buffer
+//! this clears the whole run; in the play buffer it clears the current play session.
 def public Clear() {
     LogClear()
 }
 
-//! Live records in the ring, before filtering.
+//! Live records in the selected ring, before filtering.
 def public Count() : int {
     return int(LogRingCount())
+}
+
+//! Which ring the view functions read: the whole run or the current play session.
+def public SetBuffer(buffer : LogBuffer) {
+    LogSetBuffer(buffer)
+}
+
+def public Buffer() : LogBuffer {
+    return LogGetBuffer()
+}
+
+//! True between BeginPlaySession and EndPlaySession.
+def public PlayActive() : bool {
+    return LogPlayActive()
+}
+
+//! Opens the per-play ring. The editor calls it from `BeginPlay`, before `GameStart`, so
+//! the whole game startup lands in the play session.
+def public BeginPlaySession() {
+    LogBeginPlaySession()
+}
+
+//! Drops the per-play ring. The Log window follows the play boundary and returns to the
+//! session view on its next frame.
+def public EndPlaySession() {
+    LogEndPlaySession()
 }
 
 def public SetFilter(level_mask : uint; category_mask : uint) {

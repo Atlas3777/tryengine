@@ -33,6 +33,7 @@ require tryengine/Assets
 require tryengine/AssetMap
 require tryengine/Bundle
 require tryengine/Content
+require tryengine/Log
 require tryengine/Prefab
 require tryengine/Profiling
 require tryengine/Scene
@@ -303,7 +304,7 @@ def private QueueDocument(phase : LoadPhase; resolved : string) : bool {
     } elif (phase == LoadPhase.Prefabs) {
         requested = Prefab::Request(resolved)
     } else {
-        print("[LOADER ERROR] phase '{PhaseName(phase)}' is not a document phase\n")
+        LogError("loader phase '{PhaseName(phase)}' is not a document phase")
         return false
     }
     if (!requested) {
@@ -565,7 +566,7 @@ def private ResetState() {
 // issued immediately; a record that is already cached needs no read at all.
 def private Begin(var request : LoaderRequest; on_loaded : LoaderCallback) : bool {
     if (g_active) {
-        print("[LOADER ERROR] a request is already active; call Abort first\n")
+        LogError("loader: a request is already active; call Abort first")
         return false
     }
 
@@ -791,7 +792,7 @@ def private Fail(reason : string) {
     g_phase = LoadPhase.Failed
     g_error = reason
     ReleaseAll()
-    print("[LOADER ERROR] {reason}\n")
+    LogError("loader: {reason}")
 }
 
 def public IsActive() : bool {

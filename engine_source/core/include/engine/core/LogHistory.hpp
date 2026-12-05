@@ -23,11 +23,23 @@ struct LogEntry {
     eastl::string file;
 };
 
+//! Время жизни журнала. Session — весь запуск приложения, Play — текущая игровая сессия.
+enum class LogBuffer : uint8_t {
+    Session = 0,
+    Play,
+};
+
 //! Кольцевой буфер последних записей журнала и отфильтрованное представление для UI.
 //!
 //! Sink для Logger регистрируется в Logger::instance() рядом с консолью, поэтому один и
 //! тот же журнал видят C++ и daslang: скрипт пишет через tryLog, C++ — через LogInfo и
 //! компанию. Буфер ограничен CAPACITY записями; новая запись затирает самую старую.
+//!
+//! Буферов два, по времени жизни: Session — весь запуск (старт движка, редактор и все
+//! Play подряд), Play — только текущая игровая сессия. Sink пишет в Session всегда, а в
+//! Play — пока открыта сессия Play; BeginPlayLog/EndPlayLog её чистят, поэтому каждый Play
+//! начинается с чистого листа и не вытесняет стартовые строки движка. Окно читает
+//! выбранный буфер, файл на диске по-прежнему один на запуск.
 //!
 //! Окно редактора не копирует весь буфер в скрипт каждую запись: фильтр (маски уровней
 //! и категорий) применяется здесь, а view_* отдают только прошедшие записи. Результат
@@ -37,7 +49,17 @@ class LogHistory {
 public:
     static constexpr uint32_t CAPACITY = 4096;
 
-    static LogHistory& instance();
+    //! Кольцо всего запуска: старт движка, редактор и все Play подряд.
+    static LogHistory& session();
+    //! Кольцо текущей игровой сессии; пусто, пока Play не идёт.
+    static LogHistory& play();
+    //! Кольцо, которое читает окно редактора; по умолчанию Session.
+    static LogHistory& selected();
+    static void select(LogBuffer buffer);
+    static LogBuffer selected_buffer();
+    //! Чистит оба кольца: восстановление после ошибки компиляции не должно оставлять
+    //! устаревшую строку ни в одном из видов.
+    static void clear_all();
 
     LogHistory(const LogHistory&) = delete;
     LogHistory& operator=(const LogHistory&) = delete;
@@ -103,6 +125,12 @@ private:
     uint32_t view_levels_ = 0;
     uint32_t view_categories_ = 0;
 };
+
+//! Граница игровой сессии. BeginPlayLog чистит Play и включает запись в него; EndPlayLog
+//! пишет маркер в файл, чистит Play и выключает. Оба зовёт редактор из BeginPlay/EndPlay.
+bool PlayLogActive();
+void BeginPlayLog();
+void EndPlayLog();
 
 //! Sink, складывающий записи в LogHistory. Регистрируется автоматически при первом
 //! обращении к Logger::instance(), поэтому кольцо доступно любому процессу, который

@@ -5,6 +5,7 @@ module EditorUI shared public
 
 require tryengine/Scene
 require tryengine/AsyncTaskManager
+require tryengine/Log
 require strings
 require math
 
@@ -240,7 +241,9 @@ def DrawPlayControls() {
 def DrawEditor() {
     unsafe {
         let ctx_address = GetEditorImGuiContext()
-        if (ctx_address == null){ print("imgui is null")}
+        if (ctx_address == null) {
+            LogError("editor ImGui context is null")
+        }
         let host_ctx = reinterpret<ImGuiContext?>(ctx_address)
         host_ctx.SetCurrentContext()
     }

@@ -22,6 +22,7 @@ require tryengine/AssetMap
 require tryengine/ConfigFormat
 require tryengine/ConfigFormatBoost
 require tryengine/Content
+require tryengine/Log
 
 let public BUNDLE_VERSION : uint = 3u
 
@@ -56,14 +57,14 @@ def private IsBundleAssetKind(kind : string) : bool {
 //! validates the hierarchy after all bundles of the request are ready.
 def public Parse(var document : Content::Document?) : BundleData? {
     if (document == null || document.root == null || !(document.root.value is _object)) {
-        print("[BUNDLE ERROR] document root is not an object\n")
+        LogError("bundle document root is not an object")
         return null
     }
 
     assume root_obj = document.root.value as _object
     let version = from_CF(root_obj?["version"] ?? null, type<uint>)
     if (version != BUNDLE_VERSION) {
-        print("[BUNDLE ERROR] '{document.path}': unsupported version {version}, expected {BUNDLE_VERSION}\n")
+        LogError("bundle '{document.path}': unsupported version {version}, expected {BUNDLE_VERSION}")
         return null
     }
 
@@ -76,21 +77,21 @@ def public Parse(var document : Content::Document?) : BundleData? {
 
     data.parent_path = from_CF(root_obj?["parent"] ?? null, type<string>)
     if (!empty(data.parent_path) && !starts_with(data.parent_path, "data/")) {
-        print("[BUNDLE ERROR] '{document.path}': parent '{data.parent_path}' must be a data/... path\n")
+        LogError("bundle '{document.path}': parent '{data.parent_path}' must be a data/... path")
         return null
     }
 
     let prefabs_cf = root_obj?["prefabs"] ?? null
     if (prefabs_cf != null) {
         if (!(prefabs_cf.value is _array)) {
-            print("[BUNDLE ERROR] '{document.path}': 'prefabs' must be an array\n")
+            LogError("bundle '{document.path}': 'prefabs' must be an array")
             return null
         }
 
         assume prefabs_arr = prefabs_cf.value as _array
         for (prefab_cf in prefabs_arr) {
             if (prefab_cf == null || !(prefab_cf.value is _string)) {
-                print("[BUNDLE ERROR] '{document.path}': every prefabs entry must be a string\n")
+                LogError("bundle '{document.path}': every prefabs entry must be a string")
                 return null
             }
             let prefab = prefab_cf.value as _string
@@ -103,7 +104,7 @@ def public Parse(var document : Content::Document?) : BundleData? {
     let assets_cf = root_obj?["assets"] ?? null
     if (assets_cf != null) {
         if (!(assets_cf.value is _array)) {
-            print("[BUNDLE ERROR] '{document.path}': 'assets' must be an array\n")
+            LogError("bundle '{document.path}': 'assets' must be an array")
             return null
         }
 
@@ -111,7 +112,7 @@ def public Parse(var document : Content::Document?) : BundleData? {
         assume assets_arr = assets_cf.value as _array
         for (asset_cf in assets_arr) {
             if (asset_cf == null || !(asset_cf.value is _object)) {
-                print("[BUNDLE ERROR] '{document.path}': every assets entry must be an object\n")
+                LogError("bundle '{document.path}': every assets entry must be an object")
                 return null
             }
             assume asset_obj = asset_cf.value as _object
@@ -121,22 +122,22 @@ def public Parse(var document : Content::Document?) : BundleData? {
             let ref = from_CF(asset_obj?["ref"] ?? null, type<string>)
 
             if (empty(name)) {
-                print("[BUNDLE ERROR] '{document.path}': every assets entry needs a non-empty 'name'\n")
+                LogError("bundle '{document.path}': every assets entry needs a non-empty 'name'")
                 return null
             }
             if (!IsBundleAssetKind(kind)) {
-                print("[BUNDLE ERROR] '{document.path}': asset '{name}' has unsupported kind '{kind}' (texture, font, material, mesh)\n")
+                LogError("bundle '{document.path}': asset '{name}' has unsupported kind '{kind}' (texture, font, material, mesh)")
                 return null
             }
             if (key_exists(seen, name)) {
-                print("[BUNDLE ERROR] '{document.path}': asset name '{name}' is declared twice\n")
+                LogError("bundle '{document.path}': asset name '{name}' is declared twice")
                 return null
             }
             seen[name] = 1
 
             let id = Content::ResolveRef(ref)
             if (id == 0ul) {
-                print("[BUNDLE ERROR] '{document.path}': asset '{name}' ref '{ref}' is not a known asset\n")
+                LogError("bundle '{document.path}': asset '{name}' ref '{ref}' is not a known asset")
                 return null
             }
             data.entries |> push(BundleAsset(name = name, kind = kind, id = id))
@@ -174,17 +175,17 @@ def public Validate(path : string) : bool {
     var seen : table<string; int>
     while (!empty(cursor_path)) {
         if (key_exists(seen, cursor_path)) {
-            print("[BUNDLE ERROR] '{path}': parent chain contains a cycle through '{cursor_path}'\n")
+            LogError("bundle '{path}': parent chain contains a cycle through '{cursor_path}'")
             return false
         }
         seen[cursor_path] = 1
         if (!key_exists(g_values, cursor_path)) {
-            print("[BUNDLE ERROR] '{path}': parent '{cursor_path}' is not loaded\n")
+            LogError("bundle '{path}': parent '{cursor_path}' is not loaded")
             return false
         }
         let data = g_values[cursor_path]
         if (data == null) {
-            print("[BUNDLE ERROR] '{path}': bundle '{cursor_path}' has no manifest\n")
+            LogError("bundle '{path}': bundle '{cursor_path}' has no manifest")
             return false
         }
         if (empty(data.parent_path)) {
@@ -193,7 +194,7 @@ def public Validate(path : string) : bool {
         cursor_path = Content::ResolvePath(DocumentKind.Bundle, data.parent_path)
         depth++
         if (depth > 64) {
-            print("[BUNDLE ERROR] '{path}': parent chain is deeper than 64\n")
+            LogError("bundle '{path}': parent chain is deeper than 64")
             return false
         }
     }

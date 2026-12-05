@@ -27,6 +27,7 @@ require trygame/GameTime
 require trygame/GameUi
 require trygame/UiTheme
 require tryengine/Input
+require tryengine/Log
 require live_host
 require tryengine/Physics
 require tryengine/Ui
@@ -44,7 +45,7 @@ let private kReloadUiKey : string = "__tryeditor_reload_ui"
 //! it only raises a flag, the context is swapped after the current EditorUpdate returns.
 def public ReloadScripts() {
     if (!RequestScriptReload()) {
-        print("[RELOAD] script reload request was rejected\n")
+        LogError("script reload request was rejected")
     }
 }
 
@@ -66,13 +67,13 @@ def private SaveReloadUiState() {
 def private RestoreReloadUiState() {
     var data : array<uint8>
     if (!live_load_bytes(kReloadUiKey, data) || length(data) == 0) {
-        print("[RELOAD] no saved session; the game UI starts from the menu\n")
+        LogInfo("no saved UI session; the game UI starts from the menu")
         return
     }
 
     var state : ReloadUiState
     if (!mem_archive_load(data, state, canfail = true)) {
-        print("[RELOAD] saved session cannot be read; the game UI starts from the menu\n")
+        LogWarn("saved UI session cannot be read; the game UI starts from the menu")
         return
     }
 

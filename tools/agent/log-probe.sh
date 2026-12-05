@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the engine log without the editor: file sink, ring buffer, filter and Clear.
+# Check the engine log without the editor: file sink, ring buffers, filter and Clear.
 #
 #   tools/agent/log-probe.sh
 #

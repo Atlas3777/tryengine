@@ -1,0 +1,167 @@
+version: u32 = 1
+kind: string = "scene"
+name: string = "new_scene2"
+nodes: Node[] = [
+	{
+		parent: i32 = -1
+		components: Component[] = [
+			{
+				type: string = "BoxCollider"
+				value: BoxCollider = {
+					half_extents: f32x3 = [3.5 2.5 0.5]
+				}
+			},
+			{
+				type: string = "MeshScale"
+				value: MeshScale = {
+					scale: f32x3 = [7 5 1]
+				}
+			},
+			{
+				type: string = "ModelRender"
+				value: ModelRender = {
+					material: u64 = 4398068869309258943
+					mesh: u64 = 9004562766053165195
+				}
+			},
+			{
+				type: string = "Tag"
+				value: Tag = {
+					value: string = "PB Box"
+				}
+			},
+			{
+				type: string = "Transform"
+				value: Transform = {
+					position: f32x3 = [7.5 9.5 0.5]
+					rotation: f32x4 = [0 0 0 1]
+					scale: f32x3 = [1 1 1]
+				}
+			}
+		]
+		scripts: Script[] = []
+	},
+	{
+		parent: i32 = -1
+		components: Component[] = [
+			{
+				type: string = "BoxCollider"
+				value: BoxCollider = {
+					half_extents: f32x3 = [1.5 3.5 0.5]
+				}
+			},
+			{
+				type: string = "MeshScale"
+				value: MeshScale = {
+					scale: f32x3 = [3 7 1]
+				}
+			},
+			{
+				type: string = "ModelRender"
+				value: ModelRender = {
+					material: u64 = 4398068869309258943
+					mesh: u64 = 9004562766053165195
+				}
+			},
+			{
+				type: string = "Tag"
+				value: Tag = {
+					value: string = "PB Box"
+				}
+			},
+			{
+				type: string = "Transform"
+				value: Transform = {
+					position: f32x3 = [3.5000005 8.5 3.5]
+					rotation: f32x4 = [0.5 -0.5 -0.50000006 0.49999997]
+					scale: f32x3 = [1 1 1]
+				}
+			}
+		]
+		scripts: Script[] = []
+	},
+	{
+		parent: i32 = -1
+		components: Component[] = [
+			{
+				type: string = "BoxCollider"
+				value: BoxCollider = {
+					half_extents: f32x3 = [13 4.5 0.5]
+				}
+			},
+			{
+				type: string = "MeshScale"
+				value: MeshScale = {
+					scale: f32x3 = [26 9 1]
+				}
+			},
+			{
+				type: string = "ModelRender"
+				value: ModelRender = {
+					material: u64 = 4398068869309258943
+					mesh: u64 = 9004562766053165195
+				}
+			},
+			{
+				type: string = "Tag"
+				value: Tag = {
+					value: string = "PB Box"
+				}
+			},
+			{
+				type: string = "Transform"
+				value: Transform = {
+					position: f32x3 = [-12 -3.5 0.5]
+					rotation: f32x4 = [0 0 0 1]
+					scale: f32x3 = [1 1 1]
+				}
+			}
+		]
+		scripts: Script[] = []
+	},
+	{
+		parent: i32 = -1
+		components: Component[] = [
+			{
+				type: string = "CapsuleCollider"
+				value: CapsuleCollider = {
+					half_height: f32 = 0.5
+					radius: f32 = 0.5
+				}
+			},
+			{
+				type: string = "CharacterController"
+				value: CharacterController = {
+					jump_speed: f32 = 5
+					mass: f32 = 70
+					max_slope_angle: f32 = 45
+					max_strength: f32 = 100
+				}
+			},
+			{
+				type: string = "PlayerInput"
+				value: PlayerInput = {
+					eye_height: f32 = 1.6
+					look_sensitivity: f32 = 0.15
+					move_speed: f32 = 6
+				}
+			},
+			{
+				type: string = "Tag"
+				value: Tag = {
+					value: string = "New Entity"
+				}
+			},
+			{
+				type: string = "Transform"
+				value: Transform = {
+					position: f32x3 = [6.306649 8.866383 2.5955074]
+					rotation: f32x4 = [0 0 0 1]
+					scale: f32x3 = [1 1 1]
+				}
+			}
+		]
+		scripts: Script[] = []
+	}
+]
+relations: Relation[] = []

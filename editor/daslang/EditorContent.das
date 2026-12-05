@@ -16,6 +16,7 @@ module EditorContent shared public
 require daslib/async_boost
 require tryengine/Assets
 require tryengine/Ecs
+require tryengine/Log
 require tryengine/Loader
 require tryengine/Prefab
 require tryengine/Scene
@@ -24,7 +25,7 @@ require tryengine/Scene
 //! editor action that starts a load calls it first, or the failure would block it.
 def public ReleaseFailedLoad() {
     if (Loader::IsFailed()) {
-        print("[EDITOR] content load failed: {Loader::Error()}\n")
+        LogError("content load failed: {Loader::Error()}")
         Loader::Abort()
     }
 }
@@ -46,7 +47,7 @@ def public OpenScene(path : string) : void {
     await(Loader::Load(request))
 
     if (!Scene::Load(path)) {
-        print("[EDITOR] scene '{path}' failed to open\n")
+        LogError("scene '{path}' failed to open")
     }
 }
 

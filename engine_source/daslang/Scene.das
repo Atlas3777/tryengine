@@ -19,6 +19,7 @@ require tryengine/Content
 require tryengine/Ecs
 require tryengine/EcsIO
 require tryengine/FileReader
+require tryengine/Log
 // The live host only exists in the development hosts (the editor, the CLI gate and
 // the probes). The game pak is compiled without it, so these modules stay clean of
 // live: the guarded require is skipped and @live is just an unused annotation.
@@ -106,7 +107,7 @@ def public CompileScene(path : string; var text : string; var deps : Content::De
     var tpl <- EcsIO::ReadTemplateDeps(text, tplDeps)
     let error = EcsIO::TakeReadError()
     if (!empty(error)) {
-        print("[SCENE ERROR] '{path}': {error}\n")
+        LogError("scene '{path}': {error}")
         return null
     }
     clone(deps.meshes, tplDeps.meshes)
@@ -226,12 +227,12 @@ def public ApplyState(var state : SceneState) {
 
     for (mesh in active_scene.requireMeshs) {
         if (!HoldMeshResource(mesh)) {
-            print("[SCENE ERROR] mesh {mesh:d} is not resident while restoring the editor scene\n")
+            LogError("scene mesh {mesh:d} is not resident while restoring the editor scene")
         }
     }
     for (mat in active_scene.requireMaterials) {
         if (!HoldMaterialResource(mat)) {
-            print("[SCENE ERROR] material {mat:d} is not resident while restoring the editor scene\n")
+            LogError("scene material {mat:d} is not resident while restoring the editor scene")
         }
     }
 }
@@ -242,7 +243,7 @@ def public Load(path : string) : bool {
     let resolved = ScenePath(path)
     var compiled = CachedTemplate(resolved)
     if (compiled == null) {
-        print("[SCENE ERROR] Scene '{resolved}' was not preloaded; add it to the LoaderRequest before Scene::Load.\n")
+        LogError("scene '{resolved}' was not preloaded; add it to the LoaderRequest before Scene::Load")
         return false
     }
 
@@ -265,13 +266,13 @@ def private ApplyTemplate(var compiled : Ecs::EcsTemplate?; resolved : string) :
     let deps <- AssetCache::Dependencies(resolved)
     for (mesh_id in deps.meshes) {
         if (!ResourceIsReadyMesh(mesh_id)) {
-            print("[SCENE ERROR] mesh {mesh_id:d} is not loaded; preload the scene first.\n")
+            LogError("scene mesh {mesh_id:d} is not loaded; preload the scene first")
             return false
         }
     }
     for (mat_id in deps.materials) {
         if (!ResourceIsReadyMaterial(mat_id)) {
-            print("[SCENE ERROR] material {mat_id:d} is not loaded; preload the scene first.\n")
+            LogError("scene material {mat_id:d} is not loaded; preload the scene first")
             return false
         }
     }
@@ -289,12 +290,12 @@ def private ApplyTemplate(var compiled : Ecs::EcsTemplate?; resolved : string) :
     // resource was not preloaded; the frame path never starts a read.
     for (mesh_id in active_scene.requireMeshs) {
         if (!HoldMeshResource(mesh_id)) {
-            print("[SCENE ERROR] mesh {mesh_id:d} is not resident; preload the scene first.\n")
+            LogError("scene mesh {mesh_id:d} is not resident; preload the scene first")
         }
     }
     for (mat_id in active_scene.requireMaterials) {
         if (!HoldMaterialResource(mat_id)) {
-            print("[SCENE ERROR] material {mat_id:d} is not resident; preload the scene first.\n")
+            LogError("scene material {mat_id:d} is not resident; preload the scene first")
         }
     }
 
@@ -304,7 +305,7 @@ def private ApplyTemplate(var compiled : Ecs::EcsTemplate?; resolved : string) :
     // world pass is here; otherwise children would show their local pose for one frame.
     UpdateWorldTransforms()
 
-    print("[SCENE] '{scene_context.scene_path}': {length(ids)} entities, {length(active_scene.requireMeshs)} mesh(es), {length(active_scene.requireMaterials)} material(s)\n")
+    LogInfo("scene '{scene_context.scene_path}': {length(ids)} entities, {length(active_scene.requireMeshs)} mesh(es), {length(active_scene.requireMaterials)} material(s)")
     return true
 }
 
@@ -319,7 +320,7 @@ def private ResolveModels(ids : array<EntityId>) {
         }
         let refs = Model::Resolve(model.mesh, model.material)
         if (refs.mesh != 0ul && !Model::IsReady(refs)) {
-            print("[SCENE ERROR] entity mesh {refs.mesh:d} is not resident; preload the scene first.\n")
+            LogError("scene entity mesh {refs.mesh:d} is not resident; preload the scene first")
         }
         Model::WriteRefs(eid, refs)
         if (refs.material != 0ul && !active_scene.requireMaterials.contains(refs.material)) {
@@ -341,15 +342,15 @@ def public SaveCurrentScene() : void {
 def public SaveSceneAsync(path : string) : void {
     let target = ScenePath(path)
     if (empty(target)) {
-        print("[SCENE ERROR] Scene has no path; use Save As first.\n")
+        LogError("scene has no path; use Save As first")
     } else {
         let config_text = SaveSceneText()
         let written : bool <- await(FileReader::WriteFile(target, config_text))
         if (!written) {
-            print("[SCENE ERROR] Failed to write scene to '{target}'.\n")
+            LogError(LogCategory.FileSystem, "failed to write scene to '{target}'")
         } else {
             AssetCache::Invalidate(g_values, target)
-            print("[SCENE] Scene saved successfully to '{target}'.\n")
+            LogInfo("scene saved to '{target}'")
         }
     }
 }
@@ -417,7 +418,7 @@ def public GetSceneHeader(path : string) : SceneHeader {
 
     let compiled = CachedTemplate(resolved)
     if (compiled == null) {
-        print("[SCENE ERROR] Scene '{resolved}' is not loaded; request it before reading its header.\n")
+        LogError("scene '{resolved}' is not loaded; request it before reading its header")
         return <- header
     }
 

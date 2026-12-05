@@ -34,6 +34,7 @@ require tryengine/Assets
 require tryengine/Ecs
 require tryengine/EcsMacros
 require tryengine/Input
+require tryengine/Log
 require tryengine/Model
 require tryengine/Physics
 require tryengine/Profiling
@@ -124,12 +125,12 @@ var private g_has_pending : bool = false
 def public ProBuilderStart() {
     let mesh_id = Assets::IdOf(UNIT_BOX_PATH)
     if (mesh_id == 0ul) {
-        print("[PROBUILDER] mesh '{UNIT_BOX_PATH}' is not registered; check game/data/meshes/unit_box.mesh\n")
+        LogError("mesh '{UNIT_BOX_PATH}' is not registered; check game/data/meshes/unit_box.mesh")
         return
     }
     let refs = Model::Resolve(mesh_id, GridMaterialId())
     if (!refs.ok) {
-        print("[PROBUILDER] material '{GRID_MATERIAL_PATH}' is not registered\n")
+        LogError("material '{GRID_MATERIAL_PATH}' is not registered")
         return
     }
     // EditorStart also runs after a script hot reload. The reference taken on the first run
@@ -138,7 +139,7 @@ def public ProBuilderStart() {
         return
     }
     if (!Model::Reserve(refs)) {
-        print("[PROBUILDER] box assets are still loading; placement will wait for them\n")
+        LogInfo("box assets are still loading; placement will wait for them")
     }
 }
 

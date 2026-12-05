@@ -26,6 +26,7 @@ require tryengine/Content
 require tryengine/Ecs
 require tryengine/EcsIO
 require tryengine/FileReader
+require tryengine/Log
 require tryengine/Model
 require tryengine/Profiling
 require tryengine/TransformSystem
@@ -44,7 +45,7 @@ def public CompilePrefab(path : string; var text : string;
     var tpl <- EcsIO::ReadTemplateDeps(text, tplDeps)
     let error = EcsIO::TakeReadError()
     if (!empty(error)) {
-        print("[PREFAB ERROR] '{path}': {error}\n")
+        LogError("prefab '{path}': {error}")
         return null
     }
     clone(deps.meshes, tplDeps.meshes)
@@ -137,7 +138,7 @@ def private SpawnTemplate(data : PrefabTemplate?; origin : float3;
         }
         let refs = Model::Resolve(model.mesh, model.material)
         if (refs.mesh != 0ul && !Model::Hold(refs)) {
-            print("[PREFAB ERROR] mesh {refs.mesh:d} / material {refs.material:d} is not loaded; add the prefab to the LoaderRequest first\n")
+            LogError("prefab mesh {refs.mesh:d} / material {refs.material:d} is not loaded; add the prefab to the LoaderRequest first")
             Ecs::Destroy(eid)
             return INVALID_ENTITY_ID
         }
@@ -167,7 +168,7 @@ def public SpawnPrefabTemplateIds(data : PrefabTemplate?; origin : float3;
 def public Spawn(name_or_path : string; origin : float3 = float3(0.0f, 0.0f, 0.0f)) : EntityId {
     let data = GetPrefabTemplate(name_or_path)
     if (data == null) {
-        print("[PREFAB ERROR] prefab '{name_or_path}' was not preloaded; add it to the LoaderRequest first\n")
+        LogError("prefab '{name_or_path}' was not preloaded; add it to the LoaderRequest first")
         return INVALID_ENTITY_ID
     }
     return SpawnPrefabTemplate(data, origin)
@@ -186,7 +187,7 @@ def public Spawn(name_or_path : string; origin : float3 = float3(0.0f, 0.0f, 0.0
 //! Nothing else observes the world in between — this is a synchronous editor call.
 def public BuildPrefabTextFromEntity(eid : EntityId; name : string) : string {
     if (!EcsIsAlive(eid)) {
-        print("[PREFAB ERROR] cannot save: entity {Ecs::EcsRaw(eid):d} is not alive\n")
+        LogError("cannot save prefab: entity {Ecs::EcsRaw(eid):d} is not alive")
         return ""
     }
 
@@ -212,7 +213,7 @@ def public BuildPrefabTextFromEntity(eid : EntityId; name : string) : string {
 def public SavePrefabFromEntity(eid : EntityId; path : string) : bool {
     let canonical = Content::ResolvePath(DocumentKind.Prefab, path)
     if (!ends_with(canonical, ".prefab")) {
-        print("[PREFAB ERROR] save path must end with .prefab: '{path}'\n")
+        LogError("prefab save path must end with .prefab: '{path}'")
         yield false
     }
 
@@ -226,7 +227,7 @@ def public SavePrefabFromEntity(eid : EntityId; path : string) : bool {
     // filesystem directly (editor-only operation).
     let written : bool <- await(FileReader::WriteFile(canonical, text))
     if (!written) {
-        print("[PREFAB ERROR] failed to write '{canonical}'\n")
+        LogError(LogCategory.FileSystem, "failed to write prefab '{canonical}'")
         yield false
     }
 
@@ -237,6 +238,6 @@ def public SavePrefabFromEntity(eid : EntityId; path : string) : bool {
     }
 
     AssetCache::Store(g_values, "prefab", canonical, data, deps)
-    print("[PREFAB] wrote '{canonical}'\n")
+    LogInfo("prefab '{canonical}' written")
     yield true
 }

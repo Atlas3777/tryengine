@@ -1,5 +1,6 @@
 #include "engine/core/LogHistory.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -30,15 +31,60 @@ uint32_t CategoryBit(const LogCategory category) {
     return 1u << static_cast<uint32_t>(category);
 }
 
+std::atomic<LogBuffer> g_selected{LogBuffer::Session};
+std::atomic<bool> g_play_active{false};
+
 }  // namespace
 
 LogHistory::LogHistory() {
     entries_.resize(CAPACITY);
 }
 
-LogHistory& LogHistory::instance() {
+LogHistory& LogHistory::session() {
     static LogHistory history;
     return history;
+}
+
+LogHistory& LogHistory::play() {
+    static LogHistory history;
+    return history;
+}
+
+LogHistory& LogHistory::selected() {
+    return selected_buffer() == LogBuffer::Play ? play() : session();
+}
+
+void LogHistory::select(const LogBuffer buffer) {
+    g_selected.store(buffer, std::memory_order_relaxed);
+}
+
+LogBuffer LogHistory::selected_buffer() {
+    return g_selected.load(std::memory_order_relaxed);
+}
+
+void LogHistory::clear_all() {
+    session().clear();
+    play().clear();
+}
+
+bool PlayLogActive() {
+    return g_play_active.load(std::memory_order_relaxed);
+}
+
+//! Метка границы уходит в оба кольца и в файл: по ней видно, где в общем журнале
+//! запуска начался и кончился Play. Само кольцо Play после метки очищается.
+void BeginPlayLog() {
+    if (g_play_active.exchange(true, std::memory_order_acq_rel))
+        return;
+    LogHistory::play().clear();
+    LogInfo(LogCategory::Core, "play session started");
+}
+
+void EndPlayLog() {
+    if (!g_play_active.exchange(false, std::memory_order_acq_rel))
+        return;
+    LogInfo(LogCategory::Core, "play session ended");
+    LogHistory::play().clear();
 }
 
 void LogHistory::append(const LogRecord& record) {
@@ -181,7 +227,9 @@ bool LogHistory::view_file(const uint32_t index, eastl::string& out) {
 }
 
 void HistoryLogSink::write(const LogRecord& record) {
-    LogHistory::instance().append(record);
+    LogHistory::session().append(record);
+    if (PlayLogActive())
+        LogHistory::play().append(record);
 }
 
 }  // namespace tryengine::core

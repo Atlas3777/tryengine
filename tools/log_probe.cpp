@@ -2,9 +2,10 @@
 //!
 //! Built and run by tools/agent/log-probe.sh. The editor window is only a view over the
 //! same LogHistory, so what this probe verifies is what the Log panel shows: entries reach
-//! the ring from the C++ Logger, the level/category masks select them, Clear empties the
-//! ring, a full ring drops the oldest record, and the file sink has every line on disk while
-//! the stream stays open.
+//! the rings from the C++ Logger, the level/category masks select them, Clear empties the
+//! selected ring, a full ring drops the oldest record, the play ring is dropped on its
+//! boundaries while the session ring keeps everything, and the file sink has every line on
+//! disk while the stream stays open.
 
 #include <cstdio>
 #include <filesystem>
@@ -58,14 +59,14 @@ int main() {
 
     // The probe owns the ring state from here: earlier records (the sink's own "log file:"
     // line) must not confuse the counts.
-    LogHistory::instance().clear();
+    LogHistory::session().clear();
 
     LogInfo("info probe");
     LogWarn(LogCategory::Physics, "warn probe");
     LogError(LogCategory::Script, "error probe");
     LogTrace("trace probe");
 
-    Check(LogHistory::instance().count() == 4, "C++ records reach the ring");
+    Check(LogHistory::session().count() == 4, "C++ records reach the ring");
 
     const std::string file_text = ReadFile(path);
     Check(file_text.find("info probe") != std::string::npos, "file has the INFO line");
@@ -74,29 +75,45 @@ int main() {
     Check(file_text.find("trace probe") != std::string::npos, "file has the TRACE line");
 
     // Filter by importance: only errors.
-    LogHistory::instance().set_filter(LevelsMask({LogLevel::Error, LogLevel::Critical}), ~0u);
-    Check(LogHistory::instance().view_count() == 1, "level filter keeps one record");
+    LogHistory::session().set_filter(LevelsMask({LogLevel::Error, LogLevel::Critical}), ~0u);
+    Check(LogHistory::session().view_count() == 1, "level filter keeps one record");
     eastl::string message;
-    Check(LogHistory::instance().view_message(0, message) && message == "error probe",
+    Check(LogHistory::session().view_message(0, message) && message == "error probe",
           "level-filtered record is the error");
 
     // Filter by reason: only physics.
     const uint32_t physics = 1u << static_cast<uint32_t>(LogCategory::Physics);
-    LogHistory::instance().set_filter(~0u, physics);
-    Check(LogHistory::instance().view_count() == 1, "category filter keeps one record");
-    Check(LogHistory::instance().view_message(0, message) && message == "warn probe",
+    LogHistory::session().set_filter(~0u, physics);
+    Check(LogHistory::session().view_count() == 1, "category filter keeps one record");
+    Check(LogHistory::session().view_message(0, message) && message == "warn probe",
           "category-filtered record is the physics warning");
 
     // The view tells the UI when the newest visible record changes, not just when the count
     // grows: Follow has to work on a full ring too.
-    const uint64_t newest = LogHistory::instance().view_newest_sequence();
+    const uint64_t newest = LogHistory::session().view_newest_sequence();
     LogInfo(LogCategory::Physics, "second physics line");
-    Check(LogHistory::instance().view_newest_sequence() != newest, "newest sequence advances");
-    Check(LogHistory::instance().view_count() == 2, "both physics lines are visible");
+    Check(LogHistory::session().view_newest_sequence() != newest, "newest sequence advances");
+    Check(LogHistory::session().view_count() == 2, "both physics lines are visible");
 
-    LogHistory::instance().clear();
-    Check(LogHistory::instance().count() == 0, "Clear empties the ring");
-    Check(LogHistory::instance().view_count() == 0, "Clear empties the filtered view");
+    LogHistory::session().clear();
+    Check(LogHistory::session().count() == 0, "Clear empties the ring");
+    Check(LogHistory::session().view_count() == 0, "Clear empties the filtered view");
+
+    // Two rings by lifetime: the play ring is written only while the session is open and is
+    // dropped on its boundaries; the session ring keeps every record.
+    LogHistory::select(LogBuffer::Play);
+    Check(LogHistory::selected_buffer() == LogBuffer::Play, "the view can select the play ring");
+    LogHistory::select(LogBuffer::Session);
+
+    BeginPlayLog();
+    Check(PlayLogActive(), "play session is open");
+    LogInfo("play probe");
+    Check(LogHistory::play().count() == 2, "play ring holds the boundary marker and the line");
+    Check(LogHistory::session().count() == 2, "session ring holds the same two records");
+    EndPlayLog();
+    Check(!PlayLogActive(), "play session is closed");
+    Check(LogHistory::play().count() == 0, "EndPlayLog drops the play ring");
+    Check(LogHistory::session().count() == 3, "session ring keeps the play records");
 
     // Overflow: the sink path is used directly, so the probe's console and file stay short.
     const uint32_t total = LogHistory::CAPACITY + 50;
@@ -108,10 +125,10 @@ int main() {
                                eastl::string_view("log_probe.cpp"), 1};
         sink.write(record);
     }
-    LogHistory::instance().set_filter(~0u, ~0u);
-    Check(LogHistory::instance().count() == LogHistory::CAPACITY, "ring is capped at CAPACITY");
-    Check(LogHistory::instance().view_count() == LogHistory::CAPACITY, "view covers a full ring");
-    Check(LogHistory::instance().view_message(0, message) && message == "filler 50", "the oldest records were dropped");
+    LogHistory::session().set_filter(~0u, ~0u);
+    Check(LogHistory::session().count() == LogHistory::CAPACITY, "ring is capped at CAPACITY");
+    Check(LogHistory::session().view_count() == LogHistory::CAPACITY, "view covers a full ring");
+    Check(LogHistory::session().view_message(0, message) && message == "filler 50", "the oldest records were dropped");
 
     // The stream is still open after all that writing: a later line still lands.
     LogInfo("after overflow");

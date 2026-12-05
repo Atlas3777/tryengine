@@ -4,13 +4,17 @@ options _allow_imgui_legacy = true
 
 module LogWindow shared public
 
-//! Log panel: the engine's in-memory ring (engine/core/LogHistory.hpp), written by C++ and
+//! Log panel: the engine's in-memory rings (engine/core/LogHistory.hpp), written by C++ and
 //! by scripts through the same Logger.
+//!
+//! Two rings share one window: the session log (the whole run) and the play log (the current
+//! Play, dropped on Stop). The panel draws whichever `Log::Buffer` selects and follows the
+//! play boundary automatically; PlayMode opens and closes the play ring.
 //!
 //! The filter is applied in C++ (Log::SetFilter takes level and category bit masks), so a
 //! full ring costs the panel the same as a short one: only the matching rows are walked,
-//! and only the rows on screen are read from the ring. Clear empties the ring; the file on
-//! disk is the run's history and stays where it is.
+//! and only the rows on screen are read from the ring. Clear empties the selected ring; the
+//! file on disk is the run's history and stays where it is.
 
 require tryengine/Log
 require tryengine/Profiling
@@ -33,6 +37,13 @@ var private applied_categories : uint = 0xFFFFFFFF
 // Newest visible record seen last frame; Follow scrolls only when it advances, so a full
 // ring (where the count no longer grows) still tails.
 var private last_newest : uint64 = 0
+// Ring shown by the view functions. Switching buffers is a filter change for the panel:
+// the per-ring filter has to be pushed again or the new buffer keeps a stale mask.
+var private applied_buffer : LogBuffer = LogBuffer.Session
+// Play boundary seen last frame: the view follows Play in and back out of its ring.
+var private last_play_active : bool = false
+var private buffer_session_row : ClickState
+var private buffer_play_row : ClickState
 
 let private COL_TRACE = float4(0.55f, 0.55f, 0.60f, 1.0f)
 let private COL_INFO = float4(0.86f, 0.88f, 0.92f, 1.0f)
@@ -136,8 +147,27 @@ def private DrawRow(index : int) {
 [profile]
 def public DrawLogWindow() {
     EnsureInit()
+    // PlayMode opens and closes its own ring; move the view with it so the window never
+    // stays on an empty play log after Stop or misses the game startup on Play.
+    let play_active = Log::PlayActive()
+    if (play_active != last_play_active) {
+        last_play_active = play_active
+        Log::SetBuffer(play_active ? LogBuffer.Play : LogBuffer.Session)
+    }
     SetNextWindowSize(ImVec2(760.0f, 460.0f), ImGuiCond.FirstUseEver)
     window(LOG_WINDOW, (text = "Log", closable = false, flags = ImGuiWindowFlags.None)) {
+        // Whole-run log or the current play session. The tabs read the same toolbar state as
+        // the filter below, so switching one restarts the other on the new ring.
+        if (selectable_label(buffer_session_row, "Session", Log::Buffer() == LogBuffer.Session,
+                             ImGuiSelectableFlags.None, float2(64.0f, 0.0f))) {
+            Log::SetBuffer(LogBuffer.Session)
+        }
+        SameLine(0.0f, -1.0f)
+        if (selectable_label(buffer_play_row, "Play", Log::Buffer() == LogBuffer.Play,
+                             ImGuiSelectableFlags.None, float2(48.0f, 0.0f))) {
+            Log::SetBuffer(LogBuffer.Play)
+        }
+        SameLine(0.0f, -1.0f)
         // Level filter: one checkbox per severity, all on by default.
         for (i in range(length(levels))) {
             if (i > 0) {
@@ -172,9 +202,16 @@ def public DrawLogWindow() {
             }
         }
 
+        let buffer = Log::Buffer()
+        var force_filter = false
+        if (buffer != applied_buffer) {
+            applied_buffer = buffer
+            force_filter = true
+            last_newest = 0
+        }
         let level_mask = LevelMask()
         let category_mask = CategoryMask()
-        let filter_changed = level_mask != applied_levels || category_mask != applied_categories
+        let filter_changed = force_filter || level_mask != applied_levels || category_mask != applied_categories
         if (filter_changed) {
             Log::SetFilter(level_mask, category_mask)
             applied_levels = level_mask
@@ -187,7 +224,8 @@ def public DrawLogWindow() {
         let total = Log::Count()
         let shown = Log::ViewCount()
         let newest = Log::ViewNewestSequence()
-        text(LOG_SUMMARY, (text = "{shown} shown / {total} in ring"))
+        let buffer_name = buffer == LogBuffer.Play ? "play" : "session"
+        text(LOG_SUMMARY, (text = "{shown} shown / {total} in {buffer_name} log"))
         let path = Log::FilePath()
         text_wrapped(LOG_FILE_PATH, (text = empty(path) ? "file: off" : "file: {path}"))
 

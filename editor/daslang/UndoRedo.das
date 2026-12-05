@@ -24,6 +24,7 @@ require tryengine/Ecs
 require tryengine/EcsIO
 require tryengine/EcsMacros
 require tryengine/Inspect
+require tryengine/Log
 require tryengine/Prefab
 require tryengine/TransformSystem
 require tryengine/Types
@@ -203,7 +204,7 @@ def public RestoreEntityState(state : UndoEntityState) : EntityId {
 
     var tpl <- EcsIO::ReadTemplate(state.text)
     if (!empty(EcsIO::TakeReadError())) {
-        print("[UNDO] the stored entity state could not be read\n")
+        LogError("undo: the stored entity state could not be read")
         return INVALID_ENTITY_ID
     }
     var ids <- Ecs::SpawnTemplate(tpl)
@@ -419,7 +420,7 @@ def public DeleteSubtree(eid : EntityId) : bool {
         return false
     }
     if (IsEditorCamera(target)) {
-        print("[UNDO] the editor camera cannot be deleted\n")
+        LogWarn("undo: the editor camera cannot be deleted")
         return false
     }
 
@@ -427,7 +428,7 @@ def public DeleteSubtree(eid : EntityId) : bool {
     let title = empty(tag) ? "Delete entity" : "Delete '{tag}'"
     var text = Prefab::BuildPrefabTextFromEntity(target, title)
     if (empty(text)) {
-        print("[UNDO] entity {Ecs::EcsRaw(target):d} has no state to restore; not deleted\n")
+        LogError("undo: entity {Ecs::EcsRaw(target):d} has no state to restore; not deleted")
         return false
     }
 
@@ -453,12 +454,12 @@ def public DeleteSubtree(eid : EntityId) : bool {
 def private SpawnOperationSubtree(var op : UndoOperation) : EntityId {
     var tpl <- EcsIO::ReadTemplate(op.text)
     if (!empty(EcsIO::TakeReadError())) {
-        print("[UNDO] the stored entity could not be read\n")
+        LogError("undo: the stored entity could not be read")
         return INVALID_ENTITY_ID
     }
     var ids <- Ecs::SpawnTemplate(tpl)
     if (empty(ids)) {
-        print("[UNDO] the stored entity could not be spawned back\n")
+        LogError("undo: the stored entity could not be spawned back")
         return INVALID_ENTITY_ID
     }
     let root = ids[0]

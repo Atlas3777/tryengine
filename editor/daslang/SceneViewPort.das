@@ -8,6 +8,7 @@ require tryengine/Profiling
 require tryengine/AsyncTaskManager
 require tryengine/Ecs
 require tryengine/EcsMacros
+require tryengine/Log
 require tryengine/Prefab
 require tryengine/Ui
 require tryengine/Types
@@ -39,7 +40,6 @@ struct Mouse{
 
 [export]
 def GetEditorSceneViewportMouse : Mouse ? {
-    // print("scene_viewport_mouse : {scene_viewport_mouse} \n")
     return unsafe(addr(scene_viewport_mouse))
 }
 
@@ -115,11 +115,11 @@ def private HandleAssetDrop(item : AssetItem; position : float3) {
     } elif (item.ext == glb_ext || item.ext == gltf_ext) {
         path = GetModelPrefabArtifactPath(item.path, item.guid)
         if (empty(path)) {
-            print("[VIEWPORT] model '{item.name}' has no editor prefab artifact; reimport the asset\n")
+            LogError("model '{item.name}' has no editor prefab artifact; reimport the asset")
             return
         }
     } else {
-        print("[VIEWPORT] cannot spawn '{item.name}': drop a .prefab or a glTF model\n")
+        LogWarn("cannot spawn '{item.name}': drop a .prefab or a glTF model")
         return
     }
 

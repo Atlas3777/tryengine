@@ -23,6 +23,7 @@ module LiveEcs shared public
 
 require daslib/archive
 require tryengine/Ecs
+require tryengine/Log
 require live_host
 require tryengine/Model
 
@@ -52,7 +53,7 @@ def private RestoreEcsWorld() {
 
     var state : EcsLiveState
     if (!mem_archive_load(data, state, canfail = true)) {
-        print("[RELOAD] the ECS world could not be restored; the empty scene stays\n")
+        LogError("the ECS world could not be restored; the empty scene stays")
         return
     }
     Ecs::ecs_restore(state.snapshot)

@@ -313,11 +313,12 @@ void ScriptSystem::PollAsync() {
     }
 
     // A successful compile after a failed one is the moment the stale error stops being
-    // true. Drop the ring so the Log window does not keep showing it; the file on disk is
-    // the run's history and is not touched. Normal reloads keep their history.
+    // true. Drop both rings so the Log window does not keep showing it in either buffer;
+    // the file on disk is the run's history and is not touched. Normal reloads keep their
+    // history.
     const bool recovering = compile_error_;
     if (recovering)
-        LogHistory::instance().clear();
+        LogHistory::clear_all();
 
     {
         TRY_PROFILE_SCOPE("Script.Install");
@@ -485,7 +486,7 @@ Result<void> ScriptSystem::CompileAndInstall(CompileMode mode, eastl::string bef
     }
 
     if (compile_error_)
-        LogHistory::instance().clear();
+        LogHistory::clear_all();
     InstallGeneration(eastl::move(*compiled), mode, timing, eastl::move(before_hook_errors));
     MarkReady(timing);
     return {};

@@ -14,6 +14,8 @@ using tryengine::core::LogLevel;
 DAS_BASE_BIND_ENUM(tryengine::core::LogLevel, LogSeverity, Trace, Info, Warning, Error, Critical)
 DAS_BASE_BIND_ENUM(tryengine::core::LogCategory, LogCategory, General, Core, Graphics, Physics, Audio, Network,
                    Gameplay, Assert, Importer, Script, FileSystem)
+// Окно читает один из двух буферов: весь запуск (Session) или текущую игровую сессию (Play).
+DAS_BASE_BIND_ENUM(tryengine::core::LogBuffer, LogBuffer, Session, Play)
 
 namespace {
 
@@ -58,57 +60,81 @@ TRY_SCRIPT_LOG_LEVEL(LogCriticalScript, Critical)
 
 }  // namespace
 
-//! Очищает кольцо в памяти. Файл на диске не трогается: это история запуска, а не буфер окна.
+//! Очищает выбранное кольцо в памяти. Файл на диске не трогается: это история запуска, а не
+//! буфер окна.
 void LogClear() {
-    tryengine::core::LogHistory::instance().clear();
+    tryengine::core::LogHistory::selected().clear();
 }
 
 uint32_t LogRingCount() {
-    return tryengine::core::LogHistory::instance().count();
+    return tryengine::core::LogHistory::selected().count();
+}
+
+//! Буфер, который читает окно: Session — весь запуск, Play — текущая игровая сессия.
+void LogSetBuffer(tryengine::core::LogBuffer buffer) {
+    tryengine::core::LogHistory::select(buffer);
+}
+
+tryengine::core::LogBuffer LogGetBuffer() {
+    return tryengine::core::LogHistory::selected_buffer();
+}
+
+bool LogPlayActive() {
+    return tryengine::core::PlayLogActive();
+}
+
+//! Граница игровой сессии: PlayMode зовёт её из BeginPlay/EndPlay. Кольцо Play чистится
+//! на обоих концах, файл на диске сохраняет метки начала и конца.
+void LogBeginPlaySession() {
+    tryengine::core::BeginPlayLog();
+}
+
+void LogEndPlaySession() {
+    tryengine::core::EndPlayLog();
 }
 
 //! Фильтр окна. Маски: бит N — уровень/категория со значением N.
 void LogViewSetFilter(uint32_t level_mask, uint32_t category_mask) {
-    tryengine::core::LogHistory::instance().set_filter(level_mask, category_mask);
+    tryengine::core::LogHistory::selected().set_filter(level_mask, category_mask);
 }
 
 uint32_t LogViewCount() {
-    return tryengine::core::LogHistory::instance().view_count();
+    return tryengine::core::LogHistory::selected().view_count();
 }
 
 uint64_t LogViewNewestSequence() {
-    return tryengine::core::LogHistory::instance().view_newest_sequence();
+    return tryengine::core::LogHistory::selected().view_newest_sequence();
 }
 
 LogLevel LogViewLevel(uint32_t index) {
-    return tryengine::core::LogHistory::instance().view_level(index);
+    return tryengine::core::LogHistory::selected().view_level(index);
 }
 
 LogCategory LogViewCategory(uint32_t index) {
-    return tryengine::core::LogHistory::instance().view_category(index);
+    return tryengine::core::LogHistory::selected().view_category(index);
 }
 
 uint32_t LogViewLine(uint32_t index) {
-    return tryengine::core::LogHistory::instance().view_line(index);
+    return tryengine::core::LogHistory::selected().view_line(index);
 }
 
 char* LogViewTime(uint32_t index, das::Context* ctx, das::LineInfoArg* at) {
     eastl::string value;
-    if (!tryengine::core::LogHistory::instance().view_time(index, value))
+    if (!tryengine::core::LogHistory::selected().view_time(index, value))
         return AllocateString(ctx, at, {});
     return ctx->allocateString(value.c_str(), static_cast<uint32_t>(value.size()), at);
 }
 
 char* LogViewMessage(uint32_t index, das::Context* ctx, das::LineInfoArg* at) {
     eastl::string value;
-    if (!tryengine::core::LogHistory::instance().view_message(index, value))
+    if (!tryengine::core::LogHistory::selected().view_message(index, value))
         return AllocateString(ctx, at, {});
     return ctx->allocateString(value.c_str(), static_cast<uint32_t>(value.size()), at);
 }
 
 char* LogViewFile(uint32_t index, das::Context* ctx, das::LineInfoArg* at) {
     eastl::string value;
-    if (!tryengine::core::LogHistory::instance().view_file(index, value))
+    if (!tryengine::core::LogHistory::selected().view_file(index, value))
         return AllocateString(ctx, at, {});
     return ctx->allocateString(value.c_str(), static_cast<uint32_t>(value.size()), at);
 }
@@ -142,6 +168,7 @@ public:
 
         addEnumeration(new EnumerationLogSeverity());
         addEnumeration(new EnumerationLogCategory());
+        addEnumeration(new EnumerationLogBuffer());
 
         das::addExtern<DAS_BIND_FUN(LogTraceScript)>(*this, lib, "LogTrace", das::SideEffects::accessGlobal,
                                                      "LogTraceScript");
@@ -166,6 +193,16 @@ public:
         das::addExtern<DAS_BIND_FUN(LogClear)>(*this, lib, "LogClear", das::SideEffects::accessGlobal, "LogClear");
         das::addExtern<DAS_BIND_FUN(LogRingCount)>(*this, lib, "LogRingCount", das::SideEffects::accessGlobal,
                                                    "LogRingCount");
+        das::addExtern<DAS_BIND_FUN(LogSetBuffer)>(*this, lib, "LogSetBuffer", das::SideEffects::accessGlobal,
+                                                   "LogSetBuffer");
+        das::addExtern<DAS_BIND_FUN(LogGetBuffer)>(*this, lib, "LogGetBuffer", das::SideEffects::accessGlobal,
+                                                   "LogGetBuffer");
+        das::addExtern<DAS_BIND_FUN(LogPlayActive)>(*this, lib, "LogPlayActive", das::SideEffects::accessGlobal,
+                                                    "LogPlayActive");
+        das::addExtern<DAS_BIND_FUN(LogBeginPlaySession)>(*this, lib, "LogBeginPlaySession",
+                                                          das::SideEffects::accessGlobal, "LogBeginPlaySession");
+        das::addExtern<DAS_BIND_FUN(LogEndPlaySession)>(*this, lib, "LogEndPlaySession", das::SideEffects::accessGlobal,
+                                                        "LogEndPlaySession");
         das::addExtern<DAS_BIND_FUN(LogViewSetFilter)>(*this, lib, "LogViewSetFilter", das::SideEffects::accessGlobal,
                                                        "LogViewSetFilter");
         das::addExtern<DAS_BIND_FUN(LogViewCount)>(*this, lib, "LogViewCount", das::SideEffects::accessGlobal,

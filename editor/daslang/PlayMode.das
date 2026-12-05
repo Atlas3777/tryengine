@@ -17,6 +17,7 @@ require tryengine/Ecs
 require ?live_host live_host
 require ?live_host live/live_vars
 require tryengine/Loader
+require tryengine/Log
 require tryengine/Model
 require tryengine/Physics
 require tryengine/Scene
@@ -60,6 +61,7 @@ def public BeginPlay() {
     is_playing = true
     is_paused = false
 
+    Log::BeginPlaySession()
     GameStart()
     TimeReset(game_clock)
 }
@@ -92,6 +94,7 @@ def public EndPlay() {
 
     selected_eid = g_saved_selected_eid
     UndoRedo::ClearHistory()
+    Log::EndPlaySession()
 }
 
 def public PausePlay() {

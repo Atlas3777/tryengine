@@ -10,6 +10,7 @@ require tryengine/AsyncTaskManager
 require tryengine/Content
 require tryengine/Engine
 require tryengine/Input
+require tryengine/Log
 // The live host only exists in the development hosts (the editor, the CLI gate and
 // the probes). The game pak is compiled without it, so these modules stay clean of
 // live: the guarded require is skipped and @live is just an unused annotation.
@@ -60,7 +61,7 @@ def private ProcessSceneRequest() {
     // A failed request leaves the loader active so `Error()` can be read; release it, or the
     // menu would show "Loading..." forever and no further request would start.
     if (Loader::IsFailed()) {
-        print("[GAME] scene load failed: {Loader::Error()}\n")
+        LogError(LogCategory.Gameplay, "scene load failed: {Loader::Error()}")
         Loader::Abort()
         return
     }
@@ -73,7 +74,7 @@ def private ProcessSceneRequest() {
         return
     }
     if (empty(Content::Find(DocumentKind.Scene, scene))) {
-        print("[GAME] scene '{scene}' was not found\n")
+        LogError(LogCategory.Gameplay, "scene '{scene}' was not found")
         return
     }
 
@@ -92,7 +93,7 @@ def private ProcessSceneRequest() {
 // synchronous part: apply the scene and reset the world state.
 def private OnSceneLoaded(maps : table<string; AssetMap>) {
     if (!Scene::Load(g_scene)) {
-        print("[GAME] scene '{g_scene}' failed to apply\n")
+        LogError(LogCategory.Gameplay, "scene '{g_scene}' failed to apply")
         g_scene = ""
         return
     }
@@ -101,7 +102,7 @@ def private OnSceneLoaded(maps : table<string; AssetMap>) {
     Physics::Attach(game_world_clock)
     Player::Reset()
     g_ready = true
-    print("[GAME] scene '{g_scene}' loaded\n")
+    LogInfo(LogCategory.Gameplay, "scene '{g_scene}' loaded")
     g_scene = ""
     ScreenHud::Show(maps)
 }
@@ -110,7 +111,7 @@ def private OnSceneLoaded(maps : table<string; AssetMap>) {
 // from the main menu, not here: a new session starts at the menu.
 [export]
 def GameStart(){
-    print("Game Start\n")
+    LogInfo(LogCategory.Gameplay, "game started")
     RegisterGameTime()
     // The theme is a plain value with font/material keys; it is installed explicitly, not from
     // an `[init]` side effect. Keys resolve against each screen's asset map.

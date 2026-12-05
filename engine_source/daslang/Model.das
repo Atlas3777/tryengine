@@ -22,6 +22,7 @@ require daslib/linq
 require tryengine/Ecs
 require tryengine/EcsIO
 require tryengine/EcsMacros
+require tryengine/Log
 require tryengine/Types
 require tryResources
 
@@ -195,7 +196,7 @@ def public ApplyToEntity(target_eid : EntityId; verbose : bool = true) : bool {
     let refs = Resolve(model.mesh, model.material)
     if (!Reserve(refs)) {
         if (verbose) {
-            print("[MODEL ERROR] entity {Ecs::EcsRaw(target_eid):d}: mesh {refs.mesh:d} / material {refs.material:d} is not ready or the material path is unknown\n")
+            LogError("model entity {Ecs::EcsRaw(target_eid):d}: mesh {refs.mesh:d} / material {refs.material:d} is not ready or the material path is unknown")
         }
         return false
     }
