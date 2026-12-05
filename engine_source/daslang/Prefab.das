@@ -22,6 +22,7 @@ require daslib/linq
 require daslib/strings_boost
 require tryengine/AssetCache
 require tryengine/Assets
+require tryengine/Catalog
 require tryengine/Content
 require tryengine/Ecs
 require tryengine/EcsMacros
@@ -40,13 +41,13 @@ typedef public PrefabTemplate = Ecs::EcsTemplate
 // ---------------------------------------------------------------------------
 
 //! Reads a prefab text into its spawn plan and the resource ids it names.
-def public CompilePrefab(path : string; var text : string;
+def public CompilePrefab(id : uint64; var text : string;
                          var deps : Content::Dependencies) : Ecs::EcsTemplate? {
     var tplDeps : EcsIO::EcsTemplateDeps
     var tpl <- EcsIO::ReadTemplateDeps(text, tplDeps)
     let error = EcsIO::TakeReadError()
     if (!empty(error)) {
-        LogError("prefab '{path}': {error}")
+        LogError("prefab {id:d}: {error}")
         return null
     }
     clone(deps.prefabs, tplDeps.prefabs)
@@ -59,7 +60,7 @@ def public CompilePrefab(path : string; var text : string;
 // AssetCache kind
 // ---------------------------------------------------------------------------
 
-var private g_values : table<string; PrefabTemplate?>
+var private g_values : table<uint64; PrefabTemplate?>
 
 //! Document id an instance root came from. Runtime-only: the scene text carries the same id
 //! as the node's `prefab` field, and capture reads this marker to write the reference back.
@@ -89,45 +90,39 @@ def prefab_instance_support() {
                 LogError("prefab instance chain is too deep at prefab {id:d}; a prefab may reference itself")
                 return null
             }
-            let ref = Assets::PathOf(id)
-            if (empty(ref)) {
-                LogError("prefab {id:d} is not a registered asset")
-                return null
-            }
-            // The cache key is the content path the loader used, so the same normalization
-            // applies here; an absolute editor path must land on `game/content/...`.
-            let path = Content::ResolvePath(DocumentKind.Prefab, ref)
-            if (!key_exists(g_values, path)) {
-                LogError("prefab '{path}' was not preloaded; add it to the LoaderRequest first")
+            // The cache key is the document uid; the path is diagnostics only.
+            if (!key_exists(g_values, id)) {
+                LogError("prefab {id:d} was not preloaded; load its bundle first")
                 return null
             }
             var roots = 0
-            for (node in g_values[path].nodes) {
+            for (node in g_values[id].nodes) {
                 if (unsafe((*node).parent) < 0) {
                     roots += 1
                 }
             }
             if (roots != 1) {
-                LogError("prefab '{path}' has {roots} roots; an instance needs exactly one")
+                LogError("prefab {id:d} has {roots} roots; an instance needs exactly one")
                 return null
             }
-            return g_values[path]
+            return g_values[id]
         })
 }
 
-//! Starts loading one prefab document. False means the storage layer does not know the path.
-def public Request(path : string) : bool {
-    return AssetCache::Request("prefab", path)
+//! Starts loading one prefab document by uid. False means the storage layer does not know the
+//! id: the prefab text is not in a loose file or a mounted pak.
+def public Request(id : uint64) : bool {
+    return AssetCache::Request("prefab", id)
 }
 
 //! One step of the prefab state machine: reads the text once and compiles the spawn plan.
-def public Advance(path : string) : AssetCache::AssetState {
-    return AssetCache::AdvanceText(g_values, path, @@CompilePrefab)
+def public Advance(id : uint64) : AssetCache::AssetState {
+    return AssetCache::AdvanceText(g_values, id, @@CompilePrefab)
 }
 
 //! Abandons a prefab that is still loading; a compiled template stays cached.
-def public Cancel(path : string) {
-    AssetCache::Cancel(g_values, path)
+def public Cancel(id : uint64) {
+    AssetCache::Cancel(g_values, id)
 }
 
 //! Drops every compiled prefab, ready or failed.
@@ -135,23 +130,28 @@ def public Clear() {
     AssetCache::Clear(g_values, "prefab")
 }
 
-def public GetPrefabTemplate(name_or_path : string) : PrefabTemplate? {
-    let path = Content::ResolvePath(DocumentKind.Prefab, name_or_path)
-    if (AssetCache::State(path) != AssetCache::AssetState.Ready) {
-        return null
-    }
-    return g_values[path]
+def public GetPrefabTemplate(ref : string) : PrefabTemplate? {
+    return GetPrefabTemplateById(Catalog::Prefab(ref))
 }
 
-def public IsPrefabCached(name_or_path : string) : bool {
-    let path = Content::ResolvePath(DocumentKind.Prefab, name_or_path)
-    return AssetCache::State(path) == AssetCache::AssetState.Ready
+def public GetPrefabTemplateById(id : uint64) : PrefabTemplate? {
+    if (AssetCache::State(id) != AssetCache::AssetState.Ready) {
+        return null
+    }
+    return g_values[id]
+}
+
+def public IsPrefabCached(ref : string) : bool {
+    return AssetCache::State(Catalog::Prefab(ref)) == AssetCache::AssetState.Ready
 }
 
 //! Drops the compiled prefab so the next load re-reads and re-validates the document.
-def public InvalidatePrefab(name_or_path : string) {
-    let path = Content::ResolvePath(DocumentKind.Prefab, name_or_path)
-    AssetCache::Invalidate(g_values, path)
+def public InvalidatePrefab(ref : string) {
+    InvalidatePrefabById(Catalog::Prefab(ref))
+}
+
+def public InvalidatePrefabById(id : uint64) {
+    AssetCache::Invalidate(g_values, id)
 }
 
 // ---------------------------------------------------------------------------
@@ -230,16 +230,21 @@ def public SpawnPrefabTemplateIds(data : PrefabTemplate?; origin : float3;
 //! The spawn is an *instance*: one node that names the prefab document. The expanded
 //! entities belong to the prefab, so saving the scene keeps the reference and re-reads the
 //! document on the next load.
-def public Spawn(name_or_path : string; origin : float3 = float3(0.0f, 0.0f, 0.0f)) : EntityId {
-    let path = Content::ResolvePath(DocumentKind.Prefab, name_or_path)
-    let data = GetPrefabTemplate(path)
-    if (data == null) {
-        LogError("prefab '{name_or_path}' was not preloaded; add it to the LoaderRequest first")
+def public Spawn(ref : string; origin : float3 = float3(0.0f, 0.0f, 0.0f)) : EntityId {
+    let id = Catalog::Prefab(ref)
+    if (id == 0ul) {
+        LogError("prefab '{ref}' is not in a loaded bundle")
         return INVALID_ENTITY_ID
     }
-    let id = Assets::IdOf(path)
-    if (id == 0ul) {
-        LogError("prefab '{path}' has no uid; it is not a registered content asset")
+    return SpawnById(id, origin)
+}
+
+//! Synchronous spawn of an already addressed prefab document. The loader's callback uses this
+//! form; a catalog key is only one way to name the document.
+def public SpawnById(id : uint64; origin : float3 = float3(0.0f, 0.0f, 0.0f)) : EntityId {
+    let data = GetPrefabTemplateById(id)
+    if (data == null) {
+        LogError("prefab {id:d} was not preloaded; load its bundle first")
         return INVALID_ENTITY_ID
     }
 
@@ -316,13 +321,19 @@ def public SavePrefabFromEntity(eid : EntityId; path : string) : bool {
         yield false
     }
 
+    let id = Assets::RegisterPath(canonical)
+    if (id == 0ul) {
+        LogError("prefab '{canonical}' was written but is not registered")
+        yield false
+    }
+
     var deps : Content::Dependencies
-    var data = CompilePrefab(canonical, text, deps)
+    var data = CompilePrefab(id, text, deps)
     if (data == null) {
         yield false
     }
 
-    AssetCache::Store(g_values, "prefab", canonical, data, deps)
+    AssetCache::Store(g_values, "prefab", id, data, deps)
     LogInfo("prefab '{canonical}' written")
     yield true
 }

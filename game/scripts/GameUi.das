@@ -5,12 +5,11 @@ module GameUi shared public
 
 //! The game's screens and the boot/restore flow.
 //!
-//! The engine has no screen registry: a screen is a function pointer plus the flat asset map of
-//! its bundle (`Ui::ScreenRef`). This module is the manifest that can see every screen; it owns
-//! the initial menu request and the hot-reload restore, and it draws the stack. Screens push
-//! each other explicitly (the menu loads the HUD, the HUD opens pause/shop).
+//! The engine has no screen registry: a screen is a function pointer (`Ui::ScreenRef`), and
+//! assets are resolved through `tryengine/Catalog`. This module is the manifest that can see
+//! every screen; it owns the initial menu request and the hot-reload restore, and it draws the
+//! stack. Screens push each other explicitly (the menu loads the HUD, the HUD opens pause/shop).
 
-require tryengine/AssetMap
 require tryengine/AsyncTaskManager
 require tryengine/Loader
 require tryengine/Ui
@@ -23,7 +22,7 @@ require trygame/ScreenShop
 require tryUi
 
 //! Boot: load the menu bundle (its parent is the shared UI bundle with the fonts) and the fixed
-//! base UI material, then show the menu with its aliases.
+//! base UI material, then show the menu.
 def public Start() {
     if (Loader::IsActive()) {
         Loader::Abort()
@@ -37,12 +36,12 @@ def public Start() {
     StartTask(Loader::Load(request, @@OnBootLoaded))
 }
 
-def private OnBootLoaded(maps : table<string; AssetMap>) {
-    GameScreens::Show(Ui::ScreenRef(build = @@ScreenMainMenu::Draw, assets = Loader::MapOf(maps, ScreenMainMenu::kMenuBundle)))
+def private OnBootLoaded() {
+    GameScreens::Show(Ui::ScreenRef(build = @@ScreenMainMenu::Draw))
 }
 
-//! Hot reload: the world may survive, the screen stack and its asset maps do not. Reload the
-//! in-game bundles and rebuild the HUD with fresh aliases.
+//! Hot reload: the world may survive, the screen stack and its catalog visibility do not.
+//! Reload the in-game bundles and rebuild the HUD.
 def public Restore(scene_ready : bool) {
     if (!scene_ready) {
         Start()
@@ -61,8 +60,8 @@ def public Restore(scene_ready : bool) {
     StartTask(Loader::Load(request, @@OnGameLoaded))
 }
 
-def private OnGameLoaded(maps : table<string; AssetMap>) {
-    ScreenHud::Show(maps)
+def private OnGameLoaded() {
+    ScreenHud::Show()
 }
 
 //! One UI frame: keep the pause layer in sync with the clock, then draw the stack. Call inside

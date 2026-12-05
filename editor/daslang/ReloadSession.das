@@ -14,10 +14,11 @@ module ReloadSession shared public
 //!   snapshot, editor flags, player look, HUD state, physics attachment) carry themselves;
 //! * `tryengine/LiveEcs` puts the DECS world and the model pointers back.
 //!
-//! What is left is the game's screen stack: a `ScreenRef` is a function pointer plus an
-//! `AssetMap` handle, and neither survives a new script generation. This module captures the
-//! two flags needed to decide which screen belongs on top before the swap and rebuilds the
-//! stack after it. Both sides go through the same `live_store_bytes` store as `@live`.
+//! What is left is the game's screen stack: a `ScreenRef` is a function pointer, and it does
+//! not survive a new script generation. The catalog itself lives in C++, so there is no asset
+//! table to carry across. This module captures the two flags needed to decide which screen
+//! belongs on top before the swap and rebuilds the stack after it. Both sides go through the
+//! same `live_store_bytes` store as `@live`.
 
 require TryEditor
 require tryeditor/Editor

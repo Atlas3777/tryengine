@@ -7,7 +7,6 @@ module ScreenShop shared public
 //! screens can be on screen at once without either knowing about the other. The HUD pushes it
 //! with the shop asset map; Close pops it.
 
-require tryengine/AssetMap
 require tryengine/Ui
 require trygame/GameScreens
 require trygame/GameState
@@ -15,7 +14,7 @@ require trygame/UiTheme
 require trygame/UiWidgets
 
 //! Bundle of this screen; the scene request loads the same path.
-let public kShopBundle : string = "data/bundles/shop.bundle"
+let public kShopBundle : string = "shop"
 
 def private OnBuyHealth() {
     GameState::BuyHealth(10, 25.0f)
@@ -25,7 +24,7 @@ def private OnCloseShop() {
     GameScreens::Pop()
 }
 
-def public Draw(_assets : AssetMap) {
+def public Draw() {
     Ui::Backdrop("##shop", UiTheme::kPauseCurtain) {
         Ui::Panel("##cart", UiTheme::kPausePanel, UiLayout(anchor = float2(0.5f, 0.5f), spacing = 12.0f)) {
             Ui::Label("##title", "Shop", UiTheme::kTitle)

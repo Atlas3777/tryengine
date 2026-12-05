@@ -5,7 +5,6 @@ options rtti = true
 module Game shared public
 
 require math
-require tryengine/AssetMap
 require tryengine/AsyncTaskManager
 require tryengine/Content
 require tryengine/Engine
@@ -69,18 +68,14 @@ def private ProcessSceneRequest() {
         return
     }
 
-    let scene = GameState::TakeSceneRequest()
-    if (empty(scene)) {
-        return
-    }
-    if (empty(Content::Find(DocumentKind.Scene, scene))) {
-        LogError(LogCategory.Gameplay, "scene '{scene}' was not found")
+    let pending = GameState::TakeSceneRequest()
+    if (empty(pending.bundle) || empty(pending.scene)) {
         return
     }
 
-    g_scene = scene
+    g_scene = pending.scene
     var request <- LoaderRequest()
-    request.AddScene(scene)
+    request.AddBundle(pending.bundle)
     // The HUD is the screen that appears after the scene; its bundle, and the bundles of the
     // layers it can open, ride in the same request. `ScreenHud::Show` receives their maps.
     request.AddBundle(ScreenHud::kHudBundle)
@@ -91,7 +86,7 @@ def private ProcessSceneRequest() {
 
 // The loader has read, compiled and waited for everything the request named, so this is the
 // synchronous part: apply the scene and reset the world state.
-def private OnSceneLoaded(maps : table<string; AssetMap>) {
+def private OnSceneLoaded() {
     if (!Scene::Load(g_scene)) {
         LogError(LogCategory.Gameplay, "scene '{g_scene}' failed to apply")
         g_scene = ""
@@ -104,7 +99,7 @@ def private OnSceneLoaded(maps : table<string; AssetMap>) {
     g_ready = true
     LogInfo(LogCategory.Gameplay, "scene '{g_scene}' loaded")
     g_scene = ""
-    ScreenHud::Show(maps)
+    ScreenHud::Show()
 }
 
 // Explicit entry point, shared by the standalone game and editor Play. The scene is loaded

@@ -27,7 +27,7 @@ require strings
 require daslib/strings_boost
 require math
 require daslib/math_boost
-require tryengine/AssetMap
+require tryengine/Catalog
 require tryengine/Time
 require tryengine/Input
 require tryengine/Log
@@ -162,7 +162,6 @@ var private g_measure_version : uint = 0xFFFFFFFFu
 // Value watchers and material resolution bookkeeping.
 var private g_watch : table<uint64; double>
 //! Asset aliases of the screen being built; set by `Ui::Screen` for the duration of its build.
-var private g_assets : AssetMap = AssetMap()
 var private g_font_warned : table<string; int>
 var private g_material_warned : table<string; int>
 
@@ -627,10 +626,10 @@ def private ApplyStyle(nid : uint64; kind : uint; style : UiStyle; layout : UiLa
     node.layout = layout
     node.font = 0ul
     if (!empty(node.style.font)) {
-        node.font = g_assets.Font(node.style.font)
+        node.font = Catalog::Font(node.style.font)
         if (node.font == 0ul && !key_exists(g_font_warned, node.style.font)) {
             g_font_warned[node.style.font] = 1
-            LogError("ui font '{node.style.font}' is not in the screen asset map")
+            LogError("ui font '{node.style.font}' is not in the loaded bundles")
         }
     }
     g_nodes[nid] = node
@@ -834,7 +833,6 @@ def public Begin() {
     g_open = true
     g_parent = 0ul
     g_salt = 0ul
-    g_assets = AssetMap()
     g_duplicate_warned = false
     g_order.clear()
     g_commands.clear()
@@ -1100,11 +1098,11 @@ def private MaterialFor(path : string) : TryMat? {
         return null
     }
 
-    let guid = g_assets.Material(path)
+    let guid = Catalog::Material(path)
     if (guid == 0ul) {
         if (!key_exists(g_material_warned, path)) {
             g_material_warned[path] = 1
-            LogError("ui material '{path}' is not in the screen asset map")
+            LogError("ui material '{path}' is not in the loaded bundles")
         }
         return null
     }
@@ -1294,9 +1292,9 @@ def get_ui_draw_cmds() : array<UiDrawCmd>? {
 
 // --- screens -------------------------------------------------------------------------------
 
-// A screen is a build function plus the flat asset map it draws with. There is no name
-// registry and no `[init]` registration: the caller pushes a `ScreenRef` and the stack draws
-// it. Function pointers compare with `==`, which is the only identity the engine needs.
+// A screen is a build function. There is no name registry and no `[init]` registration: the
+// caller pushes a `ScreenRef` and the stack draws it. Function pointers compare with `==`,
+// which is the only identity the engine needs; assets are resolved through `Catalog`.
 
 //! Draws a screen where the call sits. `layer` namespaces node ids of stacked screens (the
 //! stack passes the layer index), so two screens drawn in one frame do not share ids.
@@ -1307,11 +1305,8 @@ def public Screen(ref : ScreenRef; layer : uint64 = 1ul) {
     }
     let saved_parent = g_parent
     let saved_salt = g_salt
-    let saved_assets = g_assets
     g_salt = MixId(saved_salt, layer)
-    g_assets = ref.assets
-    invoke(ref.build, ref.assets)
-    g_assets = saved_assets
+    invoke(ref.build)
     g_salt = saved_salt
     g_parent = saved_parent
 }

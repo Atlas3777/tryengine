@@ -13,7 +13,7 @@ module UiTypes shared public
 
 require math
 require daslib/math_boost
-require tryengine/AssetMap
+require tryengine/Catalog
 require tryResources
 
 //! No-argument click action. Stored per node: function pointers capture nothing, so a node can
@@ -23,17 +23,16 @@ typedef public UiAction = function<() : void>
 typedef public UiActionData = function<(data : int) : void>
 //! Sound event sink. The UI never plays audio itself; it names what should play and to whom.
 typedef public UiSoundHandler = function<(path : string; node_id : uint64) : void>
-//! One screen: the unique part of the interface, built from widgets. It receives the flat
-//! asset map of the screen bundle, so the markup names its assets explicitly and the engine
-//! never has to look a bundle up by path. Function pointers compare with `==`, which is the
-//! stack identity.
-typedef public UiScreenBuild = function<(assets : AssetMap) : void>
+//! One screen: the unique part of the interface, built from widgets. Assets are named by
+//! virtual path and resolved through `Catalog`, so the markup does not carry a table and the
+//! engine never looks a bundle up. Function pointers compare with `==`, which is the stack
+//! identity.
+typedef public UiScreenBuild = function<() : void>
 
-//! A screen value: the build function and the asset map it draws with. The engine stack stores
-//! these values; there is no name registry and no `[init]` registration.
+//! A screen value: the build function. The engine stack stores these values; there is no name
+//! registry and no `[init]` registration.
 struct public ScreenRef {
     build : UiScreenBuild = default<UiScreenBuild>
-    assets : AssetMap = AssetMap()
 }
 
 //! Mirror of tryengine::graphics::UiPass::UiDrawCmd. The pass static_asserts this layout, and
@@ -72,8 +71,8 @@ struct public UiStyle {
     //! left, top, right, bottom; any component < 0 is unset.
     padding : float4 = float4(-1.0f, -1.0f, -1.0f, -1.0f)
 
-    font : string = ""                     // font key in the screen AssetMap
-    material : string = ""                 // material key in the screen AssetMap
+    font : string = ""                     // virtual path in the catalog
+    material : string = ""                 // virtual path in the catalog
     sound_hover : string = ""
     sound_click : string = ""
     sound_press : string = ""

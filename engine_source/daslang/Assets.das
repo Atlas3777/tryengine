@@ -77,10 +77,16 @@ def public IdOf(path : string) : uint64 {
 }
 
 //! Where the bytes of `id` live: a loose file path or the authored path of a pak chunk.
-//! `""` means the id is not registered. This is number -> path, the reverse of `IdOf`; the
-//! loader uses it when a document names a resource by uid (a nested prefab).
+//! `""` means the id is not registered. This is number -> path, the reverse of `IdOf`; it is
+//! diagnostics and editor state, never identity.
 def public PathOf(id : uint64) : string {
     return AssetPathOf(id)
+}
+
+//! True when the id is registered: a loose file or a chunk of a mounted pak. The loader uses
+//! it before it queues a document a number refers to.
+def public Known(id : uint64) : bool {
+    return id != 0ul && !empty(AssetPathOf(id))
 }
 
 //! True for a derived asset: an imported artifact (a model drop's editor prefab) or a chunk
@@ -96,16 +102,21 @@ def public RegisterPath(path : string) : uint64 {
     return RegisterAssetPath(AssetPath(path))
 }
 
+//! Starts an asynchronous text read of an already addressed id and returns its request
+//! handle. `0` means the id is not registered. The loader works by uid only; the path form
+//! below is the editor's entry point.
+def public RequestTextById(id : uint64) : uint64 {
+    if (id == 0ul) {
+        return 0ul
+    }
+    return RequestLoadText(id)
+}
+
 //! Starts an asynchronous text read and returns its request handle. `0` means the path
 //! is unknown. The caller owns the text and must finish with `TakeText` or `CancelText`;
 //! the text is freed with the request, so nothing survives the parse.
 def public RequestText(path : string) : uint64 {
-    let id = ResolveAssetPath(AssetPath(path))
-    if (id == 0ul) {
-        return 0ul
-    }
-
-    return RequestLoadText(id)
+    return RequestTextById(IdOf(path))
 }
 
 def public TextIsReady(handle : uint64) : bool {

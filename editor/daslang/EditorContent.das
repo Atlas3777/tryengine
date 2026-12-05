@@ -37,16 +37,16 @@ def public OpenScene(path : string) : void {
     ReleaseFailedLoad()
 
     // The asset API is path-id based, so a file from a dialog is registered before the loader
-    // asks for it.
-    Assets::RegisterPath(path)
+    // asks for it. The loader itself only sees the uid.
+    let id = Assets::RegisterPath(path)
     // The file may have changed since it was last opened, and the loader trusts the cache.
-    Scene::Invalidate(path)
+    Scene::InvalidatePath(path)
 
     var request <- LoaderRequest()
-    request.AddScene(path)
+    request.AddDocument("scene", id)
     await(Loader::Load(request))
 
-    if (!Scene::Load(path)) {
+    if (!Scene::LoadPath(path)) {
         LogError("scene '{path}' failed to open")
     }
 }
@@ -63,11 +63,12 @@ def public SpawnPrefab(path : string; position : float3; var out_eid : EntityId&
     ReleaseFailedLoad()
 
     // A drop may follow an edit of the file: the loader would apply the cached version.
-    Prefab::InvalidatePrefab(path)
+    let id = Assets::RegisterPath(path)
+    Prefab::InvalidatePrefabById(id)
 
     var request <- LoaderRequest()
-    request.AddPrefab(path)
+    request.AddDocument("prefab", id)
     await(Loader::Load(request))
 
-    out_eid = Prefab::Spawn(path, position)
+    out_eid = Prefab::SpawnById(id, position)
 }

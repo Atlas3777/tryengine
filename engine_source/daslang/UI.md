@@ -14,16 +14,16 @@ Retained UI на daslang: узлы (виджеты) живут между кад
 | Типы | `engine_source/daslang/UiTypes.das` | `UiStyle`, `UiLayout`, `UiTheme`, `UiButtonTemplate`, `UiDrawCmd`, easing и цвета |
 | Тема игры | `game/scripts/UiTheme.das` | цвета, размеры, шаблоны кнопок, имена звуков — «как выглядит» |
 | Составные виджеты игры | `game/scripts/UiWidgets.das` | повторяющиеся пары/группы виджетов: `StatRow`, `MeterRow` |
-| Экраны игры | `game/scripts/Screen*.das` | по файлу на экран (`main_menu`, `hud`, `pause`, `shop`): `Draw(assets : AssetMap)`, «что и где стоит» |
+| Экраны игры | `game/scripts/Screen*.das` | по файлу на экран (`main_menu`, `hud`, `pause`, `shop`): `Draw()`, «что и где стоит» |
 | Навигация | `game/scripts/GameScreens.das` | стек `ScreenRef` и политика поверх него (никогда не пустой) |
 | Boot/манифест | `game/scripts/GameUi.das` | boot-запрос меню, восстановление после горячей перезагрузки, `Frame()` |
 | Состояние экранов | `game/scripts/GameState.das` | hp/gold/volume, общие подписи, флаг паузы |
-| Поток сцен | `game/scripts/Game.das` | загрузка сцены по `GameState::RequestScene(path)`, флаг готовности для `GameUpdate` |
+| Поток сцен | `game/scripts/Game.das` | загрузка сцены по `GameState::RequestScene(bundle, scene)`, флаг готовности для `GameUpdate` |
 | Биндинги | `engine_source/graphics/src/Module_Ui.cpp` | измерение текста, размер окна, таблица строк кадра |
 | Проход | `engine_source/graphics/src/UiPass.cpp` | вершины, батчи, scissor, блендинг, SDF-текст |
 
 Правило разделения: **виджеты повторяются, экраны уникальны**. Виджет — функция модуля `Ui`;
-экран — функция модуля игры `def public Draw(assets : AssetMap)`. Ни реестра, ни имён: экран
+экран — функция модуля игры `def public Draw()`. Ни реестра, ни имён: экран
 опознаётся указателем на функцию. Стили не живут ни там, ни там: они в теме.
 
 ## Кадр
@@ -47,8 +47,8 @@ End()          layout (measure снизу вверх, arrange сверху вн�
 ## Как этим пользоваться
 
 ```das
-// Экран: функция с картой ассетов своего бандла. Карта — дескриптор из callback загрузчика.
-def public Draw(assets : AssetMap) {
+// Экран: функция без аргументов; имена ресурсов резолвит общий каталог.
+def public Draw() {
     Ui::Panel("##hud", UiTheme::kHudPanel, UiLayout(offset = float2(24.0f, 24.0f), spacing = 8.0f)) {
         Ui::Label("##hp", "HP {int(g_state.hp)} / {int(g_state.hp_max)}", UiTheme::kMuted)
         Ui::ProgressBar("##hpbar", g_state.hp / g_state.hp_max, "", UiTheme::kHpBar)
@@ -60,12 +60,12 @@ def public Draw(assets : AssetMap) {
     }
 }
 
-// Показать: указатель на функцию + карта ассетов (её приносит Loader::MapOf).
-GameScreens::Show(Ui::ScreenRef(build = @@Draw, assets = loaded_map))
+// Показать: указатель на функцию.
+GameScreens::Show(Ui::ScreenRef(build = @@Draw))
 ```
 
-`loaded_map` — `AssetMap` из `Loader::MapOf(maps, kBundle)`; экран не читает диск и не ищет
-путь. Загрузчик уже принёс бандл экрана и его родителя.
+Экран не читает диск и не ищет путь: загрузчик уже смонтировал бандл экрана и его родителя,
+а `Catalog::Texture("ui/logo.png")` резолвит имя в uid.
 
 `@@OnFire` — указатель на функцию, как в пожелании `button("##fire", @@OnFire)`: функция не
 захватывает контекст (иначе daslang пришлось бы держать замыкание в узле, а он живёт дольше
@@ -265,29 +265,28 @@ let public kDangerButton = ButtonTemplate(
 загрузилась, поэтому кадр не ломается на старте.
 
 Экран не держит guid в коде: у каждого экрана есть свой бандл
-(`game/data/bundles/<screen>.bundle`), который хранит `ключ -> guid`. Экран получает карту
-алиасов и называет ключ:
+(`game/bundles/<screen>.bundle`), который хранит `ключ -> path`. Экран называет виртуальный
+путь, а резолвит его общий каталог:
 
 ```das
 // ScreenHud.das
-def public Draw(assets : AssetMap) {
-    Ui::ImageTexture("##logo", assets.Texture("logo"), float2(24.0f, 24.0f))
-    Ui::ImageTexture("##dim", assets.Texture("logo"), float2(64.0f, 64.0f),
+def public Draw() {
+    Ui::ImageTexture("##logo", Catalog::Texture("ui/logo.png"), float2(24.0f, 24.0f))
+    Ui::ImageTexture("##dim", Catalog::Texture("ui/logo.png"), float2(64.0f, 64.0f),
                      UiStyle(color = float4(1.0f, 1.0f, 1.0f, 0.5f)))
 }
 ```
 
-Бандл загружается до показа экрана: `Game::ProcessSceneRequest` кладёт `hud.bundle` в тот же
-`LoaderRequest`, что и сцену; `ui.bundle` — корневой, в нём шрифт. `AssetMap` — только
-чтение зарегистрированной таблицы: UI сам никогда не просит ресурс, а непринесённая
-текстура просто не рисуется и один раз пишет ошибку в лог.
+Бандл загружается до показа экрана: `Game::ProcessSceneRequest` кладёт `hud` в тот же
+`LoaderRequest`, что и сцену; `ui` — корневой, в нём шрифт. Каталог — только чтение:
+UI сам никогда не просит ресурс, а непринесённая текстура просто не рисуется и один раз
+пишет ошибку в лог.
 
 - `style.color` — множитель цвета (по умолчанию белый; альфа тоже множитель), `size` — размер
   в пикселях цели;
-- guid пишется один раз — в `assets`-таблице бандла (`ref = "guid:<id>"`), рядом с
-  `kind = "texture"`. Ключ (`"logo"`) — то, что называет экран; путь и `.meta` в коде не
-  нужны. Билд берёт ассеты из `assets` бандлов и кладёт их в common-пак, поэтому отдельного
-  списка UI-текстур в C++ больше нет;
+- guid в коде не пишется: бандл `ui` объявляет `key`/`path` в `assets`, а экран называет
+  ключ (`"ui/logo.png"`). Путь и `.meta` в разметке не нужны; сборка кладёт текстуру в пак
+  этого бандла, а каталог резолвит ключ в uid;
 - настройки импорта (`format`, `generate_mips`, `max_size`, `filter`, `wrap`) лежат в `.meta`
   ассета, панель **Import Settings** показывает их для выбранного в Asset Browser файла, а
   `tools/agent/texture-probe.sh` проверяет запекание без редактора. Инструкция —
@@ -300,24 +299,26 @@ def public Draw(assets : AssetMap) {
 
 ## Шрифты и материалы
 
-`UiStyle.font` и `UiStyle.material` — не guid, а **ключи карты ассетов экрана**. Тема
-ссылается на шрифт ключом (`font = "font/body"`), а бандл экрана (или его родитель
-`ui.bundle`) хранит `ключ -> guid:<id>`:
+`UiStyle.font` и `UiStyle.material` — не guid, а **виртуальные пути каталога**. Тема
+ссылается на шрифт ключом (`font = "ui/body.ttf"`), а бандл `ui` объявляет пару
+`key`/`path`:
 
 ```das
-// ui.bundle (корень)
-{ name = "font/body", kind = "font", ref = "guid:7732110565556845333" }
-
-// hud.bundle (ребёнок)
-parent = "data/bundles/ui.bundle"
-{ name = "logo", kind = "texture", ref = "guid:14429000468236573201" }
+// game/bundles/ui.bundle
+name = "ui"
+assets: AssetRef[] = [
+    {
+        key: string = "ui/body.ttf"
+        path: string = "assets/fonts/GameSans.ttf"
+    }
+]
 ```
 
 `UiSystem::FontMaterial(font_id)` строит материал текста из базового шейдера и атласа
 шрифта; `TextureMaterial` — то же для картинки. Базовый материал UI фиксирован
 (`UiConfig.material_path`), грузится boot-запросом как ресурс и не перечисляется в бандле.
-Экран получает ключи из `AssetMap`; ни путь, ни guid в разметке не нужны. Шрифт можно
-переопределить в бандле экрана тем же ключом — ребёнок перекрывает родителя.
+Каталог живёт в C++ и один на процесс; ребёнок перекрывает ключ родителя, а несвязанные
+бандлы с одним ключом дают ошибку и требуют скоупа (`hud::ui/logo.png`).
 
 ## Свои виджеты
 
@@ -330,11 +331,10 @@ parent = "data/bundles/ui.bundle"
 
 ## Экраны
 
-Экран — функция `def public Draw(assets : AssetMap)`. Никакого реестра и никаких строковых
-имён: движок не знает, какие экраны существуют, а экран опознаётся указателем на функцию и
-хранит дескриптор карты ассетов своего бандла.
+Экран — функция `def public Draw()`. Никакого реестра и никаких строковых имён: движок не
+знает, какие экраны существуют, а экран опознаётся указателем на функцию.
 
-- `Ui::ScreenRef(build = @@Draw, assets = map)` — значение: указатель + карта;
+- `Ui::ScreenRef(build = @@Draw)` — значение: указатель на функцию;
 - `Ui::Screen(ref, layer)` — нарисовать экран на текущем месте (внутри `Frame`/другого экрана);
 - `Ui::FrameScreen(ref)` — весь кадр: `Begin` + экран + `End`;
 - `Ui::ScreenStack` — `Show`/`Push`/`Pop`/`Remove`/`Has`/`Top`/`Draw` по `ScreenRef`.

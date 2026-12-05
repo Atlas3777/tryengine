@@ -7,7 +7,6 @@ module ScreenPause shared public
 //! visible but not clickable. The layer is pushed and removed by the HUD when the clock flag
 //! changes; Resume flips the flag and pops the layer, so the menu and the paused world agree.
 
-require tryengine/AssetMap
 require tryengine/Ui
 require trygame/GameScreens
 require trygame/GameState
@@ -15,14 +14,14 @@ require trygame/UiTheme
 require trygame/UiWidgets
 
 //! Bundle of this screen; the scene request loads the same path.
-let public kPauseBundle : string = "data/bundles/pause.bundle"
+let public kPauseBundle : string = "pause"
 
 def private OnResume() {
     GameState::TogglePause()
     GameScreens::Pop()
 }
 
-def public Draw(_assets : AssetMap) {
+def public Draw() {
     Ui::Backdrop("##pause", UiTheme::kPauseCurtain) {
         Ui::Panel("##menu", UiTheme::kPausePanel, UiLayout(anchor = float2(0.5f, 0.5f), spacing = 12.0f)) {
             Ui::Label("##title", "Paused", UiTheme::kTitle)

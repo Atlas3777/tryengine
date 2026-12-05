@@ -34,21 +34,32 @@ struct public GameUiState {
 //! editor's reload snapshot.
 var public @live g_state = GameUiState()
 
-// The scene a screen asked for, "" when there is none. This is the whole hand-off: no title,
-// no flags — the screen already has its label, and what to load is a path.
+// What a screen asked the game to load: the bundle to mount and the scene key to apply. This is
+// the whole hand-off — no title, no flags. A bundle is the load unit, so the screen names it
+// together with the scene; the scene key is a virtual path in the catalog.
+struct public SceneRequest {
+    bundle : string
+    scene : string
+}
+
+var private g_requested_bundle : string
 var private g_requested_scene : string
 
-//! Asks the game to load `scene`. The game takes the request on its next frame; until then the
-//! screen can show that a load is running by asking `Loader::IsActive()`.
-def public RequestScene(scene : string) {
+//! Asks the game to load `scene` from `bundle`. The game takes the request on its next frame;
+//! until then the screen can show that a load is running by asking `Loader::IsActive()`.
+def public RequestScene(bundle : string; scene : string) {
+    g_requested_bundle = bundle
     g_requested_scene = scene
 }
 
-//! Takes the requested scene path; "" when there was none.
-def public TakeSceneRequest() : string {
-    let scene = g_requested_scene
+//! Takes the requested bundle/scene; empty strings when there was none.
+def public TakeSceneRequest() : SceneRequest {
+    var request : SceneRequest
+    request.bundle = g_requested_bundle
+    request.scene = g_requested_scene
+    g_requested_bundle = ""
     g_requested_scene = ""
-    return scene
+    return <- request
 }
 
 // Mutation helpers keep the arithmetic here: a screen must not read and write the shared state

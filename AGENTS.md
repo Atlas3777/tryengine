@@ -64,7 +64,7 @@ cmake --build build-debug --target editor -j "$(nproc)"
 - Никогда не редактируй `3rdparty/` (общий кеш исходников CPM) и ничего внутри
   `build-*`.
 - Бинарники лежат в `<каталог>/bin/editor` и `<каталог>/bin/game_client`. Запускать их
-  нужно из корня репозитория: `project.das_project`, `script_pak`, `content/`,
+  нужно из корня репозитория: `project.das_project`, `script_pak`, `bundles/`,
   `game/artifacts` открываются по относительным путям. Оба приложения GUI и требуют
   дисплей; headless-режима нет.
 - Агентские сборки используют локальный для workspace кеш `ccache` (`.cache/ccache`),
@@ -182,7 +182,7 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 
 `game_client` не компилирует скрипты: он грузит `./script_pak`. Пак собирается в окне
 `BuildSettings` редактора (`Build Scripts` / `Z`) в корень выбранной папки билда, рядом с
-`content/`; тест-компиляция — `Test Compile Scripts` / `X`. Правка `.das` не попадёт в игру,
+`bundles/`; тест-компиляция — `Test Compile Scripts` / `X`. Правка `.das` не попадёт в игру,
 пока пак не пересобран в GUI. `tools/agent/editor-check.sh` запускает редактор с таймаутом и
 ищет в консоли `error[`; он компилирует те же исходники, что и CLI-гейт, но требует дисплей.
 
@@ -293,7 +293,8 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   `Model::ClearRefs`/`Model::ReapplyPointers` (сырые указатели после снимка невалидны).
   Игра об этом не знает. `PlayMode` использует те же чанки для Play/Stop.
 - `editor/daslang/ReloadSession.das` — только координатор того, что сериализовать нельзя:
-  стек экранов игры (`ScreenRef` = указатель на функцию + хэндл `AssetMap`). До свапа он
+  стек экранов игры (`ScreenRef` = указатель на функцию; каталог имён живёт в C++ и
+  reload переживает). До свапа он
   пишет в то же хранилище пару флагов (`is_playing`, `Game::IsReady()`), после свапа
   пересоздаёт стек через `GameUi::Restore` (или зовёт `GameStart`, если Play не успел
   загрузить мир), и идемпотентно доставляет тему/клоки/привязку физики как страховку.
@@ -354,9 +355,10 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   Спавн разворачивает его, компоненты узла становятся оверрайдами корня, transient-компонент
   `PrefabInstance` помнит ссылку, а капчур пишет ссылку и не спускается в поддерево инстанса,
   поэтому сохранение сцены не дублирует содержимое префаба. Лоадер ставит такие документы в
-  очередь по uid (`Assets::PathOf`), вложенность рекурсивна. Импортируемый артефакт (дроп
+  очередь по uid, вложенность рекурсивна. Импортируемый артефакт (дроп
   модели) и чанк пака спавнятся плоско: на непакованный документ сцена ссылаться не может.
-- Сцены: `tryengine/Scene.das` — `Scene::Load(path)` применяет готовый шаблон из `AssetCache`
+- Сцены: `tryengine/Scene.das` — `Scene::Load(key)` (каталог) или `Scene::LoadPath(path)`
+  (редактор) применяет готовый шаблон из `AssetCache`
   (не читает диск и не ждёт), `Scene::SaveSceneAsync` пишет `WriteTemplateRoots` всех
   корней, `UnloadActiveScene` делает `ecs_reset`. Активная сцена держит refcount'ы
   мешей/материалов, которые собрал reader.
@@ -372,18 +374,18 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   тема (`game/scripts/UiTheme.das`: дефолтный `UiStyle` на вид + именованные стили, ставится
   явно `Ui::SetTheme` в `GameStart`, не из `[init]`) и экраны: **по файлу на экран**
   (`ScreenMainMenu.das`, `ScreenHud.das`, `ScreenPause.das`, `ScreenShop.das`), функция
-  `def public Draw(assets : AssetMap)`. Ни реестра, ни имён, ни `[init]`: движковый
-  `Ui::ScreenStack` хранит `ScreenRef` (указатель на функцию + хэндл карты ассетов), а
+  `def public Draw()`. Ни реестра, ни имён, ни `[init]`: движковый
+  `Ui::ScreenStack` хранит `ScreenRef` (указатель на функцию), а
   `GameScreens.das` — политика поверх стека (`Show`/`Push`/`Pop`/`Has` по указателю). Общие
   состояние и подписи — `GameState.das`, boot/манифест — `GameUi.das`. У одинакового
   локального id в двух слоях разные узлы: `Screen` подмешивает в id номер слоя.
   Новые стили и цвета добавляются в тему, а не в разметку.
 - Поток игры живёт в `Game.das`: `GameStart` регистрирует время, ставит тему, сбрасывает
-  сессию и зовёт `GameUi::Start()` (boot-запрос `main_menu.bundle` + базовый материал;
+  сессию и зовёт `GameUi::Start()` (boot-запрос бандла `main_menu` + базовый материал;
   callback показывает меню). Экран не может импортировать игру (игра импортирует UI), поэтому
-  меню не грузит сцену само: оно зовёт `GameState::RequestScene(path)`, а `GameUpdate`
-  забирает запрос (`ProcessSceneRequest`) и стартует `LoaderRequest` со сценой и
-  `hud`/`pause`/`shop` бандлами; callback применяет `Scene::Load` и `ScreenHud::Show(maps)`.
+  меню не грузит сцену само: оно зовёт `GameState::RequestScene(bundle, scene)`, а `GameUpdate`
+  забирает запрос (`ProcessSceneRequest`) и стартует `LoaderRequest` с этими бандлами и
+  `hud`/`pause`/`shop`; callback применяет `Scene::Load(key)` и `ScreenHud::Show()`.
   `GameUpdate` идёт только при загруженной сцене. Выход из меню — `RequestQuit()`
   (`tryInput`), тот же флаг, что у закрытия окна.
 - UI не часть `GameUpdate`: `[export] GameUiFrame()` (`game/scripts/Game.das`) вызывает и
@@ -401,58 +403,57 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   рисуются через `Ui::Backdrop` — полноэкранный слой, который забирает указатель, иначе
   нижний слой кликается сквозь окно.
 - Шрифт игрового UI — импортируемый ассет `.ttf` в `game/assets/fonts`; `FontImporter` печёт
-  SDF-атлас в `FontBinary`. Шрифт объявляется в корневом бандле `ui.bundle` (`assets`,
-  `kind = "font"`), а стиль ссылается на него ключом: `UiStyle(font = "font/body")`. UI
-  резолвит ключ через `AssetMap` текущего экрана (`UiSystem` строит материал на шрифт),
-  поэтому шрифты наследуются от `ui.bundle` и переопределяются экраном. Базовый материал UI
-  фиксирован (`UiConfig.material_path`), грузится boot-запросом (`AddResource`), сеттера
-  `UiSetAssets` нет; см. `game/assets/fonts/README.md`.
-- Текстуры игрового UI: экран получает карту ассетов и называет ключ —
-  `Ui::ImageTexture("##logo", assets.Texture("logo"), size)`. Бандл
-  (`game/data/bundles/<screen>.bundle`) хранит `ключ -> guid:<id>`; `TextureImporter`
+  SDF-атлас в `FontBinary`. Шрифт объявляется в корневом бандле `ui` (`assets` с `path`),
+  а стиль ссылается на него ключом: `UiStyle(font = "ui/body.ttf")`. UI резолвит ключ
+  через `tryengine/Catalog` (C++, один на процесс), поэтому шрифт наследуется от `ui` и
+  перекрывается ребёнком. Базовый материал UI фиксирован (`UiConfig.material_path`), грузится
+  boot-запросом (`AddResource`); см. `game/assets/fonts/README.md`.
+- Текстуры игрового UI: экран называет виртуальный путь —
+  `Ui::ImageTexture("##logo", Catalog::Texture("ui/logo.png"), size)`. Бандл
+  (`game/bundles/<screen>.bundle`) хранит `ключ -> path`; `TextureImporter`
   (`.png`/`.jpg`/`.jpeg`) печёт `TextureBinary` по настройкам из `.meta` (`format`,
-  `generate_mips`, `max_size`, `filter`, `wrap`); билд берёт UI-текстуры из `assets` бандлов
-  и кладёт в common-пак. Настройки импорта — **Import Settings**, **Reimport**; проверка —
+  `generate_mips`, `max_size`, `filter`, `wrap`); сборка кладёт текстуру в пак этого бандла.
+  Настройки импорта — **Import Settings**, **Reimport**; проверка —
   `tools/agent/texture-probe.sh`; см. `game/assets/ui/README.md`.
-- Текст контента читается только через `tryengine/Assets.das`, документ разбирается через
-  `tryengine/Content.das`: скрипт называет авторский путь,
-  движок резолвит путь в uid (`<файл>.uid` у авторитетного файла, `guid:` у импортируемого)
-  и берёт loose-файл (редактор) или чанк пака (игра). Пути в игровом коде пишутся относительно `game/`: `content/...` и `data/...`;
-  префикс `game/` подразумевается. Расширение файла указывается всегда явно, ничего не
-  дописывается. Прямой `daslib/fio`/`FileReader` в игровой логике запрещён.
+- Текст контента читается только через `tryengine/Assets.das`: в игре документ приезжает
+  чанком пака и адресуется uid, в редакторе — loose-файлом и путём, который редактор сам
+  переводит в uid (`Assets::IdOf`/`RegisterPath`). Игровой код путей не называет: бандл
+  приносит документы, а имена даёт каталог. Прямой `daslib/fio`/`FileReader` в игровой
+  логике запрещён.
 - Общий слой документов: `tryengine/Content.das`. Здесь живут путь по виду документа
-  (`DocumentKind.Scene/Prefab/Bundle`), stem, `Find` через `Assets::Exists`, разбор
-  ConfigFormat и общий сбор `model` в `Dependencies`. `Content` документы
-  не кеширует: готовые значения живут в `tryengine/AssetCache.das`.
-- `tryengine/AssetCache.das` — один кеш на все виды ассетов: общая ledger-таблица
-  (`state`, `deps`, запрос текста) плюс типизированная `table<string; T?>` в модуле вида.
+  (`DocumentKind.Scene/Prefab`), stem, `Find` через `Assets::Exists` и зависимость
+  `Dependencies`. Бандлов в рантайме нет: `.bundle` разбирает сборщик, а имена живут в
+  `tryengine/Catalog`. `Content` документы не кеширует: готовые значения живут в
+  `tryengine/AssetCache.das`.
+- `tryengine/AssetCache.das` — один кеш на все виды документов: общая ledger-таблица по
+  uid (`state`, `deps`, запрос текста) плюс типизированная `table<uint64; T?>` в модуле вида.
   Вид сам объявляет публичные `Request`/`Advance`/`Cancel` и владеет своей таблицей;
   реестра видов и строкового диспетчера нет, загрузчик называет виды явно. Поэтому новый
   вид = таблица значений + compile-функция + три точки входа + явная ветка в Loader, и
   забытый вид — ошибка компиляции, а не молчаливый `kind is not registered`.
 - Префабы: см. пункт «Префабы» в разделе ECS выше; отдельного формата у префаба нет.
-- Ассет-бандлы: `tryengine/Bundle.das` — **манифест загрузки** (`version = 3`, `name`,
-  `parent`, `prefabs`, `assets: {name, kind, ref}[]`), его видит только Loader. `ref` —
-  `guid:<id>` (текстура, шрифт) или авторский путь (`.mat`). Один родитель; ребёнок
-  переопределяет ключ. После загрузки `Bundle::Flatten` собирает плоскую таблицу
-  `ключ -> (kind, id)` и регистрирует её в `tryengine/AssetMap`; экран получает дескриптор
-  `AssetMap` из callback (`Loader::MapOf(maps, path)`), а не путь. Пути экранов — константы
-  `kHudBundle`/`kPauseBundle`/`kShopBundle`/`kMenuBundle` в файлах экранов; `Game`
-  добавляет те же пути в запрос. `Loader` разворачивает `prefabs`, ставит в очередь родителей
-  (`parents`) и добавляет `textures`/`fonts` в `Content::Dependencies`; билд читает `assets`
-  всех бандлов и кладёт их в common-пак.
+- Бандлы: `game/bundles/<имя>.bundle` — **вход сборки**, не рантайм-документ
+  (`version = 1`, `name`, `requires`, `documents: {key, path}[]`, `assets: {key, path}[]`).
+  `BuildSystem` собирает ровно `<имя>.pak` в `<build>/bundles/`, оттуда его монтирует
+  `PakManager`. `requires` — имена бандлов (DAG, специального корня нет). Адрес бандла — имя;
+  каталог имён едет в паке. Резолв — `tryengine/Catalog` (`key` или `bundle::key`): внутри
+  иерархии ребёнок перекрывает родителя, несвязанные бандлы с одним ключом — ошибка,
+  требующая скоупа. Экран не носит карту: `Catalog::Texture("ui/logo.png")` и
+  `UiStyle(font = "ui/body.ttf")` бьют в один каталог. Имена экранов — константы
+  `kHudBundle`/... в файлах экранов. Сборка поднимает общие ресурсы к ближайшему общему
+  предку; если его нет — ошибка.
 - `Game.das` — игра, точка входа и весь поток сцен; boot/экраны — `trygame/GameUi.das`.
   Отдельного `GameFlow.das` нет: он существовал только чтобы разорвать цикл импортов (игра
   видит UI, UI видит экраны, экран не может видеть игру). Теперь это общее состояние:
-  экран зовёт `GameState::RequestScene(path)`, игра забирает путь и грузит. `GameStart` ставит тему,
+  экран зовёт `GameState::RequestScene(bundle, scene)`, игра забирает их и грузит. `GameStart` ставит тему,
   сбрасывает сессию (физика, игрок) и зовёт `GameUi::Start()`. `ProcessSceneRequest` одним
-  запросом читает сцену и `hud`/`pause`/`shop` бандлы; callback применяет `Scene::Load` и
-  `ScreenHud::Show(maps)`; `GameUpdate` идёт только при загруженной сцене. Состояния у игры
+  запросом читает бандл сцены и `hud`/`pause`/`shop`; callback применяет `Scene::Load(key)` и
+  `ScreenHud::Show()`; `GameUpdate` идёт только при загруженной сцене. Состояния у игры
   два: `g_ready` (сцена применена) и путь запроса в полёте; «загружаемся» — это
   `Loader::IsActive()`, отдельного флага нет.
   Ни загрузчик, ни `Scene::Load`/`Prefab::Spawn` не читают диск. После горячей перезагрузки
   координатор (`editor/daslang/ReloadSession.das`) зовёт `GameUi::Restore(true)`: игра
-  перечитывает бандлы и строит новые карты, мир и сцена уже восстановлены движком.
+  перечитывает бандлы и заново показывает HUD, мир и сцена уже восстановлены движком.
   `Game.das` требует `tryengine/Engine` (C++-хост зовёт `EngineStart`/`EngineUpdate`:
   `TimeInit`, `TimeTick`, физика, transform) и `tryengine/Render` (экспорты игрового
   рендера); ни то, ни другое не тянет live-хост.
@@ -464,18 +465,19 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   состояние машины: `NextPhase` не сканирует имена видов. Callback вызывается один раз на `Ready`;
   после его возврата загрузчик сам делает `Finish` и освобождает ссылки. При ошибке
   callback не вызывается, фаза остаётся `Failed`, доступны `IsFailed()`/`Error()`.
-  `GameApp::Init` ничего не прогревает: только паки и `script_pak`. В редакторе Play тот
-  же путь; `PlayMode.EndPlay` делает `Loader::Abort`, а задача `Load` завершается по
-  своему поколению. Запрос типизирован (`AddScene`/`AddPrefab`/`AddBundle`), а
-  `AddResource(kind, id)` добавляет уже адресованный ресурс (базовый материал UI:
-  `ResolveAssetPath(UiMaterialPath())`). Четыре ресурсных вида (mesh/material/texture/font)
-  обслуживает одна таблица операций в Loader: «где запрашивается текстура» — одно место.
-  Callback получает `maps : table<string; AssetMap>` — плоские карты алиасов запроса.
-  `Content::Dependencies` несёт meshes/materials/textures/fonts, поэтому бандл грузит и
-  свои текстуры со шрифтом. Рантайм берёт ссылки только через `Hold*` (refcount без I/O):
+  `GameApp::Init` ничего не прогревает: только `bundles/` и `script_pak`. В редакторе Play
+  тот же путь; `PlayMode.BeginPlay` зовёт `ReloadLooseBundles()` (C++ разбирает
+  `game/bundles/*.bundle`), `EndPlay` делает `Loader::Abort`, а задача `Load` завершается
+  по своему поколению. Запрос типизирован (`AddBundle(name)`; редакторская форма —
+  `AddDocument(kind, id)`), а `AddResource(kind, id)` добавляет уже адресованный ресурс
+  (базовый материал UI: `ResolveAssetPath(UiMaterialPath())`). Четыре ресурсных вида
+  (mesh/material/texture/font) обслуживает одна таблица операций в Loader: «где
+  запрашивается текстура» — одно место. Callback не получает таблицы: после `Ready` каталог
+  уже виден, а документы лежат в `AssetCache`. `Content::Dependencies` несёт
+  prefabs/meshes/materials/textures/fonts. Рантайм берёт ссылки только через `Hold*` (refcount без I/O):
   сцена, префаб и UI не могут начать чтение с диска — это делает только Loader.
 - Камера — часть сцены: `test.scene` содержит свою `Camera`, игровой код её двигает, а не
-  создаёт и не чинит отсутствующую. `Scene::Load(path)` не принимает callback: успех —
+  создаёт и не чинит отсутствующую. `Scene::Load(key)` не принимает callback: успех —
   это `bool`, а scene-specific setup идёт сразу после него. Применение сцены синхронно и
   ничего не парсит: `Scene::Load` создаёт мир из готового набора, а не из документа.
   Асинхронность есть только в `Loader::Load`; редакторские открытие сцены и drop префаба

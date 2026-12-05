@@ -1,0 +1,11 @@
+version: u32 = 1
+name: string = "hud"
+requires: string[] = [
+	"ui"
+]
+assets: AssetRef[] = [
+	{
+		key: string = "ui/logo.png"
+		path: string = "assets/ui/logo.png"
+	}
+]

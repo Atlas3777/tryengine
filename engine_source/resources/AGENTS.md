@@ -27,16 +27,16 @@
   артефакты импорта — `RegisterArtifactPaths` (`RegisterLooseArtifact`), content-чанки
   пака — `PakManager` (`RegisterPakContent`). `ResolvePath` — единственный способ получить
   id из авторского пути, `RegisterMaterialFile` не вычисляет id сам.
-- Авторская ссылка (`AssetRef.hpp`) — одна строка: путь для авторитетного файла или
-  `guid:<u64>` для импортируемого. Она осталась там, где документ по-прежнему называет файл
-  путём (бандлы, `AssetMap`, запуск сцены из кода). `ResolveRef` переводит её в id,
-  `AssetRefOf` — обратно; `IsImported(id)` отличает производный ресурс от авторитетного.
-  В **компонентах** ссылок нет: `model.material` — это uid.
-- В паке нет каталогов, но есть таблица путей: `AssetPak.contents` адресуется uid, а
-  `content_paths` несёт пары `uid -> авторский путь` (секция `content_paths`, `PAK_VERSION 2`).
-  Без неё игра не смогла бы найти стартовую сцену и бандл, которые код и документы называют
-  путём. `AuthoritativePaths()` — список зарегистрированных loose-файлов, нужный только
-  сборщику редактора.
+- Идентичность и имя разделены. `uint64_t` — идентичность; имя — виртуальный путь в
+  каталоге бандла (`props/sword.prefab`, `ui/logo.png`), он не переводится в id сам по себе.
+  Каталог хранит `AssetRegistry`: `AddBundle`/`MountBundle`/`ResolveCatalog`, скоуп
+  `bundle::key`. `AssetRef.hpp` (`guid:`/путь) остался для редакторских ссылок и
+  `ResolveRef`/`AssetRefOf`; в документах и компонентах строк-ссылок нет.
+- Пак — рантайм-форма бандла и единственный контейнер: имя, `requires` (имена бандлов),
+  каталог `key -> (kind, uid)` и чанки (`PAK_VERSION 3`). Таблица `uid -> авторский путь`
+  едет отдельной секцией как метаданные: код, который всё ещё называет файл путём (базовый
+  материал UI), находит его в паке; идентичность по-прежнему uid. `AuthoritativePaths()` —
+  список зарегистрированных loose-файлов, нужный только сборщику редактора.
 - Единая точка чтения ассета — `ReadAssetBytes` (`AssetBytes.hpp`): `ResourceManager`
   сам выбирает `LooseFileLocation` или `PakChunkLocation`, поэтому Content/Scene/Prefab/
   Assets.das не знают, откуда читается файл, и loose/pak-ветки не расходятся. Текст
@@ -48,16 +48,15 @@
   `Scene::Load` применяет уже скомпилированный набор сущностей и диск не читает.
 - Готовые документы и префабы кеширует не C++ и не `Content`, а `tryengine/AssetCache.das`:
   одна ledger-таблица на все виды плюс типизированная таблица значений в модуле вида.
-  Значение вида — скомпилированный `EntitySet::EntitySetTemplate` (сцена или префаб) либо
-  манифест бандла; разобранный `Content::Document` не переживает компиляцию.
-  Поэтому «ресурс» в `ResourceManager` — это то, что нужно кадру (Mesh/Material/Shader/
-  Texture), а всё, что нужно DECS и скриптам, живёт в скриптовом кеше.
+  Ключ — uid документа, значение вида — скомпилированный `Ecs::EcsTemplate` (сцена или
+  префаб). Бандлов в скриптовом кеше нет: их каталог живёт в C++, а `.bundle` — вход
+  сборки. Поэтому «ресурс» в `ResourceManager` — это то, что нужно кадру (Mesh/Material/
+  Shader/Texture), а всё, что нужно DECS и скриптам, живёт в скриптовом кеше.
 - Внешность сущности — один компонент `model` (`ModelRender` из `tryengine/Types`):
   гид меша `mesh: uint64` и `material: uint64` — uid авторитетного `.mat`, ноль означает
   «материал по умолчанию из артефакта меша». Импортированный материал в это поле не
   попадает: он адресуется только дефолтом меша. `model.material` — уже id, поэтому
-  `GetSceneHeader`, `Content::CollectDependencies` и `ContentAssets.hpp` кладут его в
-  зависимости без резолва пути.
+  `GetSceneHeader` и `ContentAssets.hpp` кладут его в зависимости без резолва пути.
 - Меш-артефакт несёт материал по умолчанию (`MeshHeader.default_material`, версия 4):
   гид меша адресует только геометрию, а дефолт — данные артефакта, поэтому переимпорт
   источника обновляет его без правки авторских файлов. `BuildSystem` добирает дефолты
@@ -72,19 +71,19 @@
   `sub_assets` пустой, поэтому runtime-id совпадает с main guid.
 - Артефакт готовит `TextureProcessor` (BC-сжатие через rdo_bc и несжатые 8-битные форматы),
   формат/мипы/размер/сэмплер берутся из `TextureImportSettings` в `.meta`.
-- `AssetPak` несёт текстуры по guid. Текстуры, на которые не ссылается ни материал, ни сцена
-  (UI-спрайты), попадают в common-пак из `assets` бандлов: `BuildSystem` читает каждый
-  `.bundle` через `CollectBundleDependencies` и добавляет `texture`/`font`/`material`/`mesh`
-  записи в зависимости common-пака. Отдельного списка UI-текстур в C++ больше нет.
+- `BuildSystem` собирает по одному паку на `game/bundles/*.bundle` и пишет их в
+  `<build>/bundles/`. `PakManager` монтирует паки и регистрирует их каталог
+  (`AssetRegistry::AddBundle`); имена становятся видимыми только после `MountBundle`.
+  UI-текстуры и шрифты приезжают из `assets` своего бандла, а не из скрытого common-пака;
+  `CollectBundleDependencies` больше нет, документ бандла разбирает сборщик.
 
 ## Шрифт игрового UI
 
 - Импортируемый `.ttf` — обычный ассет: guid из `.meta`, один runtime-артефакт
   `runtime/<main_guid>/0` в формате `FontBinary` (шапка + глифы + вложенный
   `TextureBinary`), `sub_assets` пустой, поэтому runtime-id совпадает с main guid.
-- `AssetPak.fonts`/`fonts_data` кладут этот артефакт в common-пак; список берётся из
-  `assets` бандлов (`kind = "font"`), потому что ни сцена, ни префаб на шрифт не ссылаются.
-  Загрузчик ждёт шрифт как отдельный resource job в фазе Resources; Loader — `FontLoader` в
-  graphics, тип `Font` в `ResourceManager`. `UiSystem` шрифт не запрашивает: его приносит
-  бандл экрана (обычно общий `ui.bundle`), а `UiSystem::FontMaterial` только вяжет атлас к
-  готовому `Font`. Базовый материал UI грузится boot-запросом `AddResource`.
+- `AssetPak.fonts`/`fonts_data` кладут этот артефакт в пак, который объявил шрифт в
+  `assets`. Загрузчик ждёт шрифт как отдельный resource job в фазе Resources; Loader —
+  `FontLoader` в graphics, тип `Font` в `ResourceManager`. `UiSystem` шрифт не запрашивает:
+  его приносит бандл экрана (обычно общий `ui`), а `UiSystem::FontMaterial` только вяжет
+  атлас к готовому `Font`. Базовый материал UI грузится boot-запросом `AddResource`.

@@ -59,7 +59,7 @@ def BuildText() : string {
 def main() : int {
     var text = BuildText()
     var deps : Content::Dependencies
-    var compiled <- Scene::CompileScene("content/compile.scene", text, deps)
+    var compiled <- Scene::CompileScene(1ul, text, deps)
     Check(compiled != null, "the scene compiles")
     if (compiled == null) {
         print("-- {g_failures} check(s) failed --\n")
@@ -81,7 +81,7 @@ def main() : int {
     // An empty scene is a valid document.
     var empty_text = "version: u32 = 2\nkind: string = \"scene\"\nnodes: Node[] = []\nrelations: Relation[] = []\n"
     var empty_deps : Content::Dependencies
-    var empty <- Scene::CompileScene("content/empty.scene", empty_text, empty_deps)
+    var empty <- Scene::CompileScene(2ul, empty_text, empty_deps)
     Check(empty != null, "an empty scene compiles")
     if (empty != null) {
         Check(length(empty.nodes) == 0, "an empty scene has no nodes")
@@ -90,7 +90,7 @@ def main() : int {
     // A node that names itself as a parent is rejected by the reader, not by a hang.
     var bad_text = replace(BuildText(), "parent: i32 = 1", "parent: i32 = 0")
     var bad_deps : Content::Dependencies
-    var bad <- Scene::CompileScene("content/bad.scene", bad_text, bad_deps)
+    var bad <- Scene::CompileScene(3ul, bad_text, bad_deps)
     Check(bad == null, "a self-parent is rejected")
 
     print("-- {g_failures} check(s) failed --\n")

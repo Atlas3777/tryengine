@@ -15,6 +15,7 @@ module Scene shared public
 
 require tryengine/AssetCache
 require tryengine/Assets
+require tryengine/Catalog
 require tryengine/Content
 require tryengine/Ecs
 require tryengine/EcsIO
@@ -102,12 +103,12 @@ def private ScenePath(path : string) : string {
 
 //! Reads a scene text into its spawn plan and the resource ids it names. One place that
 //! turns text into a template; the loader calls it once per file.
-def public CompileScene(path : string; var text : string; var deps : Content::Dependencies) : Ecs::EcsTemplate? {
+def public CompileScene(id : uint64; var text : string; var deps : Content::Dependencies) : Ecs::EcsTemplate? {
     var tplDeps : EcsIO::EcsTemplateDeps
     var tpl <- EcsIO::ReadTemplateDeps(text, tplDeps)
     let error = EcsIO::TakeReadError()
     if (!empty(error)) {
-        LogError("scene '{path}': {error}")
+        LogError("scene {id:d}: {error}")
         return null
     }
     clone(deps.prefabs, tplDeps.prefabs)
@@ -120,37 +121,43 @@ def public CompileScene(path : string; var text : string; var deps : Content::De
 // AssetCache kind
 // ---------------------------------------------------------------------------
 
-var private g_values : table<string; Ecs::EcsTemplate?>
+var private g_values : table<uint64; Ecs::EcsTemplate?>
 
-//! Starts loading one scene document. False means the storage layer does not know the path.
-def public Request(path : string) : bool {
-    return AssetCache::Request("scene", path)
+//! Starts loading one scene document by uid. False means the storage layer does not know the
+//! id: the scene text is not in a loose file or a mounted pak.
+def public Request(id : uint64) : bool {
+    return AssetCache::Request("scene", id)
 }
 
 //! One step of the scene state machine: reads the text once and compiles the spawn plan.
-def public Advance(path : string) : AssetCache::AssetState {
-    return AssetCache::AdvanceText(g_values, path, @@CompileScene)
+def public Advance(id : uint64) : AssetCache::AssetState {
+    return AssetCache::AdvanceText(g_values, id, @@CompileScene)
 }
 
 //! Reading the scene's own table is a plain non-generic access; the generic cache only writes
 //! values, so the returned set keeps its non-const type.
-def public CachedTemplate(resolved : string) : Ecs::EcsTemplate? {
-    if (AssetCache::State(resolved) != AssetCache::AssetState.Ready) {
+def public CachedTemplate(id : uint64) : Ecs::EcsTemplate? {
+    if (AssetCache::State(id) != AssetCache::AssetState.Ready) {
         return null
     }
-    return g_values[resolved]
+    return g_values[id]
 }
 
 //! Abandons a scene that is still loading; a compiled scene stays cached.
-def public Cancel(path : string) {
-    AssetCache::Cancel(g_values, path)
+def public Cancel(id : uint64) {
+    AssetCache::Cancel(g_values, id)
 }
 
 //! Drops the compiled scene so the next load re-reads and re-validates the file. An editor
 //! action that may have changed the document on disk calls this before it starts a request:
 //! the loader trusts the cache and would otherwise apply the previous version.
-def public Invalidate(path : string) {
-    AssetCache::Invalidate(g_values, ScenePath(path))
+def public Invalidate(id : uint64) {
+    AssetCache::Invalidate(g_values, id)
+}
+
+//! Editor form of `Invalidate`: a file the editor is about to re-read is named by path.
+def public InvalidatePath(path : string) {
+    Invalidate(Assets::IdOf(ScenePath(path)))
 }
 
 //! Drops every compiled scene, ready or failed.
@@ -238,33 +245,53 @@ def public ApplyState(var state : SceneState) {
     }
 }
 
-//! Synchronous scene apply from the compiled cache. It never reads the disk and never waits:
-//! the caller must have preloaded the scene first (`Loader::Load` with `AddScene`).
-def public Load(path : string) : bool {
+//! Synchronous scene apply by catalog key (`scenes/main.scene` or `level1::scenes/main.scene`).
+//! It never reads the disk and never waits: the loader must have parsed the document first.
+def public Load(ref : string) : bool {
+    let id = Catalog::Scene(ref)
+    if (id == 0ul) {
+        return false
+    }
+    return LoadById(id)
+}
+
+//! Editor form: a scene file named by path, resolved to its uid first.
+def public LoadPath(path : string) : bool {
     let resolved = ScenePath(path)
-    var compiled = CachedTemplate(resolved)
+    let id = Assets::IdOf(resolved)
+    if (id == 0ul) {
+        LogError("scene '{resolved}' is not a registered asset")
+        return false
+    }
+    return LoadById(id)
+}
+
+//! Applies a compiled scene by uid. The loader's callback uses this form: it already knows
+//! which document it parsed, and a catalog key is only one way to name it.
+def public LoadById(id : uint64) : bool {
+    var compiled = CachedTemplate(id)
     if (compiled == null) {
-        LogError("scene '{resolved}' was not preloaded; add it to the LoaderRequest before Scene::Load")
+        LogError("scene {id:d} was not preloaded; load its bundle first")
         return false
     }
 
-    if (!ApplyTemplate(compiled, resolved)) {
+    if (!ApplyTemplate(compiled, id)) {
         return false
     }
 
-    NotifySceneLoaded(scene_context.scene_name, resolved, false)
+    NotifySceneLoaded(scene_context.scene_name, scene_context.scene_path, false)
     return true
 }
 
 //! Swaps the world for a compiled scene: validates that every resource it names is resident,
 //! installs the resource set and spawns the plan. Everything is checked before the world is
 //! touched, so a cold cache is one clear error instead of a half-applied scene.
-def private ApplyTemplate(var compiled : Ecs::EcsTemplate?; resolved : string) : bool {
+def private ApplyTemplate(var compiled : Ecs::EcsTemplate?; id : uint64) : bool {
     if (compiled == null) {
         return false
     }
 
-    let deps <- AssetCache::Dependencies(resolved)
+    let deps <- AssetCache::Dependencies(id)
     for (mesh_id in deps.meshes) {
         if (!ResourceIsReadyMesh(mesh_id)) {
             LogError("scene mesh {mesh_id:d} is not loaded; preload the scene first")
@@ -278,6 +305,7 @@ def private ApplyTemplate(var compiled : Ecs::EcsTemplate?; resolved : string) :
         }
     }
 
+    let resolved = Assets::PathOf(id)
     UnloadActiveScene()
     scene_context.scene_name = Content::Stem(resolved)
     scene_context.scene_path = resolved
@@ -360,7 +388,10 @@ def public SaveSceneAsync(path : string) : void {
         if (!written) {
             LogError(LogCategory.FileSystem, "failed to write scene to '{target}'")
         } else {
-            AssetCache::Invalidate(g_values, target)
+            let id = Assets::IdOf(target)
+            if (id != 0ul) {
+                AssetCache::Invalidate(g_values, id)
+            }
             LogInfo("scene saved to '{target}'")
         }
     }
@@ -419,7 +450,7 @@ struct SceneHeader {
 }
 
 //! Header of an already loaded scene: stem, path and the resource ids it needs. The caller
-//! loads the scene first (`Loader::Load` with `AddScene`) and reads this from the cache; the
+//! loads the scene first (a bundle request or `AddDocument`) and reads this from the cache; the
 //! build preview requests every scene of a build once and then asks for their headers.
 def public GetSceneHeader(path : string) : SceneHeader {
     let resolved = ScenePath(path)
@@ -427,13 +458,14 @@ def public GetSceneHeader(path : string) : SceneHeader {
     header.name = Content::Stem(resolved)
     header.path = resolved
 
-    let compiled = CachedTemplate(resolved)
+    let id = Assets::IdOf(resolved)
+    let compiled = CachedTemplate(id)
     if (compiled == null) {
         LogError("scene '{resolved}' is not loaded; request it before reading its header")
         return <- header
     }
 
-    let deps <- AssetCache::Dependencies(resolved)
+    let deps <- AssetCache::Dependencies(id)
     clone(header.requireMeshs, deps.meshes)
     clone(header.requireMaterials, deps.materials)
     return <- header

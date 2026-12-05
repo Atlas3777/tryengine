@@ -6,11 +6,10 @@ module ScreenHud shared public
 //! HUD: the bottom gameplay layer. Widgets in three corners show how anchors work: the panel is
 //! pinned to the top-left, the phase label to the top-right, the counter to the bottom-left.
 //!
-//! The screen owns the asset maps of the layers it can open: the scene request loads the HUD,
-//! pause and shop bundles together, and `Show` keeps their handles so a pause/shop layer is
-//! pushed with a ready map instead of looking a path up in the cache.
+//! The scene request loads the HUD, pause and shop bundles together; their names are already
+//! visible in the catalog, so a pause/shop layer is pushed without any alias table.
 
-require tryengine/AssetMap
+require tryengine/Catalog
 require tryengine/Loader
 require tryengine/Ui
 require trygame/GameScreens
@@ -22,15 +21,12 @@ require trygame/UiTheme
 require trygame/UiWidgets
 
 //! Bundle of this screen; the scene request loads the same path.
-let public kHudBundle : string = "data/bundles/hud.bundle"
+let public kHudBundle : string = "hud"
 
 // A pulse has to be requested while the node is declared: click callbacks run after the tree is
 // built, and their id scope is already gone. The button sets the flag, the HUD consumes it.
 var private g_pulse : bool = false
-//! Alias maps of the HUD and of the layers it can push (handles from the scene request).
-var private g_assets : AssetMap = AssetMap()
-var private g_pause_assets : AssetMap = AssetMap()
-var private g_shop_assets : AssetMap = AssetMap()
+
 
 def private PhaseLabel() : string {
     if (GameTime::IsGamePaused()) {
@@ -48,7 +44,7 @@ def private PhaseLabel() : string {
 def private SetPauseLayer(paused : bool) {
     let open = GameScreens::Has(@@ScreenPause::Draw)
     if (paused && !open) {
-        GameScreens::Push(Ui::ScreenRef(build = @@ScreenPause::Draw, assets = g_pause_assets))
+        GameScreens::Push(Ui::ScreenRef(build = @@ScreenPause::Draw))
     } elif (!paused && open) {
         GameScreens::Remove(@@ScreenPause::Draw)
     }
@@ -65,7 +61,7 @@ def private OnDamage() {
 }
 
 def private OnOpenShop() {
-    GameScreens::Push(Ui::ScreenRef(build = @@ScreenShop::Draw, assets = g_shop_assets))
+    GameScreens::Push(Ui::ScreenRef(build = @@ScreenShop::Draw))
 }
 
 def private OnTogglePause() {
@@ -73,12 +69,12 @@ def private OnTogglePause() {
     SetPauseLayer(GameTime::IsGamePaused())
 }
 
-def public Draw(assets : AssetMap) {
+def public Draw() {
     Ui::Panel("##hud", UiTheme::kHudPanel, UiLayout(anchor = float2(0.0f, 0.0f), offset = float2(24.0f, 24.0f), spacing = 8.0f)) {
         // A texture asset drawn directly, without a material file: the screen's asset map
         // resolves the screen-local name to the asset id, the size comes from the layout.
         Ui::Row("##brand", UiStyle(), UiLayout(spacing = 10.0f)) {
-            Ui::ImageTexture("##logo", assets.Texture("logo"), float2(24.0f, 24.0f))
+            Ui::ImageTexture("##logo", Catalog::Texture("ui/logo.png"), float2(24.0f, 24.0f))
             Ui::Column("##brand_text", UiStyle(), UiLayout(spacing = 2.0f)) {
                 Ui::Label("##title", "tryengine UI", UiTheme::kTitle)
                 Ui::Label("##subtitle", "hud screen", UiTheme::kMuted)
@@ -115,11 +111,8 @@ def public Draw(assets : AssetMap) {
     }
 }
 
-def public Show(maps : table<string; AssetMap>) {
-    g_assets = Loader::MapOf(maps, kHudBundle)
-    g_pause_assets = Loader::MapOf(maps, ScreenPause::kPauseBundle)
-    g_shop_assets = Loader::MapOf(maps, ScreenShop::kShopBundle)
-    GameScreens::Show(Ui::ScreenRef(build = @@ScreenHud::Draw, assets = g_assets))
+def public Show() {
+    GameScreens::Show(Ui::ScreenRef(build = @@ScreenHud::Draw))
 }
 
 //! Reconciles the pause layer with the clock flag for a pause pressed outside the HUD button

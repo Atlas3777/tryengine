@@ -356,7 +356,7 @@
 - Пути здесь редакторские: абсолютный из диалога, репозиторный `game/...` из дерева
   ассетов или авторский `content/...`. Загрузчик резолвит любой зарегистрированный путь,
   поэтому обёртка только регистрирует путь из диалога (`Assets::RegisterPath`) и снимает
-  устаревшую запись (`Scene::Invalidate`, `Prefab::InvalidatePrefab`); проверок домена на
+  устаревшую запись (`Scene::InvalidatePath`, `Prefab::InvalidatePrefabById`); проверок домена на
   стороне загрузчика нет — они остались только у путей, которые называет сам документ.
 - `SpawnPrefab` отдаёт `EntityId` через выходной параметр: корутина, возвращающая значение,
   не может `await` задачу загрузчика (ошибка «res only allowed for variants»), а void-корутина
@@ -408,7 +408,7 @@
   выбрасывается; строки, запечённые в байты компонентов, держит
   `PrefabTemplate.strings` (`ComponentValue` их не считает). После сохранения префаба
   `AssetCache::Store` кладёт новое значение сразу, так что следующий `Prefab::Spawn` видит
-  записанное; дроп из Asset Browser сначала делает `Prefab::InvalidatePrefab`, чтобы
+  записанное; дроп из Asset Browser сначала делает `Prefab::InvalidatePrefabById`, чтобы
   загрузчик перечитал изменённый файл, а не отдал готовый кеш.
 - Спавн идёт группами по набору компонентов (`PrefabTemplate.groups`, считается в
   `CompilePrefab`): на группу один `create_entities_from_cmp` вместо `create_entity` на
@@ -422,13 +422,13 @@
   общее — `EntitySet::CreateEntities`.
 - Полного прогрева префабов больше нет: `Prefab::RefreshContent` и
   `Assets::ContentManifest` удалены. Читает префаб только `Loader::Load`
-  (`LoaderRequest::AddPrefab`/`AddBundle`), кладёт значение в `AssetCache` и добавляет
+  (`LoaderRequest::AddDocument`/`AddBundle`), кладёт значение в `AssetCache` и добавляет
   меши/материалы в прогресс; `Prefab::Spawn("props/sword.prefab", origin)` после этого —
   hit кеша и `EntityId`. Путь пишется относительно `content/` или полным; расширение
   обязательно.
 - Дроп префаба (`SceneViewPort::SpawnDroppedPrefab` → `EditorContent::SpawnPrefab`) идёт тем
   же путём, что игра: инвалидация записи кеша, `LoaderRequest` + `await(Loader::Load(request))`,
-  затем синхронный `Prefab::Spawn`, поэтому изменённый файл не спавнится старым.
+  затем синхронный `Prefab::SpawnById`, поэтому изменённый файл не спавнится старым.
   `Prefab::SavePrefabFromEntity` пишет текст
   через `FileReader::WriteFile` (файловый менеджер сам создаёт папки), сразу кладёт его в
   кеш и обновляет дерево ассетов.
@@ -441,17 +441,16 @@
   выделенную ветку в pre-order и выкидывает `eid` и всё, у чего нет writer'а
   (`relationship`, `_world`, указатели `mesh`/`material`, `editorCameraTag`); позиция корня
   обнуляется (rotation/scale сохраняются), дерево ассетов обновляется.
-- Билд кладёт **все** `.prefab` из `game/content` и все файлы `game/data` в
-  `common_dto.pak`, вместе с мешами и материалами, которые эти префабы упоминают
-  (и их шейдерами/текстурами): иначе `Prefab::Spawn` в игре получил бы текст без ресурсов.
-  Тексты сцен — в пак своей сцены. Layout — это `id -> {offset, size}`, а `id` content-файла
-  — uid; рядом едет таблица `uid -> авторский путь`, поэтому игра находит стартовую сцену и
-  бандл, названные путём. `PakManager` монтирует paks до запуска
-  скриптов, поэтому задача `Loader::Load` читает сцены, бандлы и префабы через тот же
-  `tryengine/Assets`, что и редактор; игра не читает loose-файлы и не перечисляет контент.
+- Сборка идёт от `game/bundles/*.bundle`: один документ — один `<имя>.pak` в
+  `<build>/bundles/`. Документ перечисляет `documents` (key+path), `assets` (key+path) и
+  `requires` (имена). `BuildSystem` сам выводит зависимости (меши/материалы из документов,
+  шейдеры/текстуры из материалов, дефолтные материалы мешей), поднимает общие ресурсы к
+  ближайшему общему предку и падает, если общего предка нет. Каталог `key -> (kind, uid)`
+  едет в паке, `uid -> авторский путь` — метаданными. `PakManager` монтирует паки до
+  запуска скриптов, `Loader` делает имена видимыми через `MountBundle`.
 - `game_client` не прогревает контент: `GameApp::Init` только монтирует паки и грузит
   `script_pak`, а `GameStart` собирает `LoaderRequest` и запускает
-  `StartTask(Loader::Load(request, @@OnLoaded))`. Задача читает сцены, бандлы и префабы
+  `StartTask(Loader::Load(request, @@OnLoaded))`. Задача читает документы бандлов
   через `tryengine/Assets`; когда всё готово, `OnLoaded` синхронно применяет сцену из
   `AssetCache` и спавнит префабы. В редакторе Play тот же путь: loose-файл читается тем
   же API. `PlayMode.BeginPlay` до `GameStart` снимает снимок (DECS-heap, `SceneState`,
@@ -610,7 +609,7 @@
 ## Экраны игрового UI
 
 - Панели **Screens** и Edit-превью больше нет: `editor/daslang/UiScreens.das` удалён.
-  Экраны — обычные функции `Draw(assets : AssetMap)` из `game/scripts/Screen*.das`, их
+  Экраны — обычные функции `Draw()` из `game/scripts/Screen*.das`, их
   показывает `GameUiFrame()` в Play (тот же экспорт, что и `game_client`).
 - В Edit игра не запущена: `EditorUpdate` объявляет пустой UI-кадр (`Ui::Begin`+`Ui::End`),
   чтобы на `SceneGameView` не остался HUD от прошлого Play (список команд очищается только
@@ -670,11 +669,10 @@
 - Настройки запекания (`em_size`, `px_range`, `padding`, размер атласа, `ranges`) лежат в
   `.meta` ассета: перезапекание не требует правок кода. Меняешь содержимое артефакта —
   поднимай `FontImporter::GetVersion()`.
-- Guid из `game/assets/fonts/<Font>.ttf.meta` пишется в `assets` корневого бандла
-  `game/data/bundles/ui.bundle` (`kind = "font"`), а стили ссылаются на него ключом
-  (`UiStyle(font = "font/body")`). Сборка берёт шрифт из `assets` бандлов
-  (`BuildSystem::CollectBundleDependencies`), отдельных `BuildSettings.fonts` больше нет.
-  В редакторе шрифт работает как loose-артефакт, в игре — из common-пака.
+- Импортируемый `.ttf` объявляется в корневом бандле `game/bundles/ui.bundle`
+  (`key = "ui/body.ttf"`, `path = "assets/fonts/..."`), а стили ссылаются на ключ
+  (`UiStyle(font = "ui/body.ttf")`). Сборка кладёт шрифт в пак `ui`, остальные бандлы его
+  `require`. В редакторе шрифт работает как loose-артефакт, в игре — из пака `ui`.
 - Инструкция для человека — `game/assets/fonts/README.md`; проверка —
   `tools/agent/font-probe.sh game/assets/fonts/<Font>.ttf`.
 

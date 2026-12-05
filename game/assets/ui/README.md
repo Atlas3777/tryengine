@@ -1,7 +1,7 @@
 # UI textures
 
 Sprites and icons the game UI draws with `Ui::ImageTexture`. `logo.png` here is a placeholder the
-sample HUD uses; delete it (and the `logo` entry in `game/data/bundles/hud.bundle`) if your game
+sample HUD uses; delete it (and the `ui/logo.png` entry in `game/bundles/hud.bundle`) if your game
 has no UI texture.
 
 ## Add a texture
@@ -10,33 +10,32 @@ has no UI texture.
 2. Start the editor. `TextureImporter` registers the extension, imports the file and writes
    `YourImage.png.meta` (the asset guid plus the bake settings) and the runtime artifact
    `game/artifacts/runtime/<guid>/0` in the `TextureBinary` format.
-3. Add the texture to the bundle of the screen that draws it, e.g. `game/data/bundles/hud.bundle`:
+3. Add the texture to the bundle of the screen that draws it, e.g. `game/bundles/hud.bundle`:
 
    ```text
-   assets: BundleAsset[] = [
+   assets: AssetRef[] = [
        {
-           name: string = "logo"
-           kind: string = "texture"
-           ref: string = "guid:14429000468236573201"
+           key: string = "ui/logo.png"
+           path: string = "assets/ui/YourImage.png"
        }
    ]
    ```
 
-   `name` is the key the screen uses; `ref` is the guid from the `.meta`. A guid therefore
-   lives in exactly one authored place, and a pak needs no path table for imported assets.
+   `key` is the virtual path the screen uses; `path` is the authored file. The build turns the
+   path into a guid and puts the texture into `hud.pak`; the guid is never written by hand.
 4. Use the key in the screen:
 
    ```das
-   def public Draw(assets : AssetMap) {
-       Ui::ImageTexture("##logo", assets.Texture("logo"), float2(24.0f, 24.0f))
+   def public Draw() {
+       Ui::ImageTexture("##logo", Catalog::Texture("ui/logo.png"), float2(24.0f, 24.0f))
    }
    ```
 
-   `assets` is the flat alias map the scene request returns for this screen's bundle
-   (`Loader::MapOf`); `Texture` is a cache read. The loader has already brought the texture,
-   because the bundle is part of the request that shows the screen (`Game::ProcessSceneRequest`).
+   `Catalog::Texture` resolves the virtual path to the guid. The loader has already brought the
+   texture, because the bundle is part of the request that shows the screen
+   (`Game::ProcessSceneRequest`).
 5. Rebuild the editor and the game client. The build packs every asset named by a bundle into
-   the common pak, so a UI-only texture has no separate build setting.
+   that bundle's pak, so a UI-only texture has no separate build setting.
 
 The editor's **Import Settings** panel (select the file in the Asset Browser) shows exactly what
 the importer reads from the `.meta`, so "why is my texture compressed" is one click away.

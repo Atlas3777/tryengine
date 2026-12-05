@@ -1,0 +1,12 @@
+version: u32 = 1
+name: string = "ui"
+assets: AssetRef[] = [
+	{
+		key: string = "ui/body.ttf"
+		path: string = "assets/fonts/GoogleSans-VariableFont_GRAD,opsz,wght.ttf"
+	}
+	{
+		key: string = "ui/ui.mat"
+		path: string = "data/materials/ui.mat"
+	}
+]

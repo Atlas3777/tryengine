@@ -5,10 +5,15 @@ module Loader shared public
 
 //! Asynchronous content loader.
 //!
-//! The caller builds a `LoaderRequest` (bundles, scenes, prefabs), starts
+//! The caller builds a `LoaderRequest` naming **bundles** (`hud`, `level1`, ...), starts
 //! `Loader::Load(request, @@OnLoaded)` as a task and reads `GetProgress(phase)` while it
-//! runs. The loader expands bundles, compiles prefabs and scenes, collects mesh/material
-//! dependencies and waits for the resources.
+//! runs. Mounting a bundle makes its catalog visible; the loader then parses every document
+//! the visible catalog lists, collects mesh/material/prefab dependencies and waits for the
+//! resources.
+//!
+//! The request has no paths: a bundle is named, a document is a uid the catalog produced. The
+//! only path-addressed entry is `AddDocument`, which the editor fills after it resolves a file
+//! dialog path; the game never calls it, because the game has no loose documents.
 //!
 //! Every document kind is served by `tryengine/AssetCache`; the kind modules own their public
 //! `Request`/`Advance`/`Cancel`, and this module names them explicitly. There is no registry
@@ -30,8 +35,7 @@ require daslib/async_boost
 require strings
 require tryengine/AssetCache
 require tryengine/Assets
-require tryengine/AssetMap
-require tryengine/Bundle
+require tryengine/Catalog
 require tryengine/Content
 require tryengine/Log
 require tryengine/Prefab
@@ -49,19 +53,10 @@ enum public LoadPhase {
     Failed
 }
 
-//! Ready alias tables of one request: canonical bundle path -> `AssetMap` handle. The screen
-//! stack gets a handle from here and never looks a path up again.
-typedef public LoaderCallback = function<(maps : table<string; AssetMap>) : void>
-
-//! Handle of a requested bundle (`data/...` or canonical path); the empty map when the request
-//! did not ask for it.
-def public MapOf(maps : table<string; AssetMap>; bundle_path : string) : AssetMap {
-    let resolved = Content::ResolvePath(DocumentKind.Bundle, bundle_path)
-    if (!key_exists(maps, resolved)) {
-        return AssetMap()
-    }
-    return maps?[resolved] ?? AssetMap()
-}
+//! Called once when every requested document and resource is ready. The catalog is already
+//! visible and the cache is warm, so `Scene::Load`/`Prefab::Spawn`/`Catalog::Texture` are
+//! synchronous hits inside it. No alias table is handed out: names live in the catalog.
+typedef public LoaderCallback = function<() : void>
 
 // One already-addressed resource (mesh/material/texture/font). Content dependencies are
 // collected automatically; this is for engine-owned ids that no document names, such as the
@@ -71,26 +66,27 @@ struct public LoaderResourceRequest {
     id : uint64
 }
 
-// Builder. Array fields are filled in place; the request is consumed by `Loader::Load`.
-// A path is anything the asset registry resolves: an authored `content/...`/`data/...` path, a
-// bare name relative to the kind's root, a repository path (`game/...`) or an absolute path
-// (what a file dialog returns). Extensions are explicit; nothing is appended.
-struct public LoaderRequest {
-    prefabs : array<string>
-    bundles : array<string>
-    scenes : array<string>
-    resources : array<LoaderResourceRequest>
+// One already-addressed document. The editor resolves a file path to its uid first; the game
+// lets a bundle fill the queue from its catalog.
+struct public LoaderDocumentRequest {
+    kind : string
+    id : uint64
+}
 
-    def static AddPrefab(var self : LoaderRequest; name : string) {
-        self.prefabs |> push(name)
-    }
+// Builder. The request is consumed by `Loader::Load`.
+struct public LoaderRequest {
+    bundles : array<string>
+    documents : array<LoaderDocumentRequest>
+    resources : array<LoaderResourceRequest>
 
     def static AddBundle(var self : LoaderRequest; name : string) {
         self.bundles |> push(name)
     }
 
-    def static AddScene(var self : LoaderRequest; path : string) {
-        self.scenes |> push(path)
+    //! Editor form: a scene/prefab file that was resolved to its uid before the request.
+    //! The game never calls this; a bundled document comes from the catalog.
+    def static AddDocument(var self : LoaderRequest; kind : string; id : uint64) {
+        self.documents |> push(LoaderDocumentRequest(kind = kind, id = id))
     }
 
     def static AddResource(var self : LoaderRequest; kind : string; id : uint64) {
@@ -109,7 +105,6 @@ enum private ResourceJobKind {
 //! pass has to ask a kind what it is.
 struct private AssetJob {
     phase : LoadPhase
-    path  : string
     id    : uint64
     done  : bool
 }
@@ -118,8 +113,8 @@ struct private AssetJob {
 struct private ResourceJob {
     kind : ResourceJobKind
     id : uint64
-    //! Asset that named this resource (scene/prefab/bundle path), or "request" for an
-    //! explicit AddResource. Used only by failure messages.
+    //! Asset that named this resource (a document path), or "request"/"catalog". Diagnostics
+    //! only.
     source : string
     held : bool
     done : bool
@@ -134,23 +129,9 @@ var private g_asset_jobs : array<AssetJob>
 var private g_resource_jobs : array<ResourceJob>
 var private g_error = ""
 var private g_on_loaded : LoaderCallback = @@LoaderNoop
-var private g_maps : table<string; AssetMap>
 var private g_notified = false
 
-def private LoaderNoop(maps : table<string; AssetMap>) {
-}
-
-// Domain check for a path a **document** names (a bundle's parent and its prefab list). Those
-// are authored next to the document, so they keep their domain. A request path is different:
-// the caller may pass what a file dialog or the asset tree gave it (an absolute path, a
-// repository path, an authored `content/...` path), so the loader only asks the asset registry
-// and takes whatever it resolves.
-def private IsContentPath(path : string) : bool {
-    return starts_with(path, "content/")
-}
-
-def private IsDataPath(path : string) : bool {
-    return starts_with(path, "data/")
+def private LoaderNoop() {
 }
 
 def private HasJobs(phase : LoadPhase) : bool {
@@ -171,10 +152,10 @@ def private AllJobsDone(phase : LoadPhase) : bool {
     return true
 }
 
-//! Items done and total for one phase. `Loader::GetProgress(LoadPhase.Prefabs)` returns
-//! e.g. `float2(10, 23)` while 23 prefabs were requested and 10 are ready. A phase that
-//! has not started yet returns `float2(0, total)` as soon as its items are known; a phase
-//! with no items, and `Idle`/`Failed`, returns `float2(0, 0)`.
+//! Items done and total for one phase. A phase that has not started yet returns
+//! `float2(0, total)` as soon as its items are known; a phase with no items, and
+//! `Idle`/`Failed`, returns `float2(0, 0)`. Mounting is synchronous and happens before the
+//! first phase, so `Bundles` reports no items.
 def public GetProgress(phase : LoadPhase) : float2 {
     var done = 0
     var total = 0
@@ -224,24 +205,20 @@ def public PhaseName(phase : LoadPhase) : string {
 }
 
 //! Authored path of the document the request is working on, or "" when every document is
-//! ready (the loader is waiting for resources). A loading screen shows
-//! `PhaseName(Phase())`, `GetProgress(Phase())` and this.
+//! ready. A loading screen shows `PhaseName(Phase())`, `GetProgress(Phase())` and this.
 def public CurrentItem() : string {
     for (job in g_asset_jobs) {
         if (!job.done) {
-            return job.path
+            return Assets::PathOf(job.id)
         }
     }
     return ""
 }
 
-// The three document phases are fixed: a bundle expands into prefabs, so it always resolves
-// first, and resources wait for every document. `NextPhase` returns the first phase that has
-// work left, and `Resources` when there is none.
+// Scenes wait for no documents, prefabs depend on scenes only through the queue, and resources
+// wait for every document. `NextPhase` returns the first phase that has work left, and
+// `Resources` when there is none.
 def private NextPhase(phase : LoadPhase) : LoadPhase {
-    if (phase == LoadPhase.Idle && HasJobs(LoadPhase.Bundles)) {
-        return LoadPhase.Bundles
-    }
     if ((phase == LoadPhase.Idle || phase == LoadPhase.Bundles) && HasJobs(LoadPhase.Scenes)) {
         return LoadPhase.Scenes
     }
@@ -256,53 +233,24 @@ def private NextPhase(phase : LoadPhase) : LoadPhase {
 // Document jobs
 // ---------------------------------------------------------------------------
 
-//! Starts loading one bundle, scene or prefab by its authored path. False means the path was
-//! not found or the storage layer cannot read it.
-def private QueueBundle(path : string) : bool {
-    let resolved = Content::Find(DocumentKind.Bundle, path)
-    if (empty(resolved)) {
-        return false
-    }
-    return QueueDocument(LoadPhase.Bundles, resolved)
-}
-
-def private QueueScene(path : string) : bool {
-    let resolved = Content::Find(DocumentKind.Scene, path)
-    if (empty(resolved)) {
-        return false
-    }
-    return QueueDocument(LoadPhase.Scenes, resolved)
-}
-
-def private QueuePrefab(path : string) : bool {
-    let resolved = Content::Find(DocumentKind.Prefab, path)
-    if (empty(resolved)) {
-        return false
-    }
-    return QueueDocument(LoadPhase.Prefabs, resolved)
-}
-
-// Queues one canonical path in its phase. A record that already exists (loading, ready or
-// failed) is not requested again, so a repeated load of unchanged content does no I/O.
-def private QueueDocument(phase : LoadPhase; resolved : string) : bool {
-    let id = Assets::IdOf(resolved)
-    if (id == 0ul) {
+//! Queues one document by uid in its phase. A record that already exists (loading, ready or
+//! failed) is not requested again, so a repeated load of unchanged content does no I/O.
+def private QueueDocument(phase : LoadPhase; id : uint64) : bool {
+    if (id == 0ul || !Assets::Known(id)) {
         return false
     }
 
     for (job in g_asset_jobs) {
-        if (job.id == id) {
+        if (job.phase == phase && job.id == id) {
             return true
         }
     }
 
     var requested = false
-    if (phase == LoadPhase.Bundles) {
-        requested = Bundle::Request(resolved)
-    } elif (phase == LoadPhase.Scenes) {
-        requested = Scene::Request(resolved)
+    if (phase == LoadPhase.Scenes) {
+        requested = Scene::Request(id)
     } elif (phase == LoadPhase.Prefabs) {
-        requested = Prefab::Request(resolved)
+        requested = Prefab::Request(id)
     } else {
         LogError("loader phase '{PhaseName(phase)}' is not a document phase")
         return false
@@ -311,36 +259,70 @@ def private QueueDocument(phase : LoadPhase; resolved : string) : bool {
         return false
     }
 
-    g_asset_jobs |> push(AssetJob(phase = phase, path = resolved, id = id))
+    g_asset_jobs |> push(AssetJob(phase = phase, id = id))
+    return true
+}
+
+//! Mounts a bundle and queues everything its visible catalog lists. Mounting is a C++ table
+//! merge (no I/O): the pak was opened when the process started, so this is the synchronous
+//! half of "load a bundle". False means the bundle is not built into the mounted set.
+def private QueueBundle(name : string) : bool {
+    if (!Catalog::MountBundle(name)) {
+        LogError("bundle '{name}' is not built into the mounted set")
+        return false
+    }
+
+    let count = Catalog::Count()
+    for (index in range(count)) {
+        let kind = Catalog::KindAt(index)
+        let id = Catalog::IdAt(index)
+        if (id == 0ul) {
+            continue
+        }
+        if (kind == "scene") {
+            if (!QueueDocument(LoadPhase.Scenes, id)) {
+                LogError("scene '{Catalog::KeyAt(index)}' is not readable")
+                return false
+            }
+        } elif (kind == "prefab") {
+            if (!QueueDocument(LoadPhase.Prefabs, id)) {
+                LogError("prefab '{Catalog::KeyAt(index)}' is not readable")
+                return false
+            }
+        } elif (kind == "texture") {
+            AddResourceJob(ResourceJobKind.Texture, id, "catalog")
+        } elif (kind == "font") {
+            AddResourceJob(ResourceJobKind.Font, id, "catalog")
+        } elif (kind == "material") {
+            AddResourceJob(ResourceJobKind.Material, id, "catalog")
+        } elif (kind == "mesh") {
+            AddResourceJob(ResourceJobKind.Mesh, id, "catalog")
+        }
+    }
     return true
 }
 
 def private AdvanceDocument(job : AssetJob) : AssetCache::AssetState {
-    if (job.phase == LoadPhase.Bundles) {
-        return Bundle::Advance(job.path)
-    }
     if (job.phase == LoadPhase.Scenes) {
-        return Scene::Advance(job.path)
+        return Scene::Advance(job.id)
     }
     if (job.phase == LoadPhase.Prefabs) {
-        return Prefab::Advance(job.path)
+        return Prefab::Advance(job.id)
     }
     return AssetCache::AssetState.Failed
 }
 
 def private CancelDocument(job : AssetJob) {
-    if (job.phase == LoadPhase.Bundles) {
-        Bundle::Cancel(job.path)
-    } elif (job.phase == LoadPhase.Scenes) {
-        Scene::Cancel(job.path)
+    if (job.phase == LoadPhase.Scenes) {
+        Scene::Cancel(job.id)
     } elif (job.phase == LoadPhase.Prefabs) {
-        Prefab::Cancel(job.path)
+        Prefab::Cancel(job.id)
     }
 }
 
-// Polls one phase: advances its records, adds dependencies of ready documents and expands a
-// ready bundle into the prefabs and the parent bundle it asks for. Kind-specific validation
-// and error printing live in the kind's compile function.
+// Polls one phase: advances its records, adds dependencies of ready documents and queues the
+// prefab documents a document instantiates. Kind-specific validation and error printing live
+// in the kind's compile function.
 def private ProcessJobs(phase : LoadPhase) {
     let count = length(g_asset_jobs)
     for (index in range(count)) {
@@ -351,83 +333,35 @@ def private ProcessJobs(phase : LoadPhase) {
 
         let state = AdvanceDocument(job)
         if (state == AssetCache::AssetState.Failed) {
-            Fail("'{job.path}' failed to load")
+            Fail("'{Assets::PathOf(job.id)}' failed to load")
             return
         }
         if (state == AssetCache::AssetState.Loading) {
             continue
         }
 
-        let deps <- AssetCache::Dependencies(job.path)
-        AddDependencies(deps, job.path)
+        let path = Assets::PathOf(job.id)
+        let deps <- AssetCache::Dependencies(job.id)
+        AddDependencies(deps, path)
 
-        // Scenes and prefabs may instantiate other prefab documents by uid. The path comes
-        // from the asset registry (number -> path); everything else in the loader is still
-        // addressed by path, and the queue dedups by uid.
+        // Scenes and prefabs may instantiate other prefab documents by uid. The build
+        // guarantees the document is in this bundle or an ancestor, so the id is already
+        // registered; the queue dedups by uid.
         for (prefab_id in deps.prefabs) {
-            let ref = Assets::PathOf(prefab_id)
-            if (empty(ref)) {
-                Fail("'{job.path}': prefab {prefab_id:d} is not a registered asset")
+            if (prefab_id == 0ul) {
+                continue
+            }
+            if (!Assets::Known(prefab_id)) {
+                Fail("'{path}': prefab {prefab_id:d} is not in the loaded bundles")
                 return
             }
-            if (!QueuePrefab(ref)) {
-                Fail("'{job.path}': prefab '{ref}' was not found")
+            if (!QueueDocument(LoadPhase.Prefabs, prefab_id)) {
+                Fail("'{path}': prefab '{Assets::PathOf(prefab_id)}' was not found")
                 return
-            }
-        }
-
-        // A bundle declares its parent as another document that must be ready before the
-        // hierarchy can be linked, and expands into its own prefabs; both join the queue in
-        // the phase they belong to.
-        if (phase == LoadPhase.Bundles) {
-            for (parent_path in Bundle::Parents(job.path)) {
-                if (!IsDataPath(parent_path)) {
-                    Fail("bundle '{job.path}': parent '{parent_path}' must be a data/... path")
-                    return
-                }
-                if (!QueueBundle(parent_path)) {
-                    Fail("bundle '{job.path}': parent '{parent_path}' was not found")
-                    return
-                }
-            }
-
-            for (prefab_path in Bundle::PrefabPaths(job.path)) {
-                if (!IsContentPath(prefab_path)) {
-                    Fail("bundle '{job.path}': prefab '{prefab_path}' must be a content/... path")
-                    return
-                }
-                if (!QueuePrefab(prefab_path)) {
-                    Fail("bundle '{job.path}': prefab '{prefab_path}' was not found; check the content/ path")
-                    return
-                }
             }
         }
 
         g_asset_jobs[index].done = true
-    }
-}
-
-// Validates every bundle of the request (parents are bundle jobs too): a missing parent or a
-// cycle fails the request before any scene or prefab is allowed to run.
-def private ValidateBundles() : bool {
-    for (job in g_asset_jobs) {
-        if (job.phase != LoadPhase.Bundles) {
-            continue
-        }
-        if (!Bundle::Validate(job.path)) {
-            Fail("bundle '{job.path}' has an invalid parent chain")
-            return false
-        }
-    }
-    return true
-}
-
-def private FillMaps() {
-    clear(g_maps)
-    for (job in g_asset_jobs) {
-        if (job.phase == LoadPhase.Bundles) {
-            g_maps[job.path] = Bundle::Flatten(job.path)
-        }
     }
 }
 
@@ -436,8 +370,7 @@ def private NotifyReady() {
         return
     }
     g_notified = true
-    FillMaps()
-    invoke(g_on_loaded, g_maps)
+    invoke(g_on_loaded)
 }
 
 // ---------------------------------------------------------------------------
@@ -568,7 +501,6 @@ def private ResetState() {
     g_generation++
     g_error = ""
     g_on_loaded = @@LoaderNoop
-    clear(g_maps)
     g_notified = false
     clear(g_asset_jobs)
     clear(g_resource_jobs)
@@ -578,8 +510,9 @@ def private ResetState() {
 // Request
 // ---------------------------------------------------------------------------
 
-// Starts a request and records its callback. The loader must be idle. Document requests are
-// issued immediately; a record that is already cached needs no read at all.
+// Starts a request and records its callback. The loader must be idle. Bundles are mounted
+// immediately (a synchronous catalog merge), and every visible entry is queued; a record that
+// is already cached needs no read at all.
 def private Begin(var request : LoaderRequest; on_loaded : LoaderCallback) : bool {
     if (g_active) {
         LogError("loader: a request is already active; call Abort first")
@@ -590,23 +523,23 @@ def private Begin(var request : LoaderRequest; on_loaded : LoaderCallback) : boo
     g_active = true
     g_on_loaded = on_loaded
 
-    for (bundle_path in request.bundles) {
-        if (!QueueBundle(bundle_path)) {
-            Fail("bundle '{bundle_path}' was not found; check the data/ path")
+    for (bundle_name in request.bundles) {
+        if (!QueueBundle(bundle_name)) {
+            Fail("bundle '{bundle_name}' is not built; check game/bundles")
             return false
         }
     }
 
-    for (scene_path in request.scenes) {
-        if (!QueueScene(scene_path)) {
-            Fail("scene '{scene_path}' was not found; check the path")
+    for (document in request.documents) {
+        var phase = LoadPhase.Scenes
+        if (document.kind == "prefab") {
+            phase = LoadPhase.Prefabs
+        } elif (document.kind != "scene") {
+            Fail("document of unknown kind '{document.kind}'")
             return false
         }
-    }
-
-    for (prefab_path in request.prefabs) {
-        if (!QueuePrefab(prefab_path)) {
-            Fail("prefab '{prefab_path}' was not found; check the path")
+        if (!QueueDocument(phase, document.id)) {
+            Fail("document '{document.kind}' {document.id:d} is not readable")
             return false
         }
     }
@@ -640,7 +573,7 @@ def private Begin(var request : LoaderRequest; on_loaded : LoaderCallback) : boo
 //! Starts one request and returns its task. Use it with `StartTask`:
 //!
 //!     var request <- LoaderRequest()
-//!     request.AddScene("content/main.scene")
+//!     request.AddBundle("hud")
 //!     StartTask(Loader::Load(request, @@OnLoaded))
 //!
 //! `on_loaded` runs once when every requested document and resource is ready; `Scene::Load`
@@ -684,25 +617,12 @@ def private LoadTask(generation : uint64) : void {
     }
 }
 
-// One frame of loading. Document polling, bundle expansion, dependency collection and
-// resource polling all happen here. Does nothing after Ready/Failed.
+// One frame of loading. Document polling, dependency collection and resource polling all
+// happen here. Does nothing after Ready/Failed.
 [profile]
 def private Advance() {
     if (!g_active || g_phase == LoadPhase.Ready || g_phase == LoadPhase.Failed) {
         return
-    }
-
-    if (g_phase == LoadPhase.Bundles) {
-        ProcessJobs(LoadPhase.Bundles)
-        if (g_phase == LoadPhase.Failed) {
-            return
-        }
-        if (AllJobsDone(LoadPhase.Bundles)) {
-            if (!ValidateBundles()) {
-                return
-            }
-            g_phase = NextPhase(g_phase)
-        }
     }
 
     if (g_phase == LoadPhase.Scenes) {

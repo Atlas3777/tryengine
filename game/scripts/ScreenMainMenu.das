@@ -6,7 +6,6 @@ module ScreenMainMenu shared public
 //! The main menu: one button per scene plus Exit. It is the initial screen; a scene load
 //! replaces it with the HUD. `GameUi::Start` shows it after the menu bundle is ready.
 
-require tryengine/AssetMap
 require tryengine/Input
 require tryengine/Loader
 require tryengine/Ui
@@ -15,16 +14,16 @@ require trygame/UiTheme
 
 //! Bundle of this screen; the boot request loads the same path (its parent is the shared UI
 //! bundle with the fonts).
-let public kMenuBundle : string = "data/bundles/main_menu.bundle"
+let public kMenuBundle : string = "main_menu"
 
-// The menu is the place to edit the scene list: the game only knows how to load a path.
-// `new_scene.scene` is the scene this repository ships; the player entity lives in it, so it
-// is the entry that actually starts the game.
+// The menu is the place to edit the scene list: the game knows a bundle name and a catalog key.
+// `main` is the level bundle this repository ships; the player entity lives in it.
 let private kNewSceneTitle : string = "New Scene"
-let private kNewScenePath : string = "content/new_scene.scene"
+let private kLevelBundle : string = "main"
+let private kLevelScene : string = "new_scene.scene"
 
 def private LoadNewScene() {
-    GameState::RequestScene(kNewScenePath)
+    GameState::RequestScene(kLevelBundle, kLevelScene)
 }
 
 // Exit is the same quit flag as closing the window: the standalone game ends, the editor closes
@@ -33,7 +32,7 @@ def private ExitGame() {
     RequestQuit()
 }
 
-def public Draw(_assets : AssetMap) {
+def public Draw() {
     Ui::Backdrop("##menu_backdrop", UiTheme::kPauseCurtain) {
         Ui::Panel("##menu", UiTheme::kPausePanel, UiLayout(anchor = float2(0.5f, 0.5f), spacing = 12.0f)) {
             Ui::Label("##title", "Main Menu", UiTheme::kTitle)

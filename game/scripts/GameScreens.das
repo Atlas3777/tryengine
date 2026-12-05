@@ -5,7 +5,7 @@ module GameScreens shared public
 
 //! The game's screen stack and its navigation policy.
 //!
-//! `Ui::ScreenStack` is the mechanism: it stores `ScreenRef` values (a build function plus the
+//! `Ui::ScreenStack` is the mechanism: it stores `ScreenRef` values (a build function) and
 //! flat asset map it draws with) and draws them bottom first. There are no names and no `[init]`
 //! registration; a screen is identified by its function pointer, which compares with `==`.
 //! This module is the policy: the stack never pops its bottom layer and the HUD is the layer a

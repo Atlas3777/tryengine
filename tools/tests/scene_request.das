@@ -19,16 +19,20 @@ def Check(ok : bool; what : string) {
 
 [export]
 def main() : int {
-    Check(empty(GameState::TakeSceneRequest()), "nothing is pending before a request")
+    Check(empty(GameState::TakeSceneRequest().scene), "nothing is pending before a request")
 
-    GameState::RequestScene("content/first.scene")
-    Check(GameState::TakeSceneRequest() == "content/first.scene", "the request delivers the scene path")
-    Check(empty(GameState::TakeSceneRequest()), "a taken request is not delivered twice")
+    GameState::RequestScene("main", "content/first.scene")
+    let first = GameState::TakeSceneRequest()
+    Check(first.bundle == "main" && first.scene == "content/first.scene",
+          "the request delivers the bundle and the scene key")
+    Check(empty(GameState::TakeSceneRequest().scene), "a taken request is not delivered twice")
 
     // A second click replaces a request the game has not drained yet.
-    GameState::RequestScene("content/first.scene")
-    GameState::RequestScene("content/second.scene")
-    Check(GameState::TakeSceneRequest() == "content/second.scene", "a newer request replaces the pending one")
+    GameState::RequestScene("main", "content/first.scene")
+    GameState::RequestScene("level2", "content/second.scene")
+    let second = GameState::TakeSceneRequest()
+    Check(second.bundle == "level2" && second.scene == "content/second.scene",
+          "a newer request replaces the pending one")
 
     print("-- {g_failures} check(s) failed --\n")
     return g_failures == 0 ? 0 : 1

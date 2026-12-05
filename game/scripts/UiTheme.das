@@ -57,14 +57,14 @@ let public kTheme = UiTheme(
         padding = float4(16.0f, 14.0f, 16.0f, 14.0f)
     ),
     text = UiStyle(
-        font = "font/body",
+        font = "ui/body.ttf",
         text_size = 18.0f,
         text_color = kPaper,
         text_align = 0,
         anim_time = 0.0f
     ),
     button = UiStyle(
-        font = "font/body",
+        font = "ui/body.ttf",
         color = kInkRaised,
         hover_color = float4(0.22f, 0.29f, 0.42f, 1.0f),
         press_color = float4(0.10f, 0.12f, 0.16f, 1.0f),
@@ -81,7 +81,7 @@ let public kTheme = UiTheme(
         sound_click = kSfxClick
     ),
     bar = UiStyle(
-        font = "font/body",
+        font = "ui/body.ttf",
         color = kInkSoft,
         hover_color = kAccent,
         border_color = kLine,

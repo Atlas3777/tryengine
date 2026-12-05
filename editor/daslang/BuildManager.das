@@ -14,6 +14,7 @@ require daslib/async_boost
 require daslib/coroutines
 require daslib/linq
 
+require tryengine/Assets
 require tryengine/AsyncTaskManager
 require tryengine/Loader
 require tryengine/Scene
@@ -95,11 +96,10 @@ def private TestScriptPakTask(path : string) : void {
 // Шаги сборки: пакеты ассетов (по сценам, выбранным в этом окне) и script_pak
 // с тест-компиляцией. Create Build прогоняет их по порядку; упавший шаг останавливает сборку.
 def private AssetPaksStep(dir : string) : bool {
-    if (empty(build.scenes)) {
-        build_status = "нет выбранных сцен: сначала Build preview"
-        return false
-    }
-    CreateBuild(dir, build.scenes)
+    // The load set is no longer the scene list in this window: it lives in game/bundles.
+    // This step builds every bundle into the chosen folder.
+    CreateBuild(dir)
+    build_status = "bundles -> {dir}/bundles"
     return true
 }
 
@@ -213,7 +213,7 @@ def FindPaks(var paths : array<string>&) : void {
     EditorContent::ReleaseFailedLoad()
     var request <- LoaderRequest()
     for (path in paths) {
-        request.AddScene(path)
+        request.AddDocument("scene", Assets::RegisterPath(path))
     }
     await(Loader::Load(request))
 

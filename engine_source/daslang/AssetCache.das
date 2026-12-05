@@ -3,22 +3,23 @@ options relaxed_assign = false
 
 module AssetCache shared public
 
-//! Ready (or almost ready) content values: one shared ledger of paths plus one typed value
-//! table per asset kind.
+//! Ready (or almost ready) content values: one shared ledger of document ids plus one typed
+//! value table per asset kind.
 //!
-//! `g_meta` holds the state machine (read text once, parse, compile), the dependencies and
-//! the text-request handle for every asset, whatever its type. The value itself lives in
-//! the kind's own `table<string; T?>`, so nothing is erased or cast: the kind passes its
-//! table to the generic `Advance`/`Store`/`Clear`.
+//! The key is the document uid, never a path: identity is `uint64`, and a path is only how
+//! the editor finds that id. `g_meta` holds the state machine (read text once, parse,
+//! compile), the dependencies and the text-request handle; the value itself lives in the
+//! kind's own `table<uint64; T?>`, so nothing is erased or cast. The kind passes its table to
+//! the generic `Advance`/`Store`/`Clear`.
 //!
-//! The kind owns its own public entry points (`Scene::Request`, `Prefab::Request`,
-//! `Bundle::Request` and the matching `Advance`/`Cancel`); there is no registry of kinds and
-//! no string dispatch. A caller that needs every kind names them, and a new kind is a
-//! compile error until it is named.
+//! The kind owns its own public entry points (`Scene::Request`, `Prefab::Request` and the
+//! matching `Advance`/`Cancel`); there is no registry of kinds and no string dispatch. A
+//! caller that needs every kind names them, and a new kind is a compile error until it is
+//! named.
 //!
-//! The value type is inferred from the table (`table<string; auto(TT)?>`), so no
-//! `type<...>` expression is passed at runtime; that keeps the lint rule "a type tag may
-//! be passed but not read" out of every call.
+//! The value type is inferred from the table (`table<uint64; auto(TT)?>`), so no `type<...>`
+//! expression is passed at runtime; that keeps the lint rule "a type tag may be passed but
+//! not read" out of every call.
 
 require daslib/async_boost
 require strings
@@ -44,135 +45,101 @@ struct public AssetMeta {
     handle : uint64
 }
 
-// One row per canonical path. Paths identify assets uniquely: the domains (`content`,
-// `data`) and the extensions do not overlap between kinds.
-var private g_meta : table<string; AssetMeta>
+// One row per document uid.
+var private g_meta : table<uint64; AssetMeta>
 
-//! Starts loading `path` unless the ledger already knows it. Returns false only when the
-//! storage layer does not know the path; a failed record is retried, because a read error
-//! may be transient and nothing was stored for it. `kind` is a label: it is what `Clear`
-//! filters by and what a diagnostic prints.
-def public Request(kind : string; path : string) : bool {
-    if (key_exists(g_meta, path)) {
-        if (g_meta[path].state != AssetState.Failed) {
+//! Starts loading `id` unless the ledger already knows it. Returns false when the id is not
+//! registered; a failed record is retried, because a read error may be transient and nothing
+//! was stored for it. `kind` is a label: it is what `Clear` filters by and what a diagnostic
+//! prints.
+def public Request(kind : string; id : uint64) : bool {
+    if (id == 0ul) {
+        return false
+    }
+    if (key_exists(g_meta, id)) {
+        if (g_meta[id].state != AssetState.Failed) {
             return true
         }
-        erase(g_meta, path)
+        erase(g_meta, id)
     }
 
     var meta : AssetMeta
     meta.kind = kind
-    let handle = Assets::RequestText(path)
+    let handle = Assets::RequestTextById(id)
     if (handle == 0ul) {
         meta.state = AssetState.Failed
-        g_meta[path] <- meta
+        g_meta[id] <- meta
         return false
     }
 
     meta.state = AssetState.Loading
     meta.handle = handle
-    g_meta[path] <- meta
+    g_meta[id] <- meta
     return true
 }
 
-//! Drops a cached record and starts a fresh read. The editor uses this after a file was
-//! overwritten outside the save path.
-def public Refresh(var values : table<string; auto(TT)?>; kind : string; path : string) : bool {
-    Invalidate(values, path)
-    return Request(kind, path)
+//! Drops a cached record and starts a fresh read (editor save paths).
+def public Refresh(var values : table<uint64; auto(TT)?>; kind : string; id : uint64) : bool {
+    Invalidate(values, id)
+    return Request(kind, id)
 }
 
 //! Takes the text of a record that finished reading. `Loading` means "not yet", `Failed`
 //! means the read failed or the record is unknown; `Ready` fills `text`.
-def private TakeText(path : string; var text : string) : AssetState {
-    if (!key_exists(g_meta, path)) {
+def private TakeText(id : uint64; var text : string) : AssetState {
+    if (!key_exists(g_meta, id)) {
         return AssetState.Failed
     }
-    if (g_meta[path].state != AssetState.Loading) {
-        return g_meta[path].state
+    if (g_meta[id].state != AssetState.Loading) {
+        return g_meta[id].state
     }
 
-    if (Assets::TextIsFailed(g_meta[path].handle)) {
-        Assets::CancelText(g_meta[path].handle)
-        g_meta[path].handle = 0ul
-        g_meta[path].state = AssetState.Failed
+    if (Assets::TextIsFailed(g_meta[id].handle)) {
+        Assets::CancelText(g_meta[id].handle)
+        g_meta[id].handle = 0ul
+        g_meta[id].state = AssetState.Failed
         return AssetState.Failed
     }
-    if (!Assets::TextIsReady(g_meta[path].handle)) {
+    if (!Assets::TextIsReady(g_meta[id].handle)) {
         return AssetState.Loading
     }
 
-    text = Assets::TakeText(g_meta[path].handle)
-    g_meta[path].handle = 0ul
-    return AssetState.Ready
-}
-
-//! One step of the state machine for a ConfigFormat document (a bundle manifest): takes the
-//! text when it arrived, parses the document and compiles the value into the kind's table.
-//! Safe to call every frame; a `Ready`/`Failed` record is unchanged.
-def public Advance(var values : table<string; auto(TT)?>; path : string;
-                   compile : function<(var document : Content::Document?) : TT?>) : AssetState {
-    var text : string
-    let state = TakeText(path, text)
-    if (state != AssetState.Ready) {
-        return state
-    }
-
-    var document = Content::Parse(path, text)
-    if (document == null) {
-        g_meta[path].state = AssetState.Failed
-        return AssetState.Failed
-    }
-
-    // Dependencies are copied before `compile` takes the document.
-    clone(g_meta[path].deps.prefabs, document.deps.prefabs)
-    clone(g_meta[path].deps.meshes, document.deps.meshes)
-    clone(g_meta[path].deps.materials, document.deps.materials)
-    clone(g_meta[path].deps.textures, document.deps.textures)
-    clone(g_meta[path].deps.fonts, document.deps.fonts)
-
-    var value = invoke(compile, document)
-    if (value == null) {
-        g_meta[path].state = AssetState.Failed
-        return AssetState.Failed
-    }
-
-    values[path] <- value
-    g_meta[path].state = AssetState.Ready
+    text = Assets::TakeText(g_meta[id].handle)
+    g_meta[id].handle = 0ul
     return AssetState.Ready
 }
 
 //! One step for a typed template (a scene or a prefab): the compile function parses the text
 //! into a spawn plan and reports the resources it names.
-def public AdvanceText(var values : table<string; auto(TT)?>; path : string;
-                       compile : function<(path : string; var text : string; var deps : Content::Dependencies) : TT?>) : AssetState {
+def public AdvanceText(var values : table<uint64; auto(TT)?>; id : uint64;
+                       compile : function<(id : uint64; var text : string; var deps : Content::Dependencies) : TT?>) : AssetState {
     var text : string
-    let state = TakeText(path, text)
+    let state = TakeText(id, text)
     if (state != AssetState.Ready) {
         return state
     }
 
     var deps : Content::Dependencies
-    var value = invoke(compile, path, text, deps)
+    var value = invoke(compile, id, text, deps)
     if (value == null) {
-        g_meta[path].state = AssetState.Failed
+        g_meta[id].state = AssetState.Failed
         return AssetState.Failed
     }
 
-    clone(g_meta[path].deps.prefabs, deps.prefabs)
-    clone(g_meta[path].deps.meshes, deps.meshes)
-    clone(g_meta[path].deps.materials, deps.materials)
-    clone(g_meta[path].deps.textures, deps.textures)
-    clone(g_meta[path].deps.fonts, deps.fonts)
+    clone(g_meta[id].deps.prefabs, deps.prefabs)
+    clone(g_meta[id].deps.meshes, deps.meshes)
+    clone(g_meta[id].deps.materials, deps.materials)
+    clone(g_meta[id].deps.textures, deps.textures)
+    clone(g_meta[id].deps.fonts, deps.fonts)
 
-    values[path] <- value
-    g_meta[path].state = AssetState.Ready
+    values[id] <- value
+    g_meta[id].state = AssetState.Ready
     return AssetState.Ready
 }
 
 //! Stores a value that was just produced synchronously (editor save paths), so a following
 //! read sees it without a read. `value` is moved into the table.
-def public Store(var values : table<string; auto(TT)?>; kind : string; path : string; var value : TT?;
+def public Store(var values : table<uint64; auto(TT)?>; kind : string; id : uint64; var value : TT?;
                  deps : Content::Dependencies) {
     var meta : AssetMeta
     meta.kind = kind
@@ -182,67 +149,67 @@ def public Store(var values : table<string; auto(TT)?>; kind : string; path : st
     clone(meta.deps.materials, deps.materials)
     clone(meta.deps.textures, deps.textures)
     clone(meta.deps.fonts, deps.fonts)
-    g_meta[path] <- meta
-    values[path] <- value
+    g_meta[id] <- meta
+    values[id] <- value
 }
 
-def public State(path : string) : AssetState {
-    if (!key_exists(g_meta, path)) {
+def public State(id : uint64) : AssetState {
+    if (!key_exists(g_meta, id)) {
         return AssetState.Failed
     }
-    return g_meta[path].state
+    return g_meta[id].state
 }
 
-def public Has(path : string) : bool {
-    return key_exists(g_meta, path)
+def public Has(id : uint64) : bool {
+    return key_exists(g_meta, id)
 }
 
-def public Dependencies(path : string) : Content::Dependencies {
+def public Dependencies(id : uint64) : Content::Dependencies {
     var deps : Content::Dependencies
-    if (key_exists(g_meta, path)) {
-        clone(deps.prefabs, g_meta[path].deps.prefabs)
-        clone(deps.meshes, g_meta[path].deps.meshes)
-        clone(deps.materials, g_meta[path].deps.materials)
-        clone(deps.textures, g_meta[path].deps.textures)
-        clone(deps.fonts, g_meta[path].deps.fonts)
+    if (key_exists(g_meta, id)) {
+        clone(deps.prefabs, g_meta[id].deps.prefabs)
+        clone(deps.meshes, g_meta[id].deps.meshes)
+        clone(deps.materials, g_meta[id].deps.materials)
+        clone(deps.textures, g_meta[id].deps.textures)
+        clone(deps.fonts, g_meta[id].deps.fonts)
     }
     return <- deps
 }
 
 //! Drops a record (loaded or not). A pending text request is cancelled.
-def public Invalidate(var values : table<string; auto(TT)?>; path : string) {
-    if (!key_exists(g_meta, path)) {
+def public Invalidate(var values : table<uint64; auto(TT)?>; id : uint64) {
+    if (!key_exists(g_meta, id)) {
         return
     }
 
-    if (g_meta[path].handle != 0ul) {
-        Assets::CancelText(g_meta[path].handle)
-        g_meta[path].handle = 0ul
+    if (g_meta[id].handle != 0ul) {
+        Assets::CancelText(g_meta[id].handle)
+        g_meta[id].handle = 0ul
     }
-    erase(g_meta, path)
-    erase(values, path)
+    erase(g_meta, id)
+    erase(values, id)
 }
 
 //! Drops only an asset that is still loading: one that already became ready stays cached
 //! when a request is aborted. This is what `Loader::Abort` needs.
-def public Cancel(var values : table<string; auto(TT)?>; path : string) {
-    if (!key_exists(g_meta, path)) {
+def public Cancel(var values : table<uint64; auto(TT)?>; id : uint64) {
+    if (!key_exists(g_meta, id)) {
         return
     }
 
-    if (g_meta[path].state != AssetState.Loading) {
+    if (g_meta[id].state != AssetState.Loading) {
         return
     }
-    if (g_meta[path].handle != 0ul) {
-        Assets::CancelText(g_meta[path].handle)
-        g_meta[path].handle = 0ul
+    if (g_meta[id].handle != 0ul) {
+        Assets::CancelText(g_meta[id].handle)
+        g_meta[id].handle = 0ul
     }
-    erase(g_meta, path)
-    erase(values, path)
+    erase(g_meta, id)
+    erase(values, id)
 }
 
 //! Drops every record of one kind (ready or failed) from the ledger and its value table.
-def public Clear(var values : table<string; auto(TT)?>; kind : string) {
+def public Clear(var values : table<uint64; auto(TT)?>; kind : string) {
     for (key in keys(g_meta)) {
         if (g_meta[key].kind == kind) {
             Invalidate(values, key)

@@ -23,6 +23,7 @@ require tryengine/Physics
 require tryengine/Scene
 require tryengine/Time
 require tryengine/TransformSystem
+require TryEditor
 require trygame/Game
 require trygame/Player
 require tryeditor/Editor
@@ -62,6 +63,9 @@ def public BeginPlay() {
     is_paused = false
 
     Log::BeginPlaySession()
+    // The editor has no paks: parse game/bundles and register them in the same catalog the
+    // game fills from PakManager. The game's GameStart then mounts bundles by name.
+    ReloadLooseBundles()
     GameStart()
     TimeReset(game_clock)
 }
