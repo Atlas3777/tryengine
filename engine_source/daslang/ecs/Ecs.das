@@ -2930,6 +2930,38 @@ def public ChildrenOf(parent : Entity) : array<Entity> {
     return <- res
 }
 
+def public ArchetypeParent(var arch : EcsArchetype) : Entity {
+    //! The parent shared by every entity of a child archetype, `ECS_NULL_ENTITY` otherwise.
+    //! `ChildOf` is exclusive and the pair carries the target, so the parent is a property of
+    //! the archetype and not of the row: one scan answers a whole batch of children.
+    for (t in arch.types) {
+        if (!IsPairHash(t)) continue
+        if (!key_exists(g_pairs, t)) continue
+        if (g_pairs[t].rel == g_childof) return g_pairs[t].target
+    }
+    return ECS_NULL_ENTITY
+}
+
+def public ChildrenInto(parent : Entity; var out : array<Entity>) {
+    //! Direct children into a caller-owned buffer, without allocation and without sibling
+    //! order. A pass that needs the set and not the order (world transform composition, for
+    //! one) reuses one buffer for the whole walk instead of paying for a fresh sorted array
+    //! per node: the sort costs a pair lookup per comparison and the array costs an
+    //! allocation per node.
+    out.clear()
+    if (!ecs_is_alive(parent)) return
+    let pair = PairHash(g_childof, parent)
+    if (!key_exists(g_pair_archs, pair)) return
+    for (ai in g_pair_archs[pair]) {
+        var arch & = ecs_archetype(ai)
+        let ci = ecs_column_index(arch, pair)
+        if (ci < 0) continue
+        for (row in range(arch.size)) {
+            out |> push(ecs_entity_of_slot(arch.entities[row]))
+        }
+    }
+}
+
 def public ChildCount(parent : Entity) : int {
     return length(ChildrenOf(parent))
 }

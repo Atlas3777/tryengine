@@ -53,21 +53,48 @@ def public ApplyEntityTransform(eid : EntityId; position : float3; rotation : fl
     ApplyEntityTransform(eid, Transform(position = position, rotation = rotation, scale = scale))
 }
 
-def private ComposeNode(eid : EntityId; parent : WorldTransform; has_parent : bool; depth : int) {
-    if (depth > MAX_HIERARCHY_DEPTH) {
-        return
-    }
-    var local : Transform = Transform()
-    let has_local = EcsTryGet(eid, type<Transform>, local)
-    var world := parent
-    if (has_local) {
-        world = has_parent ? ComposeWorld(parent, local) : MakeWorld(local)
-        // A scene stores the authored transform only: the derived one is added here, on the
-        // first pass after the entities exist.
-        EcsSet(eid, world)
-    }
-    for (child in ChildrenOf(eid)) {
-        ComposeNode(child, world, has_local, depth + 1)
+// One node waiting to be composed. The walk is an explicit stack rather than recursion so
+// that a single child buffer can be reused for the whole pass: `ChildrenOf` allocates and
+// sorts per node, which costs more than the composition itself.
+struct private Frame {
+    eid        : EntityId
+    parent     : WorldTransform = WorldTransform()
+    has_parent : bool
+    depth      : int
+}
+
+//! Composes every node on the stack, parents before children. A node is popped before its
+//! children are pushed, so the stack holds the world of every ancestor already composed.
+def private ComposeFrames(var stack : array<Frame>) {
+    var children : array<EntityId>
+    while (!empty(stack)) {
+        let frame = stack[length(stack) - 1]
+        stack |> pop
+        if (frame.depth > MAX_HIERARCHY_DEPTH) {
+            continue
+        }
+        var world := frame.parent
+        var has_local := false
+        // Direct column access instead of `EcsTryGet`/`EcsSet`: this pass runs over every
+        // node of every tree each frame, and a hash lookup per component is most of it.
+        let local_ptr = unsafe(EcsPtr(frame.eid, type<Transform>))
+        if (local_ptr != null) {
+            has_local = true
+            let local = *unsafe(reinterpret<Transform?>(local_ptr))
+            world = frame.has_parent ? ComposeWorld(frame.parent, local) : MakeWorld(local)
+            let world_ptr = unsafe(EcsPtr(frame.eid, type<WorldTransform>))
+            if (world_ptr != null) {
+                *unsafe(reinterpret<WorldTransform?>(world_ptr)) = world
+            } else {
+                // A scene stores the authored transform only: the derived one is added here,
+                // on the first pass after the entities exist.
+                EcsSet(frame.eid, world)
+            }
+        }
+        ChildrenInto(frame.eid, children)
+        for (child in children) {
+            stack |> push(Frame(eid = child, parent = world, has_parent = has_local, depth = frame.depth + 1))
+        }
     }
 }
 
@@ -78,17 +105,32 @@ def private ComposeNode(eid : EntityId; parent : WorldTransform; has_parent : bo
 def UpdateWorldTransforms() {
     // Roots are collected inside the query and walked after it: adding the missing
     // `WorldTransform` moves the entity between archetypes, which a live query scope refuses.
+    //
+    // A query hands rows out archetype by archetype, and the parent is a property of the
+    // archetype (the `ChildOf` pair carries the target), so the root test runs once per
+    // archetype instead of once per row.
     var roots : array<EntityId>
+    var last_archetype := -1
+    var is_root_archetype := false
     query() $(eid : EntityId; t : Transform) {
-        let parent = ParentOf(eid)
-        if (parent != ECS_NULL_ENTITY && EcsHas(parent, type<Transform>)) {
+        let ai = ecs_entity_archetype(eid)
+        if (ai != last_archetype) {
+            last_archetype = ai
+            var arch & = ecs_archetype(ai)
+            let parent = ArchetypeParent(arch)
+            is_root_archetype = parent == ECS_NULL_ENTITY || !EcsHas(parent, type<Transform>)
+        }
+        if (!is_root_archetype) {
             return
         }
         roots |> push(eid)
     }
+    var stack : array<Frame>
+    stack |> reserve(length(roots))
     for (root in roots) {
-        ComposeNode(root, WorldTransform(), false, 0)
+        stack |> push(Frame(eid = root, parent = WorldTransform(), has_parent = false, depth = 0))
     }
+    ComposeFrames(stack)
 }
 
 //! Composes the world transform of one subtree, using the parent's already composed world
@@ -101,5 +143,7 @@ def public UpdateWorldTransformsFor(root : EntityId) {
     if (parent != ECS_NULL_ENTITY && EcsTryGet(parent, type<WorldTransform>, parent_world)) {
         has_parent = true
     }
-    ComposeNode(root, parent_world, has_parent, 0)
+    var stack : array<Frame>
+    stack |> push(Frame(eid = root, parent = parent_world, has_parent = has_parent, depth = 0))
+    ComposeFrames(stack)
 }
