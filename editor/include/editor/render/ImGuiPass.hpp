@@ -84,6 +84,8 @@ private:
     eastl::hash_map<uint64_t, AssetTexture> asset_textures_;
     eastl::vector<RetiredTextureSet> retired_sets_;
     uint64_t frame_number_ = 0;
+    // Прошлый кадр держал ImGui без мыши: игра захватила курсор (SDL relative mode).
+    bool pointer_captured_ = false;
 
     SetupData data_{};
 };

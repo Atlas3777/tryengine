@@ -351,6 +351,10 @@
   бэкенд отдавал `VK_NULL_HANDLE` в `vkUpdateDescriptorSets` и приложение падало.
 - `ImGui_ImplVulkan_InitInfo::CheckVkResultFn` выставляется в `ImGuiPass`: без него бэкенд
   молча глотает ошибки Vulkan, и первым симптомом становится SIGSEGV.
+- Пока игра держит SDL relative mouse mode (`InputService::SetRelativeMouseMode`), `ImGuiPass`
+  ставит `ImGuiConfigFlags_NoMouse`. Иначе ImGui получает относительное движение, и скрытый
+  курсор наводится на панели и активирует чужие окна. При выходе из захвата пасс сам кладёт
+  позицию курсора в очередь ImGui: после relative mode первого события движения ещё нет.
 
 ## Действия с контентом (EditorContent)
 

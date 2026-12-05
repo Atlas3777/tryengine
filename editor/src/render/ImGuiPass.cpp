@@ -10,6 +10,7 @@
 #include "engine/core/ScriptSystem.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
 #include "engine/graphics/VulkanSwapchain.hpp"
+#include "engine/platform/InputService.hpp"
 
 namespace tryeditor {
 
@@ -175,6 +176,29 @@ void ImGuiPass::Collect(tryengine::graphics::CollectContext& ctx) {
 
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
+
+    // Игра захватила курсор (SDL relative mode): указателя нет, но бэкенд всё равно
+    // передаёт ImGui относительное движение, и панели «наводятся» под скрытым курсором.
+    // NoMouse выключает наведение, попадания и фокус по клику, пока курсор у игры.
+    auto* input = ctx.engine.TryGet<tryengine::platform::InputService>();
+    const bool pointer_captured = input != nullptr && input->IsRelativeMouseMode();
+    ImGuiIO& io = ImGui::GetIO();
+    if (pointer_captured) {
+        io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
+    } else {
+        io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+        // Выход из захвата: последнее событие движения пришло ещё в relative mode, а новый
+        // указатель появится только после первого движения. Ставим позицию сразу, чтобы
+        // панель реагировала на клик без предварительного шевеления мышью.
+        if (pointer_captured_ && SDL_GetKeyboardFocus() != nullptr) {
+            float mouse_x = 0.0f;
+            float mouse_y = 0.0f;
+            SDL_GetMouseState(&mouse_x, &mouse_y);
+            io.AddMousePosEvent(mouse_x, mouse_y);
+        }
+    }
+    pointer_captured_ = pointer_captured;
+
     ImGui::NewFrame();
 
     auto& script = ctx.engine.Get<tryengine::core::ScriptSystem>();

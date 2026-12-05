@@ -111,12 +111,21 @@ public:
 
     //! Относительный режим мыши: курсор скрыт, движение приходит только в mouse_delta.
     //! Включает/выключает сама игра; окно берётся по фокусу клавиатуры. Возвращает false,
-    //! если окна в фокусе нет (тогда режим не изменился).
-    bool SetRelativeMouseMode(bool enabled) const {
+    //! если окна в фокусе нет или SDL отказал (тогда режим не изменился).
+    bool SetRelativeMouseMode(bool enabled) {
         SDL_Window* window = SDL_GetKeyboardFocus();
         if (window == nullptr)
             return false;
-        return SDL_SetWindowRelativeMouseMode(window, enabled);
+        if (!SDL_SetWindowRelativeMouseMode(window, enabled))
+            return false;
+        relative_mouse_mode_ = enabled;
+        return true;
+    }
+
+    //! Действующий относительный режим. Редактор по нему выключает мышь ImGui, пока игра
+    //! захватила курсор: иначе скрытый курсор продолжает наводиться на панели.
+    [[nodiscard]] bool IsRelativeMouseMode() const noexcept {
+        return relative_mouse_mode_;
     }
 
     [[nodiscard]] InputState& GetState() noexcept {
@@ -127,6 +136,7 @@ private:
     InputState input_state_;
     eastl::vector<std::unique_ptr<ISDLEventFilter>> filters_;
     bool quit_requested_ = false;
+    bool relative_mouse_mode_ = false;
 };
 
 }  // namespace tryengine::platform

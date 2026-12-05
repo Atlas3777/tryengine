@@ -234,6 +234,8 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - Резолвинг модулей — `project.das_project` → `module_get`: `tryengine/...` указывает на
   `engine_source/daslang`, `tryeditor/...` — на `editor/daslang`, `trygame/...` — на
   `game/scripts`, плюс `imgui/`, `llvm/`, `daslib/`, `live/`. `DAS_PAK_ROOT` абсолютный.
+  Модуль можно класть в подпапку (`trygame/ui/Widgets`): имя модуля — последний сегмент
+  пути, его же объявляет `module <имя>` в файле.
 - Точки входа — `[export] def Name()`; C++ вызывает их через
   `ScriptSystem::InvokeFunctionFast<"Name">()`/`InvokeFunctionSafe<"Name">()`, поэтому
   переименование молча ломает C++ сторону. Имя — template-параметр, поиск функции в
