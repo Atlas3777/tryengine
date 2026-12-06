@@ -241,11 +241,9 @@ def public Update(dt : float) {
             return
         }
     }
-    if (Anim::AdvancePlayer(g_rig, dt)) {
-        // A clip writes the joints, not their world pose: recompose this subtree instead of the
-        // whole scene, which runs its own pass anyway.
-        UpdateWorldTransformsFor(g_rig)
-    }
+    // The clip writes the joints' local transforms only. The world pass at the end of this
+    // frame's loop composes them, so there is nothing to recompose here.
+    Anim::AdvancePlayer(g_rig, dt)
 }
 
 //! Stops the preview and gives the rig its authored pose back. The button behind it.
