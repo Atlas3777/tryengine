@@ -10,7 +10,6 @@ module GameFlow shared public
 
 require tryengine/content/Loader
 require tryengine/core/Input
-require tryengine/core/Log
 require tryengine/core/Time
 require trygame/core/GameScreens
 require trygame/core/GameTime
@@ -21,14 +20,9 @@ def private HudOnTop() : bool {
     return GameScreens::Top().build == @@ScreenHud::Draw
 }
 
-//! Handles the loader failure and the pause key, and releases the mouse when gameplay is not
-//! running. This is the single place the game decides whether it owns the mouse for now.
+//! Handles the pause key and releases the mouse when gameplay is not running. This is the
+//! single place the game decides whether it owns the mouse for now.
 def public Update() {
-    if (Loader::IsFailed()) {
-        LogError(LogCategory.Gameplay, "load failed: {Loader::Error()}")
-        Loader::Abort()
-        return
-    }
     if (Loader::IsActive()) {
         return
     }
