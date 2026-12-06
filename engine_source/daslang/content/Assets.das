@@ -141,3 +141,13 @@ def public CancelText(handle : uint64) {
         CancelTextRequest(handle)
     }
 }
+
+//! Copies the bytes of a finished request and releases it. Use this for a binary artifact:
+//! `TakeText` gives a `string`, and turning that into bytes goes through `char*`, which cuts
+//! the buffer at the first zero byte. Same request handle as the text form — it is one read.
+def public TakeBytes(handle : uint64) : array<uint8> {
+    if (handle == 0ul) {
+        return <- array<uint8>()
+    }
+    return <- TakeAssetBytes(handle)
+}

@@ -1,6 +1,7 @@
 #include <EASTL/hash_set.h>
 #include <daScript/daScript.h>
 #include <daScript/simulate/aot.h>
+#include <daScript/simulate/aot_builtin_string.h>
 
 #include "engine/core/TryengineContext.hpp"
 #include "engine/graphics/MaterialConfig.hpp"
@@ -298,23 +299,23 @@ uint64_t RegisterAssetPath(const char* path, das::Context* ctx) {
 // Content text API
 // ---------------------------------------------------------------------------
 // Единственная точка чтения content-файлов для скриптов. В редакторе источник — loose
-// файл, в игре — чанк пака; разницу скрывает AssetRegistry. Текст не кешируется:
-// handle — это запрос, который живёт до TakeAssetText/CancelTextRequest, потому что
-// документ всё равно разбирается скриптом один раз.
+// файл, в игре — чанк пака; разницу скрывает AssetRegistry. Данные не кешируются:
+// handle — это запрос, который живёт до TakeAssetText/TakeAssetBytes/CancelTextRequest,
+// потому что скрипт всё равно разбирает их один раз.
 
 uint64_t RequestLoadText(uint64_t asset_id, das::Context* ctx) {
     auto* res_manager = GetResourceManager(ctx);
-    return res_manager ? res_manager->GetTextRequests().Request(asset_id) : 0;
+    return res_manager ? res_manager->GetAssetRequests().Request(asset_id) : 0;
 }
 
 bool TextRequestIsReady(uint64_t handle, das::Context* ctx) {
     auto* res_manager = GetResourceManager(ctx);
-    return res_manager ? res_manager->GetTextRequests().IsReady(handle) : false;
+    return res_manager ? res_manager->GetAssetRequests().IsReady(handle) : false;
 }
 
 bool TextRequestIsFailed(uint64_t handle, das::Context* ctx) {
     auto* res_manager = GetResourceManager(ctx);
-    return res_manager ? res_manager->GetTextRequests().IsFailed(handle) : false;
+    return res_manager ? res_manager->GetAssetRequests().IsFailed(handle) : false;
 }
 
 char* TakeAssetText(uint64_t handle, das::Context* ctx, LineInfoArg* at) {
@@ -322,13 +323,29 @@ char* TakeAssetText(uint64_t handle, das::Context* ctx, LineInfoArg* at) {
     if (!res_manager)
         return nullptr;
 
-    const eastl::string text = res_manager->GetTextRequests().Take(handle);
+    const eastl::string text = res_manager->GetAssetRequests().Take(handle);
     return ctx->allocateString(text.c_str(), text.size(), at);
+}
+
+//! Байты запроса: бинарный артефакт отдаётся скрипту как `array<uint8>`, а не строкой.
+//! Через строку он теряет всё после первого нуля — конверсия `string -> das_string` идёт
+//! через `char*`, и именно так анимационный артефакт «не декодировался».
+das::TArray<uint8_t> TakeAssetBytes(uint64_t handle, das::Context* ctx, LineInfoArg* at) {
+    auto* res_manager = GetResourceManager(ctx);
+    if (!res_manager)
+        return das::TArray<uint8_t>{};
+
+    const eastl::vector<uint8_t> bytes = res_manager->GetAssetRequests().TakeBytes(handle);
+    if (bytes.empty())
+        return das::TArray<uint8_t>{};
+    // Длину задаём явно, поэтому нули внутри артефакта не рвут копию.
+    const das::string view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    return das::builtin_das_string_to_bytes(view, ctx, at);
 }
 
 void CancelTextRequest(uint64_t handle, das::Context* ctx) {
     if (auto* res_manager = GetResourceManager(ctx))
-        res_manager->GetTextRequests().Cancel(handle);
+        res_manager->GetAssetRequests().Cancel(handle);
 }
 
 // ---------------------------------------------------------------------------
@@ -560,6 +577,9 @@ public:
 
         das::addExtern<DAS_BIND_FUN(TakeAssetText)>(*this, lib, "TakeAssetText", das::SideEffects::accessGlobal,
                                                     "TakeAssetText");
+
+        das::addExtern<DAS_BIND_FUN(TakeAssetBytes), das::SimNode_ExtFuncCallAndCopyOrMove>(
+            *this, lib, "TakeAssetBytes", das::SideEffects::accessGlobal, "TakeAssetBytes");
 
         das::addExtern<DAS_BIND_FUN(CancelTextRequest)>(*this, lib, "CancelTextRequest", das::SideEffects::accessGlobal,
                                                         "CancelTextRequest");

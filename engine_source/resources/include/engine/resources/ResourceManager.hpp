@@ -7,16 +7,16 @@
 #include "engine/async/Task.hpp"
 #include "engine/core/MakeError.hpp"
 #include "engine/core/TypeRegistry.hpp"
+#include "engine/resources/AssetRequests.hpp"
 #include "engine/resources/AsyncFileManager.hpp"
 #include "engine/resources/ResourceCache.hpp"
-#include "engine/resources/TextRequests.hpp"
 
 namespace tryengine::resources {
 
 class ResourceManager {
 public:
     ResourceManager(AsyncFileManager& file_manager, AssetRegistry& registry)
-        : file_manager_(file_manager), registry_(registry), text_requests_(file_manager, registry) {}
+        : file_manager_(file_manager), registry_(registry), asset_requests_(file_manager, registry) {}
 
     ~ResourceManager() {
         LogInfo("Resource manager destructor");
@@ -152,10 +152,10 @@ public:
         return registry_;
     }
 
-    //! Разовые чтения текста (не кеш): документ разбирается скриптом один раз, и
-    //! держать его копию в C++ больше не нужно.
-    TextRequests& GetTextRequests() {
-        return text_requests_;
+    //! Разовые чтения ассетов (не кеш): скрипт разбирает данные один раз, и держать их копию
+    //! в C++ больше не нужно. Текст документа и бинарный артефакт идут одним путём.
+    AssetRequests& GetAssetRequests() {
+        return asset_requests_;
     }
 
 private:
@@ -172,7 +172,7 @@ private:
     AsyncFileManager& file_manager_;
     AssetRegistry& registry_;
     eastl::vector<std::unique_ptr<ICacheBase>> caches_;
-    TextRequests text_requests_;
+    AssetRequests asset_requests_;
 };
 
 }  // namespace tryengine::resources

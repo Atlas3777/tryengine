@@ -407,9 +407,8 @@ def public EnsureClips(eid : EntityId) : AnimClipsState {
 
     var load := AnimLoad()
     if (!EcsTryGet(eid, type<AnimLoad>, load) || (load.handle == 0ul && !load.failed)) {
-        // The text request is the byte path of the asset layer (`ReadAssetText` wraps
-        // `ReadAssetBytes`), and it is the only call that resolves a loose file in the editor
-        // and a pak chunk in the game the same way.
+        // The asset request is the only call that resolves a loose file in the editor and a
+        // pak chunk in the game the same way; the bytes are taken as an array, never as text.
         let handle = Assets::RequestTextById(skeleton.clips)
         if (handle == 0ul) {
             LogWarn("rig {eid}: clip artifact {skeleton.clips} is unknown to the asset registry")
@@ -433,8 +432,7 @@ def public EnsureClips(eid : EntityId) : AnimClipsState {
         return AnimClipsState.Loading
     }
 
-    let text = Assets::TakeText(load.handle)
-    var bytes <- text.to_bytes()
+    var bytes <- Assets::TakeBytes(load.handle)
     var clips : array<AnimClip>
     if (!DecodeClips(bytes, clips) || length(clips) == 0) {
         LogWarn("rig {eid}: clip artifact {skeleton.clips} did not decode")
