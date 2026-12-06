@@ -48,20 +48,21 @@
 
 ```
 version: u32 = 1
-name: string = "hud"
-requires: string[] = [
-    "ui"
-]
+name: string = "game"
 documents: DocumentRef[] = [
     {
-        key: string = "props/sword.prefab"
-        path: string = "content/props/sword.prefab"
+        key: string = "new_scene.scene"
+        path: string = "content/new_scene.scene"
     }
 ]
 assets: AssetRef[] = [
     {
         key: string = "ui/logo.png"
         path: string = "assets/ui/logo.png"
+    }
+    {
+        key: string = "ui/body.ttf"
+        path: string = "assets/fonts/GoogleSans-VariableFont_GRAD,opsz,wght.ttf"
     }
 ]
 ```
@@ -77,7 +78,7 @@ assets: AssetRef[] = [
 
 ```das
 var request <- LoaderRequest()
-request.AddBundle("main")
+request.AddBundle("game")
 request.AddResource("material", ResolveAssetPath(UiMaterialPath()))
 
 StartTask(Loader::Load(request, @@OnLoaded))

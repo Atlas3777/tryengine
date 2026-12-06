@@ -1,9 +1,19 @@
 version: u32 = 1
-name: string = "ui"
+name: string = "game"
+documents: DocumentRef[] = [
+	{
+		key: string = "new_scene.scene"
+		path: string = "content/new_scene.scene"
+	}
+]
 assets: AssetRef[] = [
 	{
 		key: string = "ui/body.ttf"
 		path: string = "assets/fonts/GoogleSans-VariableFont_GRAD,opsz,wght.ttf"
+	}
+	{
+		key: string = "ui/logo.png"
+		path: string = "assets/ui/logo.png"
 	}
 	{
 		key: string = "ui/ui.mat"

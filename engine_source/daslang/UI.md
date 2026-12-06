@@ -16,7 +16,7 @@ Retained UI на daslang: узлы (виджеты) живут между кад
 | Составные виджеты игры | `game/scripts/ui/UiWidgets.das` | повторяющиеся пары/группы виджетов: `StatRow`, `MeterRow` |
 | Экраны игры | `game/scripts/screens/Screen*.das` | по файлу на экран (`hud`, `pause`, `shop`): `Draw()`, «что и где стоит» |
 | Навигация | `game/scripts/core/GameScreens.das` | стек `ScreenRef` и политика поверх него (никогда не пустой) |
-| Состояние игрока | `game/scripts/gameplay/Player.das` | поля `[Script] PlayerScript`, `Health`, `BodyInput`; `Player::Find` — handle для экранов |
+| Состояние игрока | `game/scripts/gameplay/Player.das` | поля `[Script] PlayerScript`, `Health`, `BodyInput`, `CameraInput`, `PlayerCamera`; экраны берут handle обычным `query()` |
 | Поток игры и boot | `game/scripts/Game.das` | один boot-запрос, `Scene::Load`, последовательность систем в `GameUpdate` |
 | Биндинги | `engine_source/graphics/src/Module_Ui.cpp` | измерение текста, размер окна, таблица строк кадра |
 | Проход | `engine_source/graphics/src/UiPass.cpp` | вершины, батчи, scissor, блендинг, SDF-текст |
@@ -264,7 +264,7 @@ let public kDangerButton = ButtonTemplate(
 загрузилась, поэтому кадр не ломается на старте.
 
 Экран не держит guid в коде: у каждого экрана есть свой бандл
-(`game/bundles/<screen>.bundle`), который хранит `ключ -> path`. Экран называет виртуальный
+(`game/bundles/game.bundle`), который хранит `ключ -> path`. Экран называет виртуальный
 путь, а резолвит его общий каталог:
 
 ```das
@@ -303,7 +303,7 @@ UI сам никогда не просит ресурс, а непринесён
 `key`/`path`:
 
 ```das
-// game/bundles/ui.bundle
+// game/bundles/game.bundle
 name = "ui"
 assets: AssetRef[] = [
     {
@@ -393,14 +393,14 @@ HUD, а `ScreenHud` — на pause/shop, поэтому набор экрано�
   над замороженной сценой;
 - в Edit игра не запущена: пустой кадр, без экранов.
 
-`GameStart` ставит тему и привязку физики и запускает один boot-запрос (`main` +
-`hud`/`pause`/`shop` + базовый материал UI); по callback игра применяет
+`GameStart` ставит тему и привязку физики и запускает один boot-запрос бандла `game`
+(+ базовый материал UI); по callback игра применяет
 `Scene::Load("new_scene.scene")` и показывает HUD. Сцен не переключаем, отдельного
 `GameUi.das` нет: `GameUiFrame` синхронизирует слой паузы с флагом клока и рисует стек.
 
 `GameUiFrame`/`Ui::Frame` не должны зависеть от состояния загрузчика или мира: их зовут и до
 `GameStart`. Экраны не держат своих копий состояния: они получают один handle из
-`Player::Find` и читают/пишут поля `PlayerScript` (`Health`, gold, volume, ...).
+`query() $(p : PlayerScript)` и читают/пишут через `p.entity`; действия уходят событиями.
 
 ## Ввод
 

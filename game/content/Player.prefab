@@ -33,7 +33,6 @@ nodes: Node[] = [
 				damage_taken: i32 = 0
 				eye_height: f32 = 1.6
 				gold: i32 = 50
-				look_pitch: f32 = 0
 				look_sensitivity: f32 = 0.15
 				move_speed: f32 = 6
 				volume: f32 = 0.6

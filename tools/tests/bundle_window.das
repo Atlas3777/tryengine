@@ -50,8 +50,8 @@ def main() : int {
     // The first frame loads game/bundles/*.bundle and selects the first bundle.
     RenderBundles(2)
 
-    // Two assets in one bundle: two key rows, each with its own `same_line` and remove button.
-    Check(BundleWindow::SelectBundle("ui"), "game/bundles/ui.bundle exists")
+    // The project ships one game bundle; every asset is a key row in the same list.
+    Check(BundleWindow::SelectBundle("game"), "game/bundles/game.bundle exists")
     BundleWindow::AddDroppedAsset("game/assets/ui/drop_probe.png")
     RenderBundles(3)
 
@@ -59,17 +59,9 @@ def main() : int {
     BundleWindow::AddDroppedAsset("game/assets/lance.glb")
     RenderBundles(1)
 
-    // Two documents in one bundle: the same rows through the other list.
-    Check(BundleWindow::SelectBundle("main"), "game/bundles/main.bundle exists")
+    // The same bundle holds documents too; they go through the other list.
     BundleWindow::AddDroppedAsset("game/content/drop_probe.scene")
     RenderBundles(3)
-
-    // requires are rows too, and both bundles require `ui`.
-    RenderBundles(2)
-
-    // A bundle with no entries at all: the empty lists are their own state.
-    Check(BundleWindow::SelectBundle("pause"), "game/bundles/pause.bundle exists")
-    RenderBundles(2)
 
     DestroyContext(null)
     if (g_failures > 0) {

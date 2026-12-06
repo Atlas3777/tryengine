@@ -7,7 +7,7 @@ The game UI can use any number of baked fonts; each is named by a virtual path i
 2. Start the editor. `FontImporter` registers `.ttf` assets, so the first scan imports the font
    and writes `YourFont.ttf.meta` (the asset guid) plus the runtime artifact
    `game/artifacts/runtime/<guid>/0` in the `FontBinary` format (SDF atlas + glyph metrics).
-3. Put the font into the shared UI bundle, `game/bundles/ui.bundle`, under a virtual path:
+3. Put the font into the game bundle, `game/bundles/game.bundle`, under a virtual path:
 
    ```text
    assets: AssetRef[] = [
@@ -21,7 +21,7 @@ The game UI can use any number of baked fonts; each is named by a virtual path i
    A style names the key (`UiStyle(font = "ui/body.ttf")`); `Catalog::Font` resolves it to the
    guid and `UiSystem` builds the per-font material. Add another font as another key and use it
    in the style that needs it. A screen bundle can override the same key by declaring it and
-   using `requires = ["ui"]`. Without a resolvable key the text is not drawn and `UiSystem`
+   using `requires = ["game"]`. Without a resolvable key the text is not drawn and `UiSystem`
    logs why.
 4. Rebuild the editor and the game client. The build packs the font into `ui.pak` because the
    `ui` bundle declares it; there is no separate build setting.

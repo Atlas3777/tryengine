@@ -1,7 +1,7 @@
 # UI textures
 
 Sprites and icons the game UI draws with `Ui::ImageTexture`. `logo.png` here is a placeholder the
-sample HUD uses; delete it (and the `ui/logo.png` entry in `game/bundles/hud.bundle`) if your game
+sample HUD uses; delete it (and the `ui/logo.png` entry in `game/bundles/game.bundle`) if your game
 has no UI texture.
 
 ## Add a texture
@@ -10,7 +10,7 @@ has no UI texture.
 2. Start the editor. `TextureImporter` registers the extension, imports the file and writes
    `YourImage.png.meta` (the asset guid plus the bake settings) and the runtime artifact
    `game/artifacts/runtime/<guid>/0` in the `TextureBinary` format.
-3. Add the texture to the bundle of the screen that draws it, e.g. `game/bundles/hud.bundle`:
+3. Add the texture to the bundle of the screen that draws it, e.g. `game/bundles/game.bundle`:
 
    ```text
    assets: AssetRef[] = [

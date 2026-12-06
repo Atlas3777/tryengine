@@ -142,7 +142,7 @@ bool ScanBundles(BundleScan& scan) {
     return readable;
 }
 
-// "game/bundles/ui.bundle" -> "ui"
+// "game/bundles/game.bundle" -> "game"
 eastl::string BundleStemOf(eastl::string_view file) {
     const size_t slash = file.rfind('/');
     eastl::string_view name = slash == eastl::string_view::npos ? file : file.substr(slash + 1);

@@ -3,10 +3,9 @@ options relaxed_assign = false
 
 module ScreenHud shared public
 
-//! HUD: the bottom gameplay layer. It reads and writes the player's `PlayerScript` fields
-//! through the handle `Player::Find` returns: the screen owns no copy of the state.
+//! HUD: the bottom gameplay layer. It reads the player script the ECS gives it and sends
+//! actions back as events; it owns no copy of the state and never searches for an entity.
 
-require math
 require tryengine/content/Catalog
 require tryengine/ecs/Ecs
 require tryengine/ui/Ui
@@ -17,9 +16,6 @@ require trygame/screens/ScreenPause
 require trygame/screens/ScreenShop
 require trygame/ui/UiTheme
 require trygame/ui/UiWidgets
-
-//! Bundle of this screen; the boot request loads the same path.
-let public kHudBundle : string = "hud"
 
 // A pulse has to be requested while the node is declared: click callbacks run after the tree is
 // built, and their id scope is already gone. The button sets the flag, the HUD consumes it.
@@ -35,10 +31,6 @@ def private PhaseLabel() : string {
     return "Running"
 }
 
-def private HpText(p : Ref(type<PlayerScript>)) : string {
-    return "{int(p.health.hp)} / {int(p.health.hp_max)}"
-}
-
 //! Pushes or removes the pause layer to match the clock flag. The flag is flipped by the pause
 //! key in gameplay and by the HUD button; the layer follows it, so there is exactly one place
 //! that decides when the menu is on screen.
@@ -52,23 +44,15 @@ def private SetPauseLayer(paused : bool) {
 }
 
 def private OnFire() {
-    let p = Player::Find()
-    if (!EcsIsAlive(p.eid)) {
-        return
+    query() $(p : PlayerScript) {
+        emit(p.entity.eid, PlayerFire(heal = 4.0f))
     }
-    p.clicks := p.clicks + 1
-    var health = p.health
-    health.hp := min(health.hp_max, health.hp + 4.0f)
 }
 
 def private OnDamage() {
-    let p = Player::Find()
-    if (!EcsIsAlive(p.eid)) {
-        return
+    query() $(p : PlayerScript) {
+        emit(p.entity.eid, PlayerDamage(amount = 20.0f))
     }
-    p.damage_taken := p.damage_taken + 1
-    var health = p.health
-    health.hp := max(0.0f, health.hp - 20.0f)
     g_pulse = true
 }
 
@@ -81,11 +65,7 @@ def private OnTogglePause() {
     SetPauseLayer(GameTime::IsGamePaused())
 }
 
-def public Draw() {
-    let p = Player::Find()
-    if (!EcsIsAlive(p.eid)) {
-        return
-    }
+def private DrawPlayer(p : Ref(type<PlayerScript>)) {
     var volume = p.volume
     Ui::Panel("##hud", UiTheme::kHudPanel, UiLayout(anchor = float2(0.0f, 0.0f), offset = float2(24.0f, 24.0f), spacing = 8.0f)) {
         // A texture asset drawn directly, without a material file: the screen's asset map
@@ -98,7 +78,8 @@ def public Draw() {
             }
         }
         // Composite widgets: the health meter and the volume row also appear on the pause screen.
-        UiWidgets::MeterRow("##hp", "HP", p.health.hp, p.health.hp_max, UiTheme::kHpBar, HpText(p))
+        UiWidgets::MeterRow("##hp", "HP", p.health.hp, p.health.hp_max, UiTheme::kHpBar,
+                            "{int(p.health.hp)} / {int(p.health.hp_max)}")
         Ui::Row("##buttons", UiStyle(), UiLayout(spacing = 8.0f)) {
             Ui::Button(UiTheme::kPrimaryButton, "##fire", "Fire", @@OnFire)
             Ui::Button(UiTheme::kDangerButton, "##damage", "Take damage", @@OnDamage)
@@ -126,6 +107,17 @@ def public Draw() {
     if (g_pulse) {
         g_pulse = false
         Ui::Pulse("##hud")
+    }
+}
+
+def public Draw() {
+    var drawn = false
+    query() $(p : PlayerScript) {
+        if (drawn) {
+            return
+        }
+        drawn = true
+        DrawPlayer(p.entity)
     }
 }
 

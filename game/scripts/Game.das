@@ -4,20 +4,22 @@ options rtti = true
 
 module Game shared public
 
-//! The game: one boot load and the per-frame system sequence. Scene switching, readiness
-//! flags and per-session resets are gone; the world is whatever the boot scene spawned, and
-//! gameplay is `Player::Input` -> `Body::Control` -> `Player::Camera`.
+//! The game: one bundle, one boot load and three system phases per frame:
+//! `input` (keyboard/mouse -> components), `fixed` (body command -> Jolt) and `present`
+//! (dirty camera). `GameUpdate` does not call gameplay methods; the systems and the script
+//! reactions do.
 
 require tryengine/core/AsyncTaskManager
 require tryengine/content/Loader
+require tryengine/ecs/Ecs
 require tryengine/core/Engine
 require tryengine/core/Input
 require tryengine/core/Log
 require tryengine/core/Profiling
 require tryengine/physics/Physics
 require tryengine/render/Render
-require tryengine/world/Scene
 require tryengine/ui/Ui
+require tryengine/world/Scene
 require tryResources
 require tryUi
 require trygame/core/GameScreens
@@ -25,26 +27,17 @@ require trygame/core/GameTime public
 require trygame/gameplay/Body
 require trygame/gameplay/Player
 require trygame/screens/ScreenHud
-require trygame/screens/ScreenPause
-require trygame/screens/ScreenShop
 require trygame/ui/UiTheme
 
-let private kSceneBundle : string = "main"
+let private kGameBundle : string = "game"
 let private kSceneKey : string = "new_scene.scene"
 
-// The screen bundles ride in the same request as the scene: their assets and the engine UI
-// material must be resident before the first HUD frame.
-def private StartLoad(bundle : string; on_loaded : LoaderCallback) {
+def private StartLoad(on_loaded : LoaderCallback) {
     if (Loader::IsActive()) {
         Loader::Abort()
     }
     var request <- LoaderRequest()
-    if (!empty(bundle)) {
-        request.AddBundle(bundle)
-    }
-    request.AddBundle(ScreenHud::kHudBundle)
-    request.AddBundle(ScreenPause::kPauseBundle)
-    request.AddBundle(ScreenShop::kShopBundle)
+    request.AddBundle(kGameBundle)
     // The base UI material is engine-owned: its path is a C++ constant, resolved to the uid
     // from the pak path table, so it is added as a ready resource instead of a document.
     request.AddResource("material", ResolveAssetPath(UiMaterialPath()))
@@ -65,30 +58,31 @@ def private OnUiRestored() {
 }
 
 //! Explicit entry point, shared by the standalone game and editor Play. The scene is loaded
-//! here, not by a screen: a session has one boot scene.
+//! here, not by a screen: a session has one boot scene and one bundle.
 [export]
 def GameStart() {
     RegisterGameTime()
     Physics::Attach(game_world_clock)
     Ui::SetTheme(UiTheme::kTheme)
-    StartLoad(kSceneBundle, @@OnWorldLoaded)
+    StartLoad(@@OnWorldLoaded)
 }
 
 //! Hot reload: the world, the scene and the player state survived; only the screen stack and
-//! the loader's holds did not. Reload the screen bundles and put the HUD back.
+//! the loader's holds did not. Reload the bundle and put the HUD back.
 def public RestoreUi() {
-    StartLoad("", @@OnUiRestored)
+    StartLoad(@@OnUiRestored)
 }
 
-//! The UI is declared every frame on its own clock, separately from gameplay. The editor
-//! calls this even while the game clock is paused, so a pause menu stays alive over a frozen
-//! world.
+//! The UI is declared every frame on its own clock, separately from gameplay. Screens emit
+//! gameplay events; the barrier after the frame delivers them even when `GameUpdate` is
+//! paused or a layer above the HUD is open.
 [export]
 def GameUiFrame() {
     ScreenHud::SyncPause()
     Ui::Frame() {
         GameScreens::Frame()
     }
+    Ecs::ecs_barrier()
 }
 
 [export, profile]
@@ -108,7 +102,7 @@ def GameUpdate() {
         Player::ReleaseMouse()
         return
     }
-    Player::Input()
-    Body::Control()
-    Player::Camera()
+    Ecs::RunSystems("input")
+    Ecs::RunSystems("fixed")
+    Ecs::RunSystems("present")
 }

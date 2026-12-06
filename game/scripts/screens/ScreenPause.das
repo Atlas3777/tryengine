@@ -15,26 +15,28 @@ require trygame/gameplay/Player
 require trygame/ui/UiTheme
 require trygame/ui/UiWidgets
 
-//! Bundle of this screen; the boot request loads the same path.
-let public kPauseBundle : string = "pause"
-
 def private OnResume() {
     GameTime::ToggleGamePaused()
     GameScreens::Pop()
 }
 
 def public Draw() {
-    let p = Player::Find()
     Ui::Backdrop("##pause", UiTheme::kPauseCurtain) {
         Ui::Panel("##menu", UiTheme::kPausePanel, UiLayout(anchor = float2(0.5f, 0.5f), spacing = 12.0f)) {
             Ui::Label("##title", "Paused", UiTheme::kTitle)
-            if (EcsIsAlive(p.eid)) {
-                var volume = p.volume
-                UiWidgets::MeterRow("##hp", "HP", p.health.hp, p.health.hp_max, UiTheme::kHpBar,
-                                    "{int(p.health.hp)} / {int(p.health.hp_max)}")
+            var drawn = false
+            query() $(p : PlayerScript) {
+                if (drawn) {
+                    return
+                }
+                drawn = true
+                let player = p.entity
+                var volume = player.volume
+                UiWidgets::MeterRow("##hp", "HP", player.health.hp, player.health.hp_max, UiTheme::kHpBar,
+                                    "{int(player.health.hp)} / {int(player.health.hp_max)}")
                 UiWidgets::StatRow("##volume_row", "Volume", "{int(volume * 100.0f)}%")
                 if (Ui::Slider("##volume", volume, 0.0f, 1.0f)) {
-                    p.volume := volume
+                    player.volume := volume
                 }
             }
             Ui::Button(UiTheme::kPrimaryButton, "##resume", "Resume", @@OnResume)

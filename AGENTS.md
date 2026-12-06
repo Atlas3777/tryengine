@@ -290,7 +290,8 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   `Ui`, `Physics::g_physics_attached`); `Scene::active_scene` и `scene_context`; снимок Play
   (`g_saved_world`/`g_saved_chunks`/`g_saved_scene`/`g_saved_selected_eid` в `PlayMode.das`); `is_playing`,
   `is_paused`, `selected_eid`. Игровое состояние — поля `[Script] PlayerScript` и
-  компоненты `Health`/`BodyInput`: это ECS, его переносит `LiveEcs`, а не `@live`.
+  компоненты `Health`/`BodyInput`/`CameraInput`/`PlayerCamera`: это ECS, его переносит
+  `LiveEcs`, а не `@live`.
   Тег клока — индекс в массиве `clocks`, поэтому
   восстанавливать его без массива нельзя: слот укажет в чужой клок. `active_scene`
   специально НЕ перезахватывает ресурсы: держания прошлого поколения не освобождались, и
@@ -353,7 +354,8 @@ transform pass, префабы, сцены, undo). Гейт компиляции
     `ModelRender`, `MeshScale`, `Camera`, `PointLight`, `EditorCameraTag`; физика — в
     `Physics.das` (`RigidBody`, коллайдеры, `CharacterController`, `ConstantForce`,
     runtime `PhysicsBody`/`CharacterBody`). Компоненты игры — `game/scripts/gameplay`:
-    `Health` и `BodyInput` (`Body.das`, transient), поля `[Script] PlayerScript`.
+    `Health`, `CameraInput` и `PlayerCamera` (`Player.das`, transient), `BodyInput`
+    (`Body.das`, transient), поля `[Script] PlayerScript`.
   - Проход преобразований — `tryengine/ecs/TransformSystem` обходит `ChildOf` от корней
     (`ParentOf(eid) == ECS_NULL_ENTITY` или родитель без `Transform`), родитель всегда
     компонируется раньше ребёнка. `UpdateWorldTransformsFor(eid)` — то же для поддерева.
@@ -387,16 +389,20 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   `def public Draw()`. Ни реестра, ни имён, ни `[init]`: движковый
   `Ui::ScreenStack` хранит `ScreenRef` (указатель на функцию), а
   `GameScreens.das` — политика поверх стека (`Show`/`Push`/`Pop`/`Has` по указателю).
-  Состояние экранов — поля `PlayerScript` на сущности игрока: экран получает один handle
-  из `Player::Find` и читает/пишет через него, своей копии не держит. У одинакового
-  локального id в двух слоях разные узлы: `Screen` подмешивает в id номер слоя.
+  Состояние экранов — поля `PlayerScript` на сущности игрока: экран получает handle
+  обычным `query() $(p : PlayerScript)` и читает/пишет через `p.entity`, своей копии не
+  держит. Действия уходят событиями (`PlayerFire`/`PlayerDamage`/`PlayerBuyHealth`), их
+  применяют `[on(...)]`-методы скрипта. У одинакового локального id в двух слоях разные
+  узлы: `Screen` подмешивает в id номер слоя.
   Новые стили и цвета добавляются в тему, а не в разметку.
 - Поток игры живёт в `Game.das`: `GameStart` регистрирует время, привязывает физику к
-  `game_world_clock`, ставит тему и запускает один boot-запрос (`main` + `hud`/`pause`/`shop`
-  + базовый материал UI); callback применяет `Scene::Load("new_scene.scene")` и зовёт
+  `game_world_clock`, ставит тему и запускает один boot-запрос бандла `game` (+ базовый
+  материал UI); callback применяет `Scene::Load("new_scene.scene")` и зовёт
   `ScreenHud::Show()`. Сцен не переключаем: меню и `RequestScene` удалены. `GameUpdate`
-  сначала ждёт загрузчик, затем вызывает системы (`Player::Input`, `Body::Control`,
-  `Player::Camera`); пауза и экран над HUD отпускают мышь и системы не двигают.
+  сначала ждёт загрузчик, затем зовёт `RunSystems("input")` → `RunSystems("fixed")` →
+  `RunSystems("present")`; пауза и экран над HUD отпускают мышь и фазы не запускают.
+  `GameUiFrame` после кадра UI делает `ecs_barrier`, поэтому события экранов доходят до
+  скрипта даже на паузе и при открытом магазине.
 - UI не часть `GameUpdate`: `[export] GameUiFrame()` (`game/scripts/Game.das`) вызывает и
   `game_client`, и редактор. UI живёт на своём клоке (`game_ui_clock`/внутренний UiClock),
   поэтому пауза `game_world_clock` его не останавливает — это нужно меню паузы игры.
@@ -412,14 +418,14 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   рисуются через `Ui::Backdrop` — полноэкранный слой, который забирает указатель, иначе
   нижний слой кликается сквозь окно.
 - Шрифт игрового UI — импортируемый ассет `.ttf` в `game/assets/fonts`; `FontImporter` печёт
-  SDF-атлас в `FontBinary`. Шрифт объявляется в корневом бандле `ui` (`assets` с `path`),
-  а стиль ссылается на него ключом: `UiStyle(font = "ui/body.ttf")`. UI резолвит ключ
-  через `tryengine/content/Catalog` (C++, один на процесс), поэтому шрифт наследуется от `ui` и
-  перекрывается ребёнком. Базовый материал UI фиксирован (`UiConfig.material_path`), грузится
-  boot-запросом (`AddResource`); см. `game/assets/fonts/README.md`.
+  SDF-атлас в `FontBinary`. Шрифт объявляется в бандле `game` (`assets` с `path`), а стиль
+  ссылается на него ключом: `UiStyle(font = "ui/body.ttf")`; без ключа в стиле шрифт не
+  грузится. UI резолвит ключ через `tryengine/content/Catalog` (C++, один на процесс).
+  Базовый материал UI фиксирован (`UiConfig.material_path`), грузится boot-запросом
+  (`AddResource`); см. `game/assets/fonts/README.md`.
 - Текстуры игрового UI: экран называет виртуальный путь —
   `Ui::ImageTexture("##logo", Catalog::Texture("ui/logo.png"), size)`. Бандл
-  (`game/bundles/<screen>.bundle`) хранит `ключ -> path`; `TextureImporter`
+  (`game/bundles/game.bundle`) хранит `ключ -> path`; `TextureImporter`
   (`.png`/`.jpg`/`.jpeg`) печёт `TextureBinary` по настройкам из `.meta` (`format`,
   `generate_mips`, `max_size`, `filter`, `wrap`); сборка кладёт текстуру в пак этого бандла.
   Настройки импорта — **Import Settings**, **Reimport**; проверка —
@@ -448,19 +454,22 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   каталог имён едет в паке. Резолв — `tryengine/content/Catalog` (`key` или `bundle::key`): внутри
   иерархии ребёнок перекрывает родителя, несвязанные бандлы с одним ключом — ошибка,
   требующая скоупа. Экран не носит карту: `Catalog::Texture("ui/logo.png")` и
-  `UiStyle(font = "ui/body.ttf")` бьют в один каталог. Имена экранов — константы
-  `kHudBundle`/... в файлах экранов. Сборка поднимает общие ресурсы к ближайшему общему
-  предку; если его нет — ошибка. Файлы пишет окно **Bundles** (`editor/daslang/panels/build/BundleWindow.das`):
+  `UiStyle(font = "ui/body.ttf")` бьют в один каталог. У проекта один бандл —
+  `game/bundles/game.bundle`; отдельные бандлы на экран/меню вводятся только тогда, когда
+  загрузка реально долгая. Сборка поднимает общие ресурсы к ближайшему общему предку; если
+  его нет — ошибка. Файлы пишет окно **Bundles** (`editor/daslang/panels/build/BundleWindow.das`):
   дроп ассета из Asset Browser даёт запись `key` (путь от корня домена, с расширением) и
   `path` (`game/...`). Имя бандла — это имя файла и имя пака, поэтому только буквы, цифры,
   `_`, `-`; `.uid` рядом с бандлом — ошибка (сборка падает, Play и окно пишут в лог).
-- `Game.das` — игра, точка входа и последовательность систем. `GameStart` ставит время,
-  тему и привязку физики, затем одним `LoaderRequest` грузит сцену и экранные бандлы;
-  `OnWorldLoaded` применяет сцену и показывает HUD. У игры нет ни флага готовности, ни
-  запроса сцены: «загружаемся» — это `Loader::IsActive()`. `GameUpdate` вызывает
-  `Player::Input` (клавиатура/мышь -> `BodyInput`), `Body::Control` (`BodyInput` -> Jolt)
-  и `Player::Camera` (тело + `PlayerScript.look_pitch` -> камера), если игра не на паузе и
-  сверху HUD. Ни загрузчик, ни `Scene::Load`/`Prefab::Spawn` не читают диск.
+- `Game.das` — игра, точка входа и последовательность фаз систем. `GameStart` ставит
+  время, тему и привязку физики, затем одним `LoaderRequest` грузит единственный бандл
+  `game`; `OnWorldLoaded` применяет сцену и показывает HUD. У игры нет ни флага готовности,
+  ни запроса сцены: «загружаемся» — это `Loader::IsActive()`. `GameUpdate` зовёт
+  `RunSystems("input")` (`ReadPlayerInput`: клавиатура/мышь -> `BodyInput`/`CameraInput`),
+  `RunSystems("fixed")` (`ControlBody`: `BodyInput` -> Jolt) и `RunSystems("present")`
+  (`UpdatePlayerCamera`: грязный `PlayerCamera` -> камера), если игра не на паузе и сверху
+  HUD. Реакции `[on_change]` в `PlayerScript` ставят `PlayerCamera.dirty` при изменении
+  ввода, позы или pitch. Ни загрузчик, ни `Scene::Load`/`Prefab::Spawn` не читают диск.
   После горячей перезагрузки координатор (`editor/daslang/core/ReloadSession.das`) зовёт
   `Game::RestoreUi`: игра перечитывает бандлы и заново показывает HUD, мир, сцена и поля
   `PlayerScript` уже восстановлены движком.

@@ -573,7 +573,7 @@ def private Begin(var request : LoaderRequest; on_loaded : LoaderCallback) : boo
 //! Starts one request and returns its task. Use it with `StartTask`:
 //!
 //!     var request <- LoaderRequest()
-//!     request.AddBundle("hud")
+//!     request.AddBundle("game")
 //!     StartTask(Loader::Load(request, @@OnLoaded))
 //!
 //! `on_loaded` runs once when every requested document and resource is ready; `Scene::Load`
