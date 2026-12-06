@@ -220,19 +220,26 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
     Shader* current_shader = nullptr;
     const Material* current_material = nullptr;
 
-    size_t i = 0;
-    while (i < draw_queue.size()) {
-        const auto& first_cmd = draw_queue[i];
-        if (!first_cmd.mesh->position_buffer_addr || !first_cmd.mesh->attribute_buffer_addr ||
-            !first_cmd.mesh->index_buffer || !first_cmd.material) {
-            i++;
+    // One draw per object, with that object's slot in the push constants.
+    //
+    // The frame wants batching and used to do it: one `vkCmdDrawIndexedIndirect` with a command per
+    // object in the batch. On an NVIDIA 3050 (driver 550.x) a batch of three hung the GPU —
+    // `NVRM: Xid 109, CTX SWITCH TIMEOUT` — in every form tried: one indirect call with
+    // `drawCount = N` and `instanceCount = 1`, and one with `drawCount = 1` and `instanceCount = N`.
+    // Two objects batched fine, and a single object always drew. The object data, the struct
+    // layouts (checked against the SPIR-V member offsets) and the draw parameters were all verified
+    // correct, so the cause stayed inside the driver; a plain draw per object is the form that
+    // works. Restore batching only with a measurement and a test on the driver in question.
+    for (size_t i = 0; i < draw_queue.size(); ++i) {
+        const auto& cmd = draw_queue[i];
+        if (!cmd.mesh || !cmd.mesh->position_buffer_addr || !cmd.mesh->attribute_buffer_addr ||
+            !cmd.mesh->index_buffer || !cmd.material) {
             continue;
         }
 
-        Shader& shader = *first_cmd.material->shader;
-        const Material& material = *first_cmd.material;
-        const Mesh& mesh = *first_cmd.mesh;
-        VkBuffer index_buf = mesh.index_buffer;
+        Shader& shader = *cmd.material->shader;
+        const Material& material = *cmd.material;
+        const Mesh& mesh = *cmd.mesh;
 
         // Привязка шейдера
         if (&shader != current_shader) {
@@ -254,65 +261,33 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
             current_material = &material;
         }
 
-        // Формирование батча
-        eastl::vector<VkDrawIndexedIndirectCommand> indirect_commands;
-        size_t batch_start = i;
-        size_t batch_end = i;
-
-        while (batch_end < draw_queue.size()) {
-            const auto& cmd = draw_queue[batch_end];
-            if (cmd.material->shader.Get() != current_shader || cmd.material != current_material ||
-                cmd.mesh->index_buffer != index_buf) {
-                break;
-            }
-
-            // Записываем данные объекта прямо в маппленный транзиентный буфер!
-            GPUObjectData& obj = mapped_objects[batch_end];
-            obj.model = cmd.model_matrix;
-            obj.normalMatrix = das::float4x4_transpose(das::float4x4_inverse(cmd.model_matrix));
-            obj.pointers = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
-                            (uint32_t) cmd.mesh->attribute_flags, cmd.mesh->attribute_stride};
-            obj.palette = 0;
-            obj.joint_count = 0;
-            obj._pad = 0;
-            if (cmd.joint_count > 0 && cmd.palette != nullptr) {
-                das::float4x4* dst = mapped_palette + palette_cursor;
-                memcpy(dst, cmd.palette, sizeof(das::float4x4) * cmd.joint_count);
-                obj.palette = palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
-                obj.joint_count = cmd.joint_count;
-                palette_cursor += cmd.joint_count;
-            }
-
-            VkDrawIndexedIndirectCommand indirect{};
-            indirect.indexCount = mesh.num_indices;
-            indirect.instanceCount = 1;
-            indirect.firstIndex = 0;
-            indirect.vertexOffset = 0;
-            indirect.firstInstance = 0;
-            indirect_commands.push_back(indirect);
-
-            batch_end++;
+        // Записываем данные объекта прямо в маппленный транзиентный буфер.
+        GPUObjectData& obj = mapped_objects[i];
+        obj.model = cmd.model_matrix;
+        obj.normalMatrix = das::float4x4_transpose(das::float4x4_inverse(cmd.model_matrix));
+        obj.pointers = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
+                        (uint32_t) cmd.mesh->attribute_flags, cmd.mesh->attribute_stride};
+        obj.palette = 0;
+        obj.joint_count = 0;
+        obj._pad = 0;
+        if (cmd.joint_count > 0 && cmd.palette != nullptr) {
+            das::float4x4* dst = mapped_palette + palette_cursor;
+            memcpy(dst, cmd.palette, sizeof(das::float4x4) * cmd.joint_count);
+            obj.palette = palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
+            obj.joint_count = cmd.joint_count;
+            palette_cursor += cmd.joint_count;
         }
 
-        uint32_t draw_count = static_cast<uint32_t>(indirect_commands.size());
-
-        TransientAllocation indirect_alloc =
-            ctx.AllocateTransient(indirect_commands.data(),
-                                  sizeof(VkDrawIndexedIndirectCommand) * indirect_commands.size(), sizeof(uint32_t));
-
-        vkCmdBindIndexBuffer(ctx.cmd_buffer, index_buf, 0, first_cmd.mesh->index_type);
+        vkCmdBindIndexBuffer(ctx.cmd_buffer, mesh.index_buffer, 0, mesh.index_type);
 
         PushConstants pc{};
-        pc.objects = objects_alloc.bda_address + (batch_start * sizeof(GPUObjectData));
+        pc.objects = objects_alloc.bda_address + (i * sizeof(GPUObjectData));
         pc.fragment = frag_alloc.bda_address;
 
         vkCmdPushConstants(ctx.cmd_buffer, shader.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(PushConstants), &pc);
 
-        vkCmdDrawIndexedIndirect(ctx.cmd_buffer, indirect_alloc.buffer, indirect_alloc.offset, draw_count,
-                                 sizeof(VkDrawIndexedIndirectCommand));
-
-        i = batch_end;
+        vkCmdDrawIndexed(ctx.cmd_buffer, mesh.num_indices, 1, 0, 0, 0);
     }
 }
 

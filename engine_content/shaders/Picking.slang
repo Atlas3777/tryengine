@@ -31,9 +31,9 @@ struct VSOutput
 };
 
 [shader("vertex")]
-VSOutput mainVS(uint vertexID : SV_VertexID, uint drawID : SV_DrawIndex)
+VSOutput mainVS(uint vertexID : SV_VertexID, uint objectIndex : SV_InstanceID)
 {
-    PickingObjectData obj = pc.objects[drawID];
+    PickingObjectData obj = pc.objects[objectIndex];
     Camera camera = *pc.camera;
 
     float4 p = float4(obj.geometry.positions[vertexID], 1.0);

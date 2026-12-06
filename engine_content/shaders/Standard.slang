@@ -83,9 +83,9 @@ float geometrySmith(float NdotV, float NdotL, float rough)
 // ============================================================================
 
 [shader("vertex")]
-PBRVSOutput mainVS(uint vertexID : SV_VertexID, uint drawID : SV_DrawIndex)
+PBRVSOutput mainVS(uint vertexID : SV_VertexID, uint objectIndex : SV_InstanceID)
 {
-    return vsMainGeneric<PBRVSOutput>(vertexID, drawID);
+    return vsMainGeneric<PBRVSOutput>(vertexID, objectIndex);
 }
 
 [shader("fragment")]

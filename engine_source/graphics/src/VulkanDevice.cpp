@@ -107,6 +107,20 @@ VulkanDevice::VulkanDevice(const uint32_t width, const uint32_t height, const ea
     vkb::PhysicalDevice vkb_phys_device = phys_ret.value();
     physical_device_ = vkb_phys_device.physical_device;
 
+    // Какой адаптер реально выбран: без этой строки разбор «device lost» упирается в догадки о
+    // драйвере, а он решает, что вообще законно в этом кадре.
+    {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(physical_device_, &props);
+        LogInfo(LogCategory::Graphics, "Vulkan device: {} ({}), API {}.{}.{}, driver {:#x}", props.deviceName,
+                props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU              ? "CPU"
+                : props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated"
+                : props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU   ? "discrete"
+                                                                             : "other",
+                VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),
+                VK_VERSION_PATCH(props.apiVersion), props.driverVersion);
+    }
+
     vkb::DeviceBuilder device_builder{vkb_phys_device};
     auto dev_ret = device_builder.build();
     TRY_CHECK(dev_ret.has_value(), "Ошибка создания Logical Device");

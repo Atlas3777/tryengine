@@ -238,65 +238,36 @@ void PickingPass::Execute(tryengine::graphics::RGExecuteContext& ctx) {
     VkShaderEXT shaders[] = {shader->vertex_shader, shader->fragment_shader};
     vkCmdBindShadersEXT(ctx.cmd_buffer, 2, stages, shaders);
 
-    // 4. Отрисовка Multi-Draw Indirect батчами
-    size_t i = 0;
-    while (i < valid_draws.size()) {
-        const auto& first_cmd = valid_draws[i];
-        VkBuffer index_buf = first_cmd.mesh->index_buffer;
+    // 4. Отрисовка: один draw на объект, его слот — в push constant. Тот же путь, что и в
+    // OpaquePass: батч из трёх объектов одним indirect-вызовом вешал GPU (Xid 109), причина
+    // осталась в драйвере.
+    for (size_t i = 0; i < valid_draws.size(); ++i) {
+        const auto& cmd = valid_draws[i];
 
-        eastl::vector<VkDrawIndexedIndirectCommand> indirect_commands;
-        size_t batch_start = i;
-        size_t batch_end = i;
-
-        while (batch_end < valid_draws.size()) {
-            const auto& cmd = valid_draws[batch_end];
-            if (cmd.mesh->index_buffer != index_buf)
-                break;
-
-            PickingObjectGPU& obj = mapped_objects[batch_end];
-            obj.model = cmd.model_matrix;
-            obj.entity_id = cmd.entity_id;
-            obj.geometry = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
-                            static_cast<uint32_t>(cmd.mesh->attribute_flags), cmd.mesh->attribute_stride};
-            obj.palette = 0;
-            obj.joint_count = 0;
-            obj._pad = 0;
-            if (cmd.joint_count > 0 && cmd.palette != nullptr) {
-                das::float4x4* dst = mapped_palette + palette_cursor;
-                memcpy(dst, cmd.palette, sizeof(das::float4x4) * cmd.joint_count);
-                obj.palette = palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
-                obj.joint_count = cmd.joint_count;
-                palette_cursor += cmd.joint_count;
-            }
-
-            VkDrawIndexedIndirectCommand indirect{};
-            indirect.indexCount = cmd.mesh->num_indices;
-            indirect.instanceCount = 1;
-            indirect.firstIndex = 0;
-            indirect.vertexOffset = 0;
-            indirect.firstInstance = 0;
-            indirect_commands.push_back(indirect);
-
-            batch_end++;
+        PickingObjectGPU& obj = mapped_objects[i];
+        obj.model = cmd.model_matrix;
+        obj.entity_id = cmd.entity_id;
+        obj.geometry = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
+                        static_cast<uint32_t>(cmd.mesh->attribute_flags), cmd.mesh->attribute_stride};
+        obj.palette = 0;
+        obj.joint_count = 0;
+        obj._pad = 0;
+        if (cmd.joint_count > 0 && cmd.palette != nullptr) {
+            das::float4x4* dst = mapped_palette + palette_cursor;
+            memcpy(dst, cmd.palette, sizeof(das::float4x4) * cmd.joint_count);
+            obj.palette = palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
+            obj.joint_count = cmd.joint_count;
+            palette_cursor += cmd.joint_count;
         }
 
-        uint32_t draw_count = static_cast<uint32_t>(indirect_commands.size());
+        vkCmdBindIndexBuffer(ctx.cmd_buffer, cmd.mesh->index_buffer, 0, cmd.mesh->index_type);
 
-        auto indirect_alloc =
-            ctx.AllocateTransient(indirect_commands.data(),
-                                  sizeof(VkDrawIndexedIndirectCommand) * indirect_commands.size(), alignof(uint32_t));
-
-        vkCmdBindIndexBuffer(ctx.cmd_buffer, index_buf, 0, first_cmd.mesh->index_type);
-
-        PickingPushConstants pc{.objects = objects_alloc.bda_address + (batch_start * sizeof(PickingObjectGPU)),
+        PickingPushConstants pc{.objects = objects_alloc.bda_address + (i * sizeof(PickingObjectGPU)),
                                 .camera = camera_alloc.bda_address};
         vkCmdPushConstants(ctx.cmd_buffer, shader->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(PickingPushConstants), &pc);
 
-        vkCmdDrawIndexedIndirect(ctx.cmd_buffer, indirect_alloc.buffer, indirect_alloc.offset, draw_count,
-                                 sizeof(VkDrawIndexedIndirectCommand));
-
-        i = batch_end;
+        vkCmdDrawIndexed(ctx.cmd_buffer, cmd.mesh->num_indices, 1, 0, 0, 0);
     }
 
     ctx.EndRendering();

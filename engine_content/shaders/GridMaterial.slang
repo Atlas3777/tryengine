@@ -37,9 +37,9 @@ struct GridVSOutput
 };
 
 [shader("vertex")]
-GridVSOutput mainVS(uint vertexID : SV_VertexID, uint drawID : SV_DrawIndex)
+GridVSOutput mainVS(uint vertexID : SV_VertexID, uint objectIndex : SV_InstanceID)
 {
-    ObjectData* object = &pc.objects[drawID];
+    ObjectData* object = &pc.objects[objectIndex];
     VertexContext ctx = VertexContext.create(vertexID, object, pc.fragment->camera);
 
     float3 local = ctx.getLocalPosition();

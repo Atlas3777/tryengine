@@ -41,9 +41,11 @@ public interface IVertexOutput
     static This assemble(VertexContext ctx);
 };
 
-public TOutput vsMainGeneric<TOutput : IVertexOutput>(uint vertexID, uint drawID)
+// `objectIndex` is the object's slot in the frame's object array. A plain draw passes 0 and the
+// push constant already points at that one object; a batched draw would pass its instance index.
+public TOutput vsMainGeneric<TOutput : IVertexOutput>(uint vertexID, uint objectIndex)
 {
-    ObjectData* obj = &pc.objects[drawID];
+    ObjectData* obj = &pc.objects[objectIndex];
     Camera* camera = pc.fragment->camera;
 
     VertexContext ctx = VertexContext.create(vertexID, obj, camera);
