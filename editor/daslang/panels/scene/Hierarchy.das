@@ -47,6 +47,21 @@ var private g_row_target : table<string; DragDropTargetState>
 var private g_reparent_from : EntityId = INVALID_ENTITY_ID
 var private g_reparent_to : EntityId = INVALID_ENTITY_ID
 
+// Right click on empty space (below the tree) opens the scene-level menu. It has the create
+// entries and Paste; the kit that builds them lives in `Primitives`, which requires this
+// module, so it registers its menu body here instead of being required from above.
+let private HIERARCHY_MENU : string = "hierarchy_empty"
+typedef public CreateMenuHook = function<() : bool>
+
+def private CreateMenuNoop() : bool => false
+var private g_create_menu_hook : CreateMenuHook = @@CreateMenuNoop
+
+//! Registers the create entries of the empty-space menu. The callback returns true when one of
+//! its items was clicked, so the caller can close the popup.
+def public SetCreateMenuHook(hook : CreateMenuHook) {
+    g_create_menu_hook = hook
+}
+
 //! The selection is editor state, not world state: `@live` keeps it on the restored world
 //! (the id is stable there because the world is the same snapshot).
 var @live selected_eid : EntityId = INVALID_ENTITY_ID
@@ -98,6 +113,14 @@ def private UpdateSelectionReveal() {
 [export]
 def SetSelectedEntity(eid : uint64) {
     selected_eid = Ecs::EcsFromRaw(eid)
+}
+
+//! A completed viewport pick with no entity means the click landed on empty space. The GPU
+//! readback lives in C++, so the picker calls this to drop the selection the same way a click
+//! on empty Hierarchy space does.
+[export]
+def ClearSelectedEntity() {
+    selected_eid = INVALID_ENTITY_ID
 }
 
 def private IsEntityEditable(eid : EntityId) : bool {
@@ -175,6 +198,17 @@ def private DrawEntityDragDrop(eid : EntityId; row_name : string) {
     }
 }
 
+//! The one place a brand-new entity is authored: the `+ New Entity` button and the empty-space
+//! menu both go through it, so the name, transform and undo step cannot drift apart.
+def private SpawnNewEntity() {
+    let new_eid = Spawn()
+    EcsSet(new_eid, Name(value = "New Entity"))
+    ApplyEntityTransform(new_eid, float3(0.0f, 0.0f, 0.0f),
+                         float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
+    selected_eid = new_eid
+    UndoRedo::RecordCreated(new_eid, "New entity")
+}
+
 def private BeginContextAction(action : string; eid : EntityId) {
     g_context_action = action
     g_context_eid = eid
@@ -192,6 +226,10 @@ def private ApplyContextAction() {
     g_context_action = ""
     g_context_eid = INVALID_ENTITY_ID
 
+    if (action == "new_entity") {
+        SpawnNewEntity()
+        return
+    }
     if (action == "paste") {
         let pasted = UndoRedo::PasteClipboard()
         if (pasted != INVALID_ENTITY_ID) {
@@ -258,12 +296,7 @@ def private DrawEntityContextMenu(eid : EntityId) {
 def DrawHierarchy() {
     window(BASICS_WIN, (text = "HierarchyDas", closable = false, flags = ImGuiWindowFlags.None)) {
         if (button(BT_GO, (text = "+ New Entity"))) {
-            let new_eid = Spawn()
-            EcsSet(new_eid, Name(value = "New Entity"))
-            ApplyEntityTransform(new_eid, float3(0.0f, 0.0f, 0.0f),
-                                 float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
-            selected_eid = new_eid
-            UndoRedo::RecordCreated(new_eid, "New entity")
+            SpawnNewEntity()
         }
         separator()
 
@@ -289,6 +322,32 @@ def DrawHierarchy() {
 
         ApplyContextAction()
         ApplyReparent()
+
+        // Right click outside every row: the scene-level menu (create + paste). The check is on
+        // the whole window rather than on the empty region so the scrollbar and the `+ New
+        // Entity` button keep their own behavior.
+        if (IsMouseClicked(ImGuiMouseButton.Right, false) && IsWindowHovered() && !IsAnyItemHovered()) {
+            OpenPopup(HIERARCHY_MENU)
+        }
+        if (BeginPopup(HIERARCHY_MENU)) {
+            let allowed = !UndoRedo::IsSuspended()
+            if (MenuItem("Create Empty", "", false, allowed)) {
+                BeginContextAction("new_entity", INVALID_ENTITY_ID)
+            }
+            var create_clicked = false
+            if (BeginMenu("Create", allowed)) {
+                create_clicked = invoke(g_create_menu_hook)
+                EndMenu()
+            }
+            if (create_clicked) {
+                CloseCurrentPopup()
+            }
+            Separator()
+            if (MenuItem("Paste", "Ctrl+V", false, UndoRedo::HasClipboard() && allowed)) {
+                BeginContextAction("paste", INVALID_ENTITY_ID)
+            }
+            EndPopup()
+        }
     }
 }
 

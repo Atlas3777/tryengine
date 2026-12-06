@@ -93,6 +93,12 @@ void PickingPass::Collect(tryengine::graphics::CollectContext& ctx) {
             LogInfo("Selected Entity ID: {}", picked_entity_id);
             auto& script = ctx.engine.Get<tryengine::core::ScriptSystem>();
             script.InvokeFunctionFast<"SetSelectedEntity">(picked_entity_id);
+        } else {
+            // A completed pick that found nothing is a click on empty space: clear the
+            // selection, like a click on empty Hierarchy space does. The readback is only
+            // requested for a real viewport click, so this cannot fire on idle frames.
+            auto& script = ctx.engine.Get<tryengine::core::ScriptSystem>();
+            script.InvokeFunctionFast<"ClearSelectedEntity">();
         }
     }
 

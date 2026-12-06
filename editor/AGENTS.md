@@ -355,6 +355,10 @@
   перенос откладываются до конца обхода дерева: archetype сдвигается, а `query` ещё читает
   строку. Цикл (`IsDescendantOf`), редакторская камера и Play запрещены; payload —
   `EcsRaw` в `uint64`, состояние строк — таблицы, потому что строки рисуются в цикле.
+  ПКМ по пустому месту окна открывает сценовое меню: Create Empty, подменю Create и Paste.
+  Пункты Create лежат в `Primitives` (он требует этот модуль, а не наоборот), поэтому
+  `Hierarchy::SetCreateMenuHook` регистрирует `Primitives::DrawHierarchyCreateItems` из
+  `PrimitivesStart`; колбэк возвращает true, когда пункт нажат, и вызывающий закрывает popup.
 - `Relationship` для `Hierarchy` не обязателен: сущность без компонента (или с мёртвым
   `parent`) рисуется корнем, а всё, что не достижимо по цепочке `first_child`/`next`,
   добавляется отдельными корнями. `g_drawn` за кадр не даёт показать узел дважды.
@@ -429,6 +433,15 @@
   ставит `ImGuiConfigFlags_NoMouse`. Иначе ImGui получает относительное движение, и скрытый
   курсор наводится на панели и активирует чужие окна. При выходе из захвата пасс сам кладёт
   позицию курсора в очередь ImGui: после relative mode первого события движения ещё нет.
+- Клик по сцене мимо меша снимает выделение: `PickingPass` при нулевом readback зовёт
+  `[export] ClearSelectedEntity` из `Hierarchy`, как клик по пустому месту дерева. Readback
+  запрашивается только на настоящий клик, поэтому холостые кадры выделение не трогают.
+- Размер сцены из скрипта санитизируется в двух местах: `SanitizeViewportSize` в
+  `SceneViewPort` (не меньше 1) и `SanitizeViewportExtent` в `EditorRender::Render` (1 для
+  отрицательного/NaN, потолок 8192). Свёрнутое отдельное окно Scene View отдаёт
+  неположительный `GetContentRegionAvail`, и без зажима отрицательный float в `uint32_t`
+  заворачивался в ~4e9 — граф падал на выделении `SceneColor` с
+  `VK_ERROR_OUT_OF_DEVICE_MEMORY`.
 - Multi-viewport (`ImGuiConfigFlags_ViewportsEnable`) включён в `ImGuiPass`, если платформенный
   бэкенд умеет создавать platform windows (`ImGuiBackendFlags_PlatformHasViewports`). Тогда
   вкладку панели можно вытащить из главного окна на другой монитор. У SDL3 это возможно

@@ -30,6 +30,8 @@ require tryResources
 require tryeditor/panels/scene/Hierarchy
 require tryeditor/panels/scene/SceneViewPort
 require tryeditor/panels/scene/UndoRedo
+require imgui
+require imgui/imgui_widgets_builtin
 
 let private DEFAULT_MATERIAL_PATH : string = "editor/assets/materials/default.mat"
 
@@ -90,6 +92,7 @@ def private IdentityRotation() : float4 {
 //! This must not live in `[init]`: module init also runs under the daslang CLI gate, where
 //! the native resource bindings have no `TryengineContext`.
 def public PrimitivesStart() {
+    Hierarchy::SetCreateMenuHook(@@DrawHierarchyCreateItems)
     let material_id = DefaultMaterialId()
     if (material_id == 0ul) {
         LogError("default material '{DEFAULT_MATERIAL_PATH}' is not registered")
@@ -221,8 +224,9 @@ def public StopPrimitives() {
     g_pending.active = false
 }
 
-// The top `Create` menu is the only entry point; one function per item keeps the menu call
-// sites ordinary `menu_label`s.
+// One function per item keeps the menu call sites ordinary `menu_label`s: the top `Create`
+// menu calls them directly, and the Hierarchy empty-space menu calls `DrawHierarchyCreateItems`
+// below through the hook `Hierarchy` exposes (it cannot require this module).
 def public CreateCube() {
     Request(0)
 }
@@ -249,4 +253,39 @@ def public CreatePointLight() {
 
 def public CreateDirectionalLight() {
     SpawnDirectionalLight()
+}
+
+//! Create entries of the Hierarchy empty-space menu, called through `Hierarchy::SetCreateMenuHook`.
+//! The identifiers are separate from the top menu's call sites: one call site is one widget
+//! state per frame, and the two menus have different parents.
+def public DrawHierarchyCreateItems() : bool {
+    if (menu_label(HIER_CREATE_CUBE, (text = "Cube"))) {
+        CreateCube()
+        return true
+    }
+    if (menu_label(HIER_CREATE_SPHERE, (text = "Sphere"))) {
+        CreateSphere()
+        return true
+    }
+    if (menu_label(HIER_CREATE_CAPSULE, (text = "Capsule"))) {
+        CreateCapsule()
+        return true
+    }
+    if (menu_label(HIER_CREATE_CYLINDER, (text = "Cylinder"))) {
+        CreateCylinder()
+        return true
+    }
+    if (menu_label(HIER_CREATE_PLANE, (text = "Plane"))) {
+        CreatePlane()
+        return true
+    }
+    if (menu_label(HIER_CREATE_POINT_LIGHT, (text = "Point Light"))) {
+        CreatePointLight()
+        return true
+    }
+    if (menu_label(HIER_CREATE_SUN, (text = "Directional Light"))) {
+        CreateDirectionalLight()
+        return true
+    }
+    return false
 }

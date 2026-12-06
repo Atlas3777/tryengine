@@ -30,6 +30,14 @@ require tryeditor/panels/scene/SceneOverlay
 require tryeditor/panels/scene/UndoRedo
 
 var scene_viewport_size : float2 = float2(600, 600)
+
+//! The render graph allocates a texture of exactly this size. A minimized platform window (the
+//! scene view dragged out and collapsed) reports a non-positive content region, and a negative
+//! float cast to `uint32_t` in the renderer wraps around to a multi-gigabyte image, which then
+//! fails to allocate; keep the size a real, small positive extent instead.
+def private SanitizeViewportSize(size : float2) : float2 {
+    return float2(max(1.0f, size.x), max(1.0f, size.y))
+}
 var scene_viewport_mouse : Mouse
 
 var scene_game_viewport_size : float2 = float2(600, 600)
@@ -189,7 +197,7 @@ def DrawSceneViewPort(){
 
     window(SCENE_VIEW_WND, (text = SceneViewportTitle(), closable = false, flags = ImGuiWindowFlags.None)) {
         let img = GetEditorCameraViewImage()
-        scene_viewport_size = GetContentRegionAvail()
+        scene_viewport_size = SanitizeViewportSize(GetContentRegionAvail())
         ResetMouse()
 
         if (img != null) {
@@ -256,7 +264,7 @@ def DrawGameSceneViewPort(){
         SetGameViewportFocused(IsWindowFocused())
 
         let img = GetGameCameraViewImage()
-        scene_game_viewport_size = GetContentRegionAvail()
+        scene_game_viewport_size = SanitizeViewportSize(GetContentRegionAvail())
 
         if (img != null) {
             image(SCENE_VIEW, (user_texture_id = ImTextureRef(intptr(img)),
