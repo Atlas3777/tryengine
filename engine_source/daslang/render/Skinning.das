@@ -75,6 +75,23 @@ def private TopmostAncestor(eid : EntityId) : EntityId {
     return cur
 }
 
+//! Records one joint entity at its `Joint.index`. Shared by the skeleton root and its
+//! descendants: the root is usually joint 0 as well, and `ForEachDescendant` skips it.
+def private TryAddJoint(entity : EntityId; var ordered : array<EntityId>; var seen : array<bool>;
+                        var found : int&) {
+    var joint := Joint()
+    if (!EcsTryGet(entity, type<Joint>, joint)) {
+        return
+    }
+    let index = int(joint.index)
+    if (index < 0 || index >= length(ordered) || seen[index]) {
+        return
+    }
+    ordered[index] = entity
+    seen[index] = true
+    found += 1
+}
+
 //! Builds the joint list and the inverse bind matrices of one skeleton. False when the
 //! subtree does not carry every joint the importer promised: the binding is then left for the
 //! next frame instead of baking a half rig.
@@ -90,18 +107,11 @@ def private BuildSkeletonPose(skel : EntityId; joint_count : uint) : bool {
     seen.resize(count)
     var found := 0
 
+    // The skeleton root is a joint itself in most exports (glTF lists it in `skin.joints`),
+    // and the descendant walk starts below it.
+    TryAddJoint(skel, ordered, seen, found)
     ForEachDescendant(skel) $(child : EntityId; depth : int) {
-        var joint := Joint()
-        if (!EcsTryGet(child, type<Joint>, joint)) {
-            return
-        }
-        let index = int(joint.index)
-        if (index < 0 || index >= count || seen[index]) {
-            return
-        }
-        ordered[index] = child
-        seen[index] = true
-        found += 1
+        TryAddJoint(child, ordered, seen, found)
     }
 
     if (found != count) {

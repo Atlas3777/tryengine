@@ -49,18 +49,17 @@ def private SpawnAt(pos : float3) : EntityId {
 
 [export]
 def main() : int {
+    // The skeleton root is joint 0 as well: glTF lists it in `skin.joints`, and the
+    // descendant walk starts below it, so the pass has to take the root itself.
     let root = SpawnAt(float3(0.0f, 0.0f, 0.0f))
     EcsSet(root, Skeleton(joint_count = 2u))
+    EcsSet(root, Joint(index = 0u))
 
-    // Joint 1 is created and attached first: the binding must order by `Joint.index`, not by
-    // the order of the hierarchy.
+    // Joint 1 is created and attached after the root: the binding must order by
+    // `Joint.index`, not by the order of the hierarchy.
     let joint_one = SpawnAt(float3(1.0f, 0.0f, 0.0f))
     EcsSet(joint_one, Joint(index = 1u))
     AddChild(root, joint_one)
-
-    let joint_zero = SpawnAt(float3(0.0f, 0.0f, 0.0f))
-    EcsSet(joint_zero, Joint(index = 0u))
-    AddChild(root, joint_zero)
 
     let mesh = SpawnAt(float3(0.0f, 0.0f, 0.0f))
     EcsSet(mesh, SkinnedMesh(joint_count = 2u))

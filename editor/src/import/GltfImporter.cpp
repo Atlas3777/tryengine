@@ -362,6 +362,9 @@ void ProcessNodes(const tg3_model* m, ModelAssetMap& asset_map,
     // names it, so the position in that list is the joint index the vertex data points at.
     eastl::vector<int32_t> joint_index_of_node(m->nodes_count, -1);
     eastl::vector<bool> skeleton_root_of_node(m->nodes_count, false);
+    // `skin.skeleton` is a node that usually owns no mesh and no skin of its own, so its joint
+    // count can only come from the skin that names it.
+    eastl::vector<uint32_t> skeleton_joint_count_of_node(m->nodes_count, 0);
     for (uint32_t s = 0; s < m->skins_count; ++s) {
         const tg3_skin& skin = m->skins[s];
         for (uint32_t j = 0; j < skin.joints_count; ++j) {
@@ -369,8 +372,10 @@ void ProcessNodes(const tg3_model* m, ModelAssetMap& asset_map,
             if (node >= 0 && node < static_cast<int32_t>(m->nodes_count) && joint_index_of_node[node] < 0)
                 joint_index_of_node[node] = static_cast<int32_t>(j);
         }
-        if (skin.skeleton >= 0 && skin.skeleton < static_cast<int32_t>(m->nodes_count))
+        if (skin.skeleton >= 0 && skin.skeleton < static_cast<int32_t>(m->nodes_count)) {
             skeleton_root_of_node[skin.skeleton] = true;
+            skeleton_joint_count_of_node[skin.skeleton] = skin.joints_count;
+        }
     }
 
     for (uint32_t i = 0; i < m->nodes_count; ++i) {
@@ -384,7 +389,10 @@ void ProcessNodes(const tg3_model* m, ModelAssetMap& asset_map,
         // child that actually carries the mesh, and that child is what the prefab emits.
         node_data.joint_index = joint_index_of_node[i];
         node_data.skinned = gltf_node.skin >= 0 && gltf_node.skin < static_cast<int32_t>(m->skins_count);
-        node_data.joint_count = node_data.skinned ? m->skins[gltf_node.skin].joints_count : 0;
+        // A joint node that is also the skeleton root carries the count of the skin that
+        // names it; the mesh node carries the count of its own skin.
+        node_data.joint_count =
+            node_data.skinned ? m->skins[gltf_node.skin].joints_count : skeleton_joint_count_of_node[i];
         node_data.skeleton_root = skeleton_root_of_node[i];
 
         // --- ТРАНСФОРМ ---

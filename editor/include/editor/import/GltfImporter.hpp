@@ -55,7 +55,9 @@ public:
         //     `components[]` с `Tag`/`Transform`/`ModelRender`, а не старый `localId/tag/model`.
         // 15: материал несёт `metallic_roughness_map` (G — roughness, B — metallic), без
         //     него glTF-дефолты 1.0/1.0 делали любой материал полностью шершавым металлом.
-        return 15;
+        // 16: `Skeleton.joint_count` берётся из скина, который назвал ноду корнем, а не из
+        //     собственного `node.skin` (у корня скелета его нет, и счётчик был нулевым).
+        return 16;
     }
 
     [[nodiscard]] tryengine::async::Task<ImportResult> Import(ImportContext ctx) const override;
