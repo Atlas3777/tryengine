@@ -11,6 +11,14 @@ struct ModelNodeData {
 
     uint64_t mesh_id = 0;
     uint64_t material_id = 0;
+
+    // Skin binding. `joint_index` is the position of this node in `skin.joints` (-1: not a
+    // joint); `skinned` marks the node that owns the skinned mesh. Both become components in
+    // the prefab, so the skeleton is a tree of ordinary entities.
+    int32_t joint_index = -1;
+    bool skinned = false;
+    uint32_t joint_count = 0;
+    bool skeleton_root = false;
 };
 
 struct ModelAssetMap {

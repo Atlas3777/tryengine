@@ -41,6 +41,30 @@ struct MeshScale {
     scale : float3 = float3(1.0f, 1.0f, 1.0f)
 }
 
+//! One joint of a skin. The glTF importer writes it on every node named by `skin.joints`,
+//! `index` being the position in that list — the number a vertex's `JOINTS_0` points at. A
+//! joint is an ordinary entity: it has a `Transform`, a `ChildOf` parent and, once skinned
+//! meshes land, a world transform the skinning pass reads.
+[Component(hidden)]
+struct Joint {
+    index : uint = 0
+}
+
+//! A mesh deformed by a skin. `joint_count` is the size of the skeleton it belongs to; the
+//! joint entities are the `Joint` nodes under the nearest `Skeleton` ancestor of the model
+//! root, so nothing else has to be recorded.
+[Component(hidden)]
+struct SkinnedMesh {
+    joint_count : uint = 0
+}
+
+//! Root of a skeleton. Marks the entity a skinned mesh's joints live under, so several
+//! characters in one scene do not see each other's joints.
+[Component(hidden)]
+struct Skeleton {
+    joint_count : uint = 0
+}
+
 // Authored local transform. The derived world transform is a separate type on purpose:
 // `WorldTransform` is transient and hidden, so it never reaches a scene, a prefab or the
 // Inspector, and the two cannot be confused at a call site — TransformSystem writes the

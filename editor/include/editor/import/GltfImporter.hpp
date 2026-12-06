@@ -53,7 +53,9 @@ public:
         // 13: корни модели поворачиваются в Z-up движка по `settings.up_axis`.
         // 14: префаб-артефакт пишется в формате ECS-шаблона (`EcsIO::TEMPLATE_VERSION` = 2):
         //     `components[]` с `Tag`/`Transform`/`ModelRender`, а не старый `localId/tag/model`.
-        return 14;
+        // 15: материал несёт `metallic_roughness_map` (G — roughness, B — metallic), без
+        //     него glTF-дефолты 1.0/1.0 делали любой материал полностью шершавым металлом.
+        return 15;
     }
 
     [[nodiscard]] tryengine::async::Task<ImportResult> Import(ImportContext ctx) const override;

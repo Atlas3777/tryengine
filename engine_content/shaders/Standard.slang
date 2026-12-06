@@ -27,6 +27,14 @@ cbuffer MaterialUBO
 [[vk::binding(1, 1)]]
 Sampler2D albedo_map;
 
+// glTF metallic-roughness texture: G = roughness, B = metallic, R unused. Sampling it is
+// what makes the factors mean something: exporters leave the factors absent (spec default
+// 1.0) and put the real values here, so a material without it is fully rough metal and
+// receives no diffuse light at all. An unbound sampler reads the engine default (white),
+// which leaves the factors as authored.
+[[vk::binding(2, 1)]]
+Sampler2D metallic_roughness_map;
+
 static const float PI            = 3.14159265358979;
 static const float MIN_ROUGHNESS = 0.045;  // otherwise the highlight falls below a pixel -> NaN/aliasing
 static const float DIELECTRIC_F0 = 0.04;
@@ -87,9 +95,12 @@ float4 fsMain(PBRVSOutput input) : SV_Target
     float4 baseColor = albedo_map.Sample(input.outTexCoord) * albedo_color;
     float3 albedo    = baseColor.rgb;
 
-    // Local names so the fields are not shadowed by the cbuffer.
-    float metal = saturate(metallic);
-    float rough = clamp(roughness, MIN_ROUGHNESS, 1.0);
+    // Local names so the fields are not shadowed by the cbuffer. Both factors multiply the
+    // texture: the material keeps its authored tint and the texture carries the per-texel
+    // detail.
+    float4 mr    = metallic_roughness_map.Sample(input.outTexCoord);
+    float  metal = saturate(metallic * mr.b);
+    float  rough = clamp(roughness * mr.g, MIN_ROUGHNESS, 1.0);
 
     float3 N = normalize(input.outNormal);
     float3 V = normalize(pc.fragment->viewPos.xyz - input.outFragPos);

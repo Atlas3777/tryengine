@@ -76,6 +76,34 @@ const uint8_t* GetAccessorData(const tg3_model* m, int accessor_index, uint32_t&
     return buf.data.data + bv.byte_offset + acc.byte_offset;
 }
 
+// Имя суб-ассета текстуры. Должно совпадать с `ProcessTextures` до байта: материал
+// адресует текстуру через `CombineID(main_uuid, имя)`, и расхождение в имени даёт
+// материал, который ссылается на несуществующий guid и молча рисуется белым.
+eastl::string TextureSubName(const tg3_model* m, int texture_index) {
+    const tg3_texture& gltf_tex = m->textures[texture_index];
+    if (gltf_tex.name.len > 0)
+        return eastl::string(gltf_tex.name.data, gltf_tex.name.len);
+    if (gltf_tex.source >= 0 && gltf_tex.source < static_cast<int32_t>(m->images_count)) {
+        const tg3_image& gltf_img = m->images[gltf_tex.source];
+        if (gltf_img.name.len > 0)
+            return eastl::string(gltf_img.name.data, gltf_img.name.len);
+    }
+    return tryengine::fmt::format("Texture_{}", static_cast<uint32_t>(texture_index));
+}
+
+// Поле `textures` материала: guid суб-ассета текстуры по индексу `tg3_texture`.
+bool AddTextureBinding(const tg3_model* m, uint64_t main_uuid, int texture_index, const char* field,
+                       tryengine::graphics::MaterialConfig& mat_data) {
+    if (texture_index < 0 || texture_index >= static_cast<int32_t>(m->textures_count))
+        return false;
+    if (m->textures[texture_index].source < 0)
+        return false;
+
+    const uint64_t tex_guid = tryengine::core::random::CombineID(main_uuid, TextureSubName(m, texture_index));
+    mat_data.textures.fields.push_back(MakeU64Field(field, tex_guid));
+    return true;
+}
+
 eastl::vector<uint64_t> ProcessMaterials(ImportResult& result, const tg3_model* m, uint64_t main_uuid,
                                          ModelAssetMap& asset_map) {
     eastl::vector<uint64_t> material_guids;
@@ -105,21 +133,12 @@ eastl::vector<uint64_t> ProcessMaterials(ImportResult& result, const tg3_model* 
         mat_data.params.fields.push_back(MakeFloatField("roughness", static_cast<float>(pbr.roughness_factor)));
         mat_data.params.fields.push_back(MakeFloatField("metallic", static_cast<float>(pbr.metallic_factor)));
 
-        // Обработка текстуры albedo
-        if (pbr.base_color_texture.index >= 0 && pbr.base_color_texture.index < static_cast<int>(m->textures_count)) {
-            const tg3_texture& gltf_tex = m->textures[pbr.base_color_texture.index];
-
-            if (gltf_tex.source >= 0 && gltf_tex.source < static_cast<int>(m->images_count)) {
-                const tg3_image& gltf_img = m->images[gltf_tex.source];
-
-                eastl::string tex_name = gltf_img.name.len > 0 ? eastl::string(gltf_img.name.data, gltf_img.name.len)
-                                                               : tryengine::fmt::format("Texture_{}", gltf_tex.source);
-
-                uint64_t expected_tex_guid = tryengine::core::random::CombineID(main_uuid, tex_name);
-
-                mat_data.textures.fields.push_back(MakeU64Field("albedo_map", expected_tex_guid));
-            }
-        }
+        // glTF задаёт металличность/шероховатость факторами ИЛИ текстурой: когда факторы
+        // не записаны, спецификация даёт 1.0/1.0, а настоящие значения лежат в текстуре
+        // (G — roughness, B — metallic). Без неё материал с дефолтными факторами
+        // превращается в полностью шершавый металл и получает ровно ноль диффузного света.
+        AddTextureBinding(m, main_uuid, pbr.base_color_texture.index, "albedo_map", mat_data);
+        AddTextureBinding(m, main_uuid, pbr.metallic_roughness_texture.index, "metallic_roughness_map", mat_data);
 
         const eastl::string serialized_mat = tryengine::graphics::WriteMaterialConfig(mat_data);
 
@@ -339,6 +358,21 @@ void ProcessNodes(const tg3_model* m, ModelAssetMap& asset_map,
                   const eastl::vector<uint64_t>& material_guids) {
     asset_map.nodes.resize(m->nodes_count);
 
+    // `skin.joints` lists node indices in skinning order; a node is a joint of the skin that
+    // names it, so the position in that list is the joint index the vertex data points at.
+    eastl::vector<int32_t> joint_index_of_node(m->nodes_count, -1);
+    eastl::vector<bool> skeleton_root_of_node(m->nodes_count, false);
+    for (uint32_t s = 0; s < m->skins_count; ++s) {
+        const tg3_skin& skin = m->skins[s];
+        for (uint32_t j = 0; j < skin.joints_count; ++j) {
+            const int32_t node = skin.joints[j];
+            if (node >= 0 && node < static_cast<int32_t>(m->nodes_count) && joint_index_of_node[node] < 0)
+                joint_index_of_node[node] = static_cast<int32_t>(j);
+        }
+        if (skin.skeleton >= 0 && skin.skeleton < static_cast<int32_t>(m->nodes_count))
+            skeleton_root_of_node[skin.skeleton] = true;
+    }
+
     for (uint32_t i = 0; i < m->nodes_count; ++i) {
         const tg3_node& gltf_node = m->nodes[i];
 
@@ -432,6 +466,11 @@ void ProcessNodes(const tg3_model* m, ModelAssetMap& asset_map,
                 }
             }
         }
+
+        node_data.joint_index = joint_index_of_node[i];
+        node_data.skinned = gltf_node.skin >= 0 && gltf_node.skin < static_cast<int32_t>(m->skins_count);
+        node_data.joint_count = node_data.skinned ? m->skins[gltf_node.skin].joints_count : 0;
+        node_data.skeleton_root = skeleton_root_of_node[i];
 
         asset_map.nodes[i] = std::move(node_data);  // write back once, after all growth for this node
     }
@@ -635,6 +674,34 @@ eastl::string BuildPrefabText(const ModelAssetMap& map, eastl::string_view asset
             model.fields.push_back(MakePrefabField("mesh", "u64", ConfigValue(mesh_id)));
             components.elements.push_back(MakePrefabField(
                 "ModelRender", "ModelRender", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(model)))));
+        }
+
+        // A skinned model is an ordinary node tree: every joint is an entity, and the prefab
+        // records which ones they are. The runtime resolves the joint entities of a skinned
+        // mesh by walking the hierarchy from `SkinnedMesh` up to `Skeleton` and collecting
+        // the `Joint` nodes, so no side table or extra artifact is needed.
+        if (node.node_index >= 0) {
+            const ModelNodeData& source = map.nodes[static_cast<size_t>(node.node_index)];
+
+            if (source.joint_index >= 0) {
+                ConfigObject joint;
+                joint.fields.push_back(
+                    MakePrefabField("index", "u32", ConfigValue(static_cast<uint32_t>(source.joint_index))));
+                components.elements.push_back(MakePrefabField(
+                    "Joint", "Joint", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(joint)))));
+            }
+            if (source.skinned) {
+                ConfigObject skin;
+                skin.fields.push_back(MakePrefabField("joint_count", "u32", ConfigValue(source.joint_count)));
+                components.elements.push_back(MakePrefabField(
+                    "SkinnedMesh", "SkinnedMesh", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(skin)))));
+            }
+            if (source.skeleton_root) {
+                ConfigObject root;
+                root.fields.push_back(MakePrefabField("joint_count", "u32", ConfigValue(source.joint_count)));
+                components.elements.push_back(MakePrefabField(
+                    "Skeleton", "Skeleton", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(root)))));
+            }
         }
 
         node_obj.fields.push_back(MakePrefabField(
