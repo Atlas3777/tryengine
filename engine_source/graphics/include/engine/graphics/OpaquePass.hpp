@@ -5,9 +5,12 @@
 
 #include "engine/graphics/LightPass.hpp"
 #include "engine/graphics/MeshDrawCall.hpp"
+#include "engine/graphics/RenderCommon.hpp"
 #include "engine/graphics/rg/RenderGraph.hpp"
 
 namespace tryengine::graphics {
+
+class RayTracingScene;
 
 class OpaquePass final : public IRenderPass {
 public:
@@ -30,6 +33,10 @@ private:
     VkExtent2D viewport_{};
     eastl::vector<MeshDrawCall> draw_queue_;
     eastl::vector<PointLightGPU> point_lights_;
+    DirectionalLightGPU sun_{};
+    //! Frame's ray-tracing scene, used to build the TLAS and to bind it as a push descriptor.
+    RayTracingScene* ray_tracing_ = nullptr;
+    uint32_t frame_index_ = 0;
 
     RGResourceHandle color_;
     RGResourceHandle depth_;

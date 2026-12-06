@@ -5,6 +5,7 @@
 
 #include "engine/core/Engine.hpp"
 #include "engine/core/ScriptSystem.hpp"
+#include "engine/graphics/RenderCommon.hpp"
 #include "engine/graphics/rg/RenderGraph.hpp"
 
 namespace tryengine::graphics {
@@ -30,6 +31,20 @@ inline eastl::vector<PointLightGPU> CollectLight(core::Engine& engine) {
     PointLightGPU* points = reinterpret_cast<PointLightGPU*>(array->data);
 
     return eastl::vector<PointLightGPU>(points, points + array->size);
+}
+
+//! The scene's one directional light. No script context or no component is a zeroed block,
+//! which both the shading and the sky treat as "no sun".
+inline DirectionalLightGPU CollectDirectionalLight(core::Engine& engine) {
+    auto result = engine.Get<core::ScriptSystem>().SimpleReturnUnsafe<"get_directional_light", DirectionalLightGPU*>();
+    if (!result.has_value() || *result == nullptr) {
+        DirectionalLightGPU none{};
+        none.direction = das::float4(0.0f, 0.0f, 0.0f, 0.0f);
+        none.color_intensity = das::float4(0.0f, 0.0f, 0.0f, 0.0f);
+        none.params = das::float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return none;
+    }
+    return **result;
 }
 
 }  // namespace tryengine::graphics

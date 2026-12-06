@@ -4,8 +4,9 @@
 // engine.opaque / engine.geometry; this file owns only the material parameters, the vertex
 // entry point and the BRDF.
 
-import engine.opaque;
+import engine.common;
 import engine.geometry;
+import engine.opaque;
 
 // The fragment stage samples albedo_map with the mesh UV and lights with the mesh normal.
 // The material picker only offers this shader for meshes that have both.
@@ -34,6 +35,12 @@ Sampler2D albedo_map;
 // which leaves the factors as authored.
 [[vk::binding(2, 1)]]
 Sampler2D metallic_roughness_map;
+
+// The scene's triangle acceleration structure, used for the sun's shadow ray. It is a pass
+// resource (set 0) pushed by OpaquePass every draw: the structure is rebuilt each frame, so
+// it cannot live in the per-material set.
+[[vk::binding(0, 0)]]
+RaytracingAccelerationStructure tlas;
 
 static const float PI            = 3.14159265358979;
 static const float MIN_ROUGHNESS = 0.045;  // otherwise the highlight falls below a pixel -> NaN/aliasing
@@ -76,6 +83,28 @@ float geometrySmith(float NdotV, float NdotL, float rough)
     float r = rough + 1.0;
     float k = (r * r) / 8.0;               // k for direct lights (Epic)
     return geometrySchlickGGX(NdotV, k) * geometrySchlickGGX(NdotL, k);
+}
+
+// One shadow ray from the shaded point toward the sun. The instances in the TLAS are built
+// without face culling, so a closed mesh blocks the ray from every side; the surface offset
+// keeps the ray from immediately hitting the triangle it starts on. A scene whose sun has
+// `cast_shadows` off (params.x < 0.5) returns full lighting.
+float sunShadow(float3 worldPos, float3 normal, float3 toLight)
+{
+    if (pc.fragment->sun.params.x < 0.5)
+        return 1.0;
+
+    RayDesc ray;
+    ray.Origin    = worldPos + normal * 0.02;
+    ray.Direction = toLight;
+    ray.TMin      = 0.0;
+    ray.TMax      = 1.0e4;
+
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+    query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+    query.Proceed();
+
+    return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
 }
 
 // ============================================================================
@@ -153,6 +182,35 @@ float4 fsMain(PBRVSOutput input) : SV_Target
     float3 ambient = pc.fragment->ambientColor.rgb * albedo * kD_amb;
     // Cheap pseudo-IBL: without it a metal object in shadow would be black.
     float3 ambientSpec = pc.fragment->ambientColor.rgb * F_amb * (1.0 - rough) * 0.5;
+
+    // ---- 4. The scene's directional light (the sun) ----
+    // Same BRDF as the point lights; the only difference is that the ray-query shadow ray
+    // modulates the radiance, so the term disappears behind geometry.
+    DirectionalLight sunLight = pc.fragment->sun;
+    if (sunLight.direction.w > 0.5) {
+        float3 L     = normalize(sunLight.direction.xyz);
+        float  NdotL = dot(N, L);
+        if (NdotL > 0.0) {
+            NdotL = saturate(NdotL);
+
+            float3 H     = normalize(V + L);
+            float  NdotH = saturate(dot(N, H));
+            float  VdotH = saturate(dot(V, H));
+
+            float  shadow   = sunShadow(input.outFragPos, N, L);
+            float3 radiance = sunLight.colorIntensity.rgb * sunLight.colorIntensity.w * shadow;
+
+            float  D = distributionGGX(NdotH, rough);
+            float  G = geometrySmith(NdotV, NdotL, rough);
+            float3 F = fresnelSchlick(VdotH, F0);
+
+            float3 specular = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4);
+            float3 kD       = (1.0 - F) * (1.0 - metal);
+
+            diffuseAccum  += kD * (albedo / PI) * radiance * NdotL;
+            specularAccum += specular          * radiance * NdotL;
+        }
+    }
 
     float3 color = ambient + ambientSpec + diffuseAccum + specularAccum;
 

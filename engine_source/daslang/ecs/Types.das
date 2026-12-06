@@ -115,6 +115,20 @@ struct PointLight {
     radius    : float = 10.0f
 }
 
+// The sun. There is one per scene: the renderer takes the first entity that has it and
+// ignores the rest. `direction` points from the surface toward the light, so the shading
+// vector is the field itself and the sky shader draws the sun disc in that direction.
+[Component]
+struct DirectionalLight {
+    // Towards the light, not the direction the light travels. Normalised by the renderer.
+    direction : float3 = float3(0.5f, 0.35f, 0.8f)
+    color     : float3 = float3(1.0f, 0.97f, 0.92f)
+    @min = 0.0
+    intensity : float = 3.0f
+    // Ray-query shadow rays from the visible surface toward the light.
+    cast_shadows : bool = true
+}
+
 // Editor-only marker of the editor camera. It lives here, not in the editor, because the
 // render pass of the engine has to tell the two cameras apart: the game camera is every
 // `Camera` without this marker. Never saved and never drawn.

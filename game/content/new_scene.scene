@@ -130,5 +130,24 @@ nodes: Node[] = [
 			}
 		]
 	}
+	{
+		components: Component[] = [
+			DirectionalLight = {
+				direction: f32x3 = [0.5 0.35 0.8]
+				color: f32x3 = [1 0.97 0.92]
+				intensity: f32 = 3
+				cast_shadows: bool = true
+			}
+			Tag = {
+				value: string = "Sun"
+			}
+			Transform = {
+				position: f32x3 = [0 0 8]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+
 ]
 relations: Relation[] = []

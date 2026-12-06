@@ -7,6 +7,7 @@
 
 #include "../../../../../resources/include/engine/resources/binary/MeshBinary.hpp"
 #include "engine/async/GlobalExecutors.hpp"
+#include "engine/graphics/RayTracing.hpp"
 #include "engine/graphics/RuntimeTypes.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
 
@@ -36,6 +37,8 @@ public:
 
         Mesh mesh{};
         mesh.allocator_cache = device_.GetAllocator();
+        mesh.device_cache = device_.GetDevice();
+        mesh.vertex_count = header.vertex_count;
         mesh.attribute_flags = header.attribute_flags;
         mesh.attribute_stride = header.attribute_stride;
         mesh.index_type = IndexFormat(header.index_format);
@@ -64,10 +67,13 @@ public:
         };
 
         // 1. Позиции (Position Buffer)
+        // ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY: the same positions feed the mesh's
+        // ray-query BLAS, which is built in the same one-shot submit as the upload.
         VkBufferCreateInfo pos_buffer_info{
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
             .size = position_data.size_bytes(),
             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
                      VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         };
@@ -99,7 +105,9 @@ public:
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
             .size = index_data.size_bytes(),
             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
+                     VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         };
 
@@ -217,6 +225,15 @@ public:
         };
         vkCmdCopyBuffer2(cmd, &copy_index_info);
 
+        // 6. Ускоренная структура для ray-query теней: строится тем же submit, что и загрузка,
+        // поэтому меш либо резидентен вместе со своим BLAS, либо не резидентен вовсе.
+        MeshBlasBuildResources blas_resources{};
+        if (auto blas_result = RecordMeshBlasBuild(
+                device_, cmd, mesh, eastl::span<const uint8_t>(index_data.data(), index_data.size()), blas_resources);
+            !blas_result.has_value()) {
+            LogError(LogCategory::Graphics, "{}", blas_result.error().Message());
+        }
+
         vkEndCommandBuffer(cmd);
 
         VkCommandBufferSubmitInfo cmd_submit_info{
@@ -236,6 +253,9 @@ public:
 
         vkQueueSubmit2(device_.GetGraphicsQueue(), 1, &submit_info, fence);
         vkWaitForFences(vk_device, 1, &fence, VK_TRUE, UINT64_MAX);
+
+        // Scratch и временный расширенный индексный буфер нужны были только на время сборки.
+        FreeMeshBlasBuildResources(allocator, blas_resources);
 
         // Cleanup
         vkDestroyFence(vk_device, fence, nullptr);

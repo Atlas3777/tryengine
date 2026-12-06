@@ -15,7 +15,9 @@ public struct PointLight
 };
 
 // Mirrors FragmentDataGPU in OpaquePass.cpp; the pass fills the same push-constant block for
-// every material shader.
+// every material shader. `sun` is appended at the end: a shader compiled before the
+// directional light existed ignores it, and the block grows without moving the fields it
+// already reads.
 public struct FragmentData
 {
     public Camera*     camera;
@@ -24,6 +26,7 @@ public struct FragmentData
     public uint        _pad[3];
     public float4      ambientColor;
     public float4      viewPos;
+    public DirectionalLight sun;
 };
 
 public struct DrawPushConstants<TFragmentData>

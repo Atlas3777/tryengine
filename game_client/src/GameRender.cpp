@@ -5,6 +5,7 @@
 #include "engine/graphics/BlitPass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/PresentPass.hpp"
+#include "engine/graphics/SkyPass.hpp"
 #include "engine/graphics/UiPass.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
 
@@ -16,6 +17,9 @@ GameRender::GameRender(tryengine::graphics::VulkanDevice& device, tryengine::gra
                        tryengine::graphics::VulkanSwapchain& swapchain, tryengine::graphics::FrameSync& frame_sync)
     : rg_(render_graph), swapchain_(swapchain), frame_sync_(frame_sync) {
     rg_.AddNode<tryengine::graphics::OpaquePass>(kMainScope);
+    // The sky is the background of the scene colour: it goes right after the pass that owns
+    // that colour/depth pair, and before the UI overlay.
+    rg_.AddNode<tryengine::graphics::SkyPass>(kMainScope);
     // Overlay over the scene colour; BlitPass copies the composited image to the swapchain.
     rg_.AddNode<tryengine::graphics::UiPass>(kMainScope, kMainScope);
     rg_.AddNode<tryengine::graphics::BlitPass>(kMainScope);

@@ -6,6 +6,7 @@
 #include "engine/core/Engine.hpp"
 #include "engine/core/ScriptSystem.hpp"
 #include "engine/graphics/RasterState.hpp"
+#include "engine/graphics/RayTracing.hpp"
 #include "engine/graphics/RenderCommon.hpp"
 #include "engine/graphics/ShaderReflection.hpp"
 #include "engine/graphics/rg/RenderGraph.hpp"
@@ -51,7 +52,12 @@ struct alignas(16) FragmentDataGPU {
     uint32_t _pad[3];
     das::float4 ambient_color;
     das::float4 view_pos;
+    // Хвост блока: шейдер, собранный до directional light'а, его не читает, а добавление
+    // в конец не сдвигает ни одного поля, которое он уже видит.
+    DirectionalLightGPU sun;
 };
+
+static_assert(sizeof(FragmentDataGPU) == 112, "FragmentDataGPU must match FragmentData in engine/opaque.slang");
 
 struct PushConstants {
     VkDeviceAddress objects;   // BDA массив объектов GPUObjectData
@@ -119,6 +125,11 @@ void OpaquePass::Collect(CollectContext& ctx) {
     ctx.cpu_bb.Put(RGTag_v<"GlobalLightUBO">, light);
 
     point_lights_ = CollectLight(ctx.engine);
+    sun_ = CollectDirectionalLight(ctx.engine);
+    // Один TLAS на кадр на сцену: его строит первый Opaque-проход, который дошёл до записи
+    // команд (в редакторе проходов два, но команда и сцена у них общие).
+    ray_tracing_ = &ctx.engine.Get<RayTracingScene>();
+    frame_index_ = ctx.frame_index;
 
     draw_queue_ = CollectDrawable(ctx.engine);
     std::sort(draw_queue_.begin(), draw_queue_.end(),
@@ -167,6 +178,11 @@ void OpaquePass::Execute(RGExecuteContext& ctx) {
     depth_attachment.depth_store_op = VK_ATTACHMENT_STORE_OP_STORE;
     depth_attachment.clear_value.depthStencil = {1.0f, 0};
 
+    // Сборка TLAS — команда, которая записывается до начала render pass: внутри него
+    // vkCmdBuildAccelerationStructuresKHR запрещён.
+    if (ray_tracing_)
+        ray_tracing_->RecordBuild(ctx.cmd_buffer, frame_index_, draw_queue_);
+
     const VkRect2D render_area{{0, 0}, viewport_};
     ctx.BeginRendering({&color_attachment, 1}, &depth_attachment, render_area);
 
@@ -197,7 +213,8 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
                               .lights = lights_alloc.bda_address,
                               .light_count = static_cast<uint32_t>(point_lights_.size()),
                               .ambient_color = light_ubo->ambient_color,
-                              .view_pos = light_ubo->view_pos};
+                              .view_pos = light_ubo->view_pos,
+                              .sun = sun_};
     TransientAllocation frag_alloc =
         ctx.AllocateTransient(&frag_data, sizeof(FragmentDataGPU), alignof(FragmentDataGPU));
 
@@ -217,8 +234,14 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
     auto* mapped_palette = reinterpret_cast<das::float4x4*>(palette_alloc.mapped_ptr);
     size_t palette_cursor = 0;
 
+    // TLAS текущего слота кадра: его передаёт push-дескриптор set 0, потому что структура
+    // перестраивается каждый кадр и в наборе материала жить не может.
+    VkAccelerationStructureKHR tlas = ray_tracing_ ? ray_tracing_->Tlas(frame_index_) : VK_NULL_HANDLE;
+
     Shader* current_shader = nullptr;
     const Material* current_material = nullptr;
+    // Binding of the shader's acceleration structure (set 0), null for shaders without one.
+    const ShaderReflectedBinding* current_as_binding = nullptr;
 
     // One draw per object, with that object's slot in the push constants.
     //
@@ -249,7 +272,19 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
 
             current_shader = &shader;
             current_material = nullptr;
+            current_as_binding = nullptr;
+            for (const ShaderReflectedBinding& binding : shader.reflection.bindings) {
+                if (binding.kind == ShaderResourceKind::AccelerationStructure) {
+                    current_as_binding = &binding;
+                    break;
+                }
+            }
         }
+
+        // A draw whose shader reads the acceleration structure cannot run without it: an
+        // unbound push descriptor is a read of whatever the GPU finds at that address.
+        if (current_as_binding && tlas == VK_NULL_HANDLE)
+            continue;
 
         // Привязка материала
         if (&material != current_material) {
@@ -286,6 +321,22 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
 
         vkCmdPushConstants(ctx.cmd_buffer, shader.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(PushConstants), &pc);
+
+        if (current_as_binding) {
+            VkWriteDescriptorSetAccelerationStructureKHR as_info{
+                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+            as_info.accelerationStructureCount = 1;
+            as_info.pAccelerationStructures = &tlas;
+
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstBinding = current_as_binding->binding;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+            write.pNext = &as_info;
+
+            vkCmdPushDescriptorSet(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader.layout,
+                                   current_as_binding->set, 1, &write);
+        }
 
         vkCmdDrawIndexed(ctx.cmd_buffer, mesh.num_indices, 1, 0, 0, 0);
     }

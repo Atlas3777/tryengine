@@ -37,6 +37,8 @@ inline VkDescriptorType MapResourceKindToVkDescriptorType(ShaderResourceKind kin
             return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         case ShaderResourceKind::StorageTexture:
             return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        case ShaderResourceKind::AccelerationStructure:
+            return VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
     }
     return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 }
@@ -137,8 +139,18 @@ struct Shader {
     }
 };
 
+//! Bottom-level acceleration structure of one mesh, built once when the mesh loads and used by
+//! the ray-query shadow rays through the frame's top-level structure. Owned by the Mesh.
+struct MeshBlas {
+    VkAccelerationStructureKHR handle = VK_NULL_HANDLE;
+    VkBuffer storage_buffer = VK_NULL_HANDLE;
+    VmaAllocation storage_allocation = VK_NULL_HANDLE;
+    VkDeviceAddress address = 0;
+};
+
 struct Mesh {
     VmaAllocator allocator_cache = VK_NULL_HANDLE;
+    VkDevice device_cache = VK_NULL_HANDLE;
 
     VkBuffer position_buffer = VK_NULL_HANDLE;
     VmaAllocation position_allocation = VK_NULL_HANDLE;
@@ -153,6 +165,8 @@ struct Mesh {
     VkDeviceAddress index_buffer_addr = 0;  // BDA
 
     uint32_t num_indices = 0;
+    //! Vertex count from the artifact header. Bounds the vertex range of the ray-tracing BLAS.
+    uint32_t vertex_count = 0;
     resources::MeshAttributeFlags attribute_flags = resources::MeshAttributeFlags::None;
     uint16_t attribute_stride = 0;
     VkIndexType index_type = VK_INDEX_TYPE_NONE_KHR;
@@ -165,6 +179,10 @@ struct Mesh {
     // Материал по умолчанию из артефакта: с ним примитив пришёл из источника. Не часть
     // идентичности меша — авторский оверрайд живёт в `ModelRender.material` путём.
     uint64_t default_material = 0;
+
+    //! Ray-query shadow geometry. Built by MeshLoader in the same one-shot submit that uploads
+    //! the buffers, so a mesh is either resident with its BLAS or not resident at all.
+    MeshBlas blas;
 
     Mesh() = default;
 
@@ -182,6 +200,7 @@ struct Mesh {
             Destroy();
 
             allocator_cache = std::exchange(other.allocator_cache, VK_NULL_HANDLE);
+            device_cache = std::exchange(other.device_cache, VK_NULL_HANDLE);
 
             position_buffer = std::exchange(other.position_buffer, VK_NULL_HANDLE);
             position_allocation = std::exchange(other.position_allocation, VK_NULL_HANDLE);
@@ -196,6 +215,7 @@ struct Mesh {
             index_buffer_addr = std::exchange(other.index_buffer_addr, 0);
 
             num_indices = std::exchange(other.num_indices, 0);
+            vertex_count = std::exchange(other.vertex_count, 0);
             attribute_flags = other.attribute_flags;
             attribute_stride = other.attribute_stride;
             index_type = other.index_type;
@@ -204,6 +224,7 @@ struct Mesh {
                 bbox_max[axis] = other.bbox_max[axis];
             }
             default_material = std::exchange(other.default_material, 0);
+            blas = std::exchange(other.blas, MeshBlas{});
         }
         return *this;
     }
@@ -240,6 +261,21 @@ struct Mesh {
             index_buffer_addr = 0;
         }
 
+        // The acceleration structure only holds a reference to its storage buffer, so it goes
+        // first; the buffer's memory must outlive it.
+        if (blas.handle != VK_NULL_HANDLE) {
+            if (device_cache != VK_NULL_HANDLE)
+                vkDestroyAccelerationStructureKHR(device_cache, blas.handle, nullptr);
+            blas.handle = VK_NULL_HANDLE;
+            blas.address = 0;
+        }
+        if (blas.storage_buffer) {
+            vmaDestroyBuffer(allocator_cache, blas.storage_buffer, blas.storage_allocation);
+            blas.storage_buffer = VK_NULL_HANDLE;
+            blas.storage_allocation = VK_NULL_HANDLE;
+        }
+
+        device_cache = VK_NULL_HANDLE;
         allocator_cache = VK_NULL_HANDLE;
     }
 };

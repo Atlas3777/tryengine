@@ -34,6 +34,50 @@ def get_lights() : array<PointLightGPU>? {
 
     return unsafe(addr(lights))
 }
+
+//! The scene's sun. `direction` points from the surface toward the light; `direction.w` says
+//! whether the scene has one at all, `color_intensity.w` is the intensity and `params.x` is
+//! the shadow flag. `DirectionalLightGPU` on the C++ side mirrors this layout.
+[cpp_layout]
+struct DirectionalLightC {
+    direction       : float4
+    color_intensity : float4
+    params          : float4
+}
+
+var directional_lightC : DirectionalLightC
+
+// One directional light per scene: the first entity that carries the component wins and the
+// rest are ignored. Without the component the GPU block is all zeros, and both the shading
+// and the sky drop the sun term.
+[export]
+def get_directional_light() : DirectionalLightC? {
+    directional_lightC = DirectionalLightC(
+        direction = float4(0.0f, 0.0f, 0.0f, 0.0f),
+        color_intensity = float4(0.0f, 0.0f, 0.0f, 0.0f),
+        params = float4(0.0f, 0.0f, 0.0f, 0.0f)
+    )
+
+    var found = false
+    query() $(light : DirectionalLight) {
+        if (found) {
+            return
+        }
+        found = true
+
+        let dir = light.direction
+        let dir_len = length(dir)
+        // A zero or near-zero authored direction would make every dot product NaN; fall back
+        // to a light straight above the scene.
+        let unit = dir_len > 1.0e-6f ? dir / dir_len : float3(0.0f, 0.0f, 1.0f)
+        directional_lightC.direction = float4(unit.x, unit.y, unit.z, 1.0f)
+        directional_lightC.color_intensity = float4(light.color.x, light.color.y, light.color.z, light.intensity)
+        directional_lightC.params = float4(light.cast_shadows ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f)
+    }
+
+    return unsafe(addr(directional_lightC))
+}
+
 [cpp_layout]
 struct DrawCall{
     matrix : float4x4

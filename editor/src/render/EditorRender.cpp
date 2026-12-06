@@ -10,6 +10,7 @@
 #include "engine/core/Profiler.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/PresentPass.hpp"
+#include "engine/graphics/SkyPass.hpp"
 #include "engine/graphics/UiPass.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
 #include "engine/resources/ResourceManager.hpp"
@@ -43,11 +44,15 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
 
     rg_.AddNode<ImGuiPass>(kEditorScope, rg_, device, swapchain);
     rg_.AddNode<tryengine::graphics::OpaquePass>(kEditorScope);
+    // Небо — фон SceneColor/SceneDepth этого scope: сразу после пасса, которому принадлежит
+    // эта пара, и до сетки с отладочными линиями.
+    rg_.AddNode<tryengine::graphics::SkyPass>(kEditorScope);
     // Сетка идёт сразу после opaque: depth-тест уже есть, отладочные линии и picking
     // рисуются поверх неё. Порядок задаёт порядок AddNode — граф разводит пассы по
     // зависимостям, а у обоих писателей SceneColor зависимостей нет.
     rg_.AddNode<GridPass>(kEditorScope, *grid_shader);
     rg_.AddNode<tryengine::graphics::OpaquePass>(kGameScope);
+    rg_.AddNode<tryengine::graphics::SkyPass>(kGameScope);
     // The game UI composites into the game-scope scene colour: the SceneGameView image shows it,
     // and ImGuiPass reads ForwardColor after this node. Register it right after its producer.
     rg_.AddNode<tryengine::graphics::UiPass>(kGameScope, kGameScope);

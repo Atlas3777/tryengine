@@ -47,6 +47,10 @@ enum class ShaderResourceKind : uint8_t {
     StorageBufferRead,
     StorageBufferWrite,
     StorageTexture,
+    //! Top-level acceleration structure for VK_KHR_ray_query. Lives in the pass scope (set 0)
+    //! and is pushed as a push descriptor: the structure is rebuilt every frame, so a set
+    //! allocated per material would have to be rewritten while GPU frames still read it.
+    AccelerationStructure,
 };
 
 // Битовые флаги для стадий шейдера

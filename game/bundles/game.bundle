@@ -19,4 +19,8 @@ assets: AssetRef[] = [
 		key: string = "ui/ui.mat"
 		path: string = "data/materials/ui.mat"
 	}
+	{
+		key: string = "engine/sky.slang"
+		path: string = "engine_content/shaders/Sky.slang"
+	}
 ]

@@ -79,6 +79,13 @@ public:
                 auto it = set_bindings_map.find(set_idx);
                 VkDescriptorSetLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
 
+                // Set 0 is the pass scope: the frame-wide resources (the ray-query TLAS) are
+                // pushed with vkCmdPushDescriptorSet, never allocated. A push layout cannot be
+                // used with vkAllocateDescriptorSets, and the material scope (set 1) stays a
+                // regular layout.
+                if (set_idx == static_cast<uint32_t>(BindingScope::Pass))
+                    layout_info.flags |= VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
+
                 if (it != set_bindings_map.end()) {
                     layout_info.bindingCount = static_cast<uint32_t>(it->second.size());
                     layout_info.pBindings = it->second.data();

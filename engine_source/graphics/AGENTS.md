@@ -479,3 +479,47 @@
 - Если базовый материал ещё не готов, UI молчит: дерево строится, пасс ничего не рисует.
   Один раз пишется ошибка, если материал не был предзагружен бандлом.
 - GPU-строка пасса в профайлере появляется сама (имя `Ui`); CPU-зону вокруг пасса не ставь.
+
+## Directional light, небо и ray-query тени
+
+- **Directional light один на сцену.** Компонент `DirectionalLight` (`tryengine/ecs/Types`)
+  — обычная авторская сущность; `Render.das::get_directional_light` берёт **первую** и
+  нормализует `direction` (вектор направлен **на** свет, это же L в шейдере). В C++ это
+  `CollectDirectionalLight` (`LightPass.hpp`) и `DirectionalLightGPU` (`RenderCommon.hpp`,
+  `[cpp_layout] DirectionalLightC` = 48 байт). Блок лежит **хвостом** `FragmentDataGPU`/
+  `FragmentData`: шейдер, собранный до появления поля, его просто не читает.
+- **Небо — процедурный пасс, не кубмап.** `SkyPass` (`engine/graphics`) — полноэкранный
+  треугольник, шейдер `engine_content/shaders/Sky.slang` с зашитым в `.meta` guid
+  `SkyPass::kSkyShaderGuid`. Пасс регистрируется **после** `OpaquePass` своего scope и
+  пишет те же `SceneColor`/`SceneDepth` теги: глубину он только читает, `SV_Depth = 1`
+  пропускает его лишь там, где opaque оставил дальнюю плоскость (тот же приём, что у
+  `Grid.slang`). Шейдер — engine-ассет, но в пак не попадает сам: его объявляет бандл
+  (`game/bundles/game.bundle`, ключ `engine/sky.slang`), как шрифт. Пасс не выключается,
+  пока шейдер грузится, — иначе его `Collect` никогда бы не вызвался и загрузка не началась.
+- **Тени — VK_KHR_ray_query, обязательная возможность.** `VulkanDevice` требует
+  `VK_KHR_acceleration_structure` + `VK_KHR_ray_query` и фичу `pushDescriptor` (Vulkan 1.4):
+  `Standard.slang` содержит `RayQuery` безусловно, поэтому устройство без RT не создаст
+  шейдер. Fallback-варианта шейдера нет.
+- **BLAS принадлежит мешу и строится в загрузчике.** `MeshLoader` пишет сборку в тот же
+  one-shot submit, что и заливку буферов, и ждёт fence; scratch и временный буфер живут до
+  этого ожидания (`FreeMeshBlasBuildResources`). Позиции/индексы обязаны иметь
+  `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR`. UInt8-индексы
+  (мелкие меши) для AS не годятся — загрузчик расширяет их в UInt16 во временном буфере.
+- **TLAS — один на кадр, а не на scope.** `RayTracingScene::RecordBuild` зовёт первый
+  `OpaquePass::Execute` (в редакторе проходов два: editor scope и game scope, у них общая
+  сцена и общий command buffer; защита — сравнение `last_build_cmd_`). Сборка пишется
+  **до** `BeginRendering`: `vkCmdBuildAccelerationStructuresKHR` внутри render pass
+  запрещён. Слоты — `kMaxFramesInFlight`; старый TLAS слота можно уничтожать при росте
+  capacity, потому что `FrameSync::BeginFrame` уже дождался fence этого слота.
+- **TLAS едет в set 0 push-дескриптором.** Структура перестраивается каждый кадр, поэтому
+  в наборе материала (set 1) или в обычном наборе слота она жить не может:
+  `ShaderLoader` создаёт set 0 (pass scope) с `PUSH_DESCRIPTOR`, `OpaquePass` пишет TLAS
+  через `vkCmdPushDescriptorSet` перед каждым draw шейдера, у которого в рефлексии есть
+  `ShaderResourceKind::AccelerationStructure`. Пустой TLAS (0 инстансов) строить можно —
+  это легальный «нет попаданий», поэтому дескриптор всегда валиден.
+- **Скиннинг в тени не входит.** В TLAS попадают только жёсткие меши (`joint_count == 0`):
+  позиции скиннинг-меша на GPU остаются в bind pose, и тень не совпадала бы с анимацией.
+  Для персонажей нужен per-frame refit BLAS или GPU-скиннинг — отдельная задача.
+- **Рефлексия AS подняла формат.** `ShaderResourceKind::AccelerationStructure` дописан в
+  конец, `kShaderBinaryVersion = 3`; `SlangImporter::GetVersion()` = 5, иначе старые
+  `.tshd` со свежим штампом не переимпортировались бы и материалы не загрузились.

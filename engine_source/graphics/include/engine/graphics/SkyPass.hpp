@@ -1,0 +1,45 @@
+#pragma once
+
+#include "engine/graphics/RenderCommon.hpp"
+#include "engine/graphics/rg/RenderGraph.hpp"
+#include "engine/resources/ResourceHandle.hpp"
+
+namespace tryengine::graphics {
+
+struct Shader;
+
+//! Procedural skybox, drawn after the opaque pass of the same scope.
+//!
+//! It is a full-screen triangle with no vertices, no material and no texture: the ray of each
+//! pixel is reconstructed from the camera and shaded as a gradient with the sun disc of the
+//! scene's directional light. A fragment writes the far depth, so the depth test keeps it
+//! behind geometry that the opaque pass already drew.
+//!
+//! The shader is an engine asset (`engine_content/shaders/Sky.slang`), resolved by its guid:
+//! the editor reads the engine artifact, the game its pak. Until it is resident the pass draws
+//! nothing; it is not culled, so the graph does not rebuild when the shader arrives.
+class SkyPass final : public IRenderPass {
+public:
+    //! Asset guid of engine_content/shaders/Sky.slang (see its .meta).
+    static constexpr uint64_t kSkyShaderGuid = 1336809728311134009ULL;
+
+    SkyPass() = default;
+
+    [[nodiscard]] const char* Name() const override {
+        return "Sky";
+    }
+
+    void Collect(CollectContext& ctx) override;
+    void Setup(RenderGraphBuilder& builder) override;
+    void Execute(RGExecuteContext& ctx) override;
+
+private:
+    resources::ResourceHandle<Shader> shader_;
+    bool load_requested_ = false;
+    DirectionalLightGPU sun_{};
+
+    RGResourceHandle color_;
+    RGResourceHandle depth_;
+};
+
+}  // namespace tryengine::graphics

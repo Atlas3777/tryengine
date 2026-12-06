@@ -103,6 +103,35 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        // Ray-query shadows: a shader that traces rays declares the acceleration structure as
+        // a resource, and OpaquePass pushes the TLAS into set 0. Reflection classifies it as a
+        // texture when the kind is missing, which would create the wrong descriptor and the
+        // wrong layout, so the binding must come through as an acceleration structure in the
+        // pass scope and survive the artifact round-trip.
+        const bool uses_ray_query = source.find("RaytracingAccelerationStructure") != std::string::npos;
+        bool has_acceleration_structure = false;
+        for (const auto& binding : result->shader.reflection.bindings) {
+            if (binding.kind != tryengine::graphics::ShaderResourceKind::AccelerationStructure)
+                continue;
+            has_acceleration_structure = true;
+            if (binding.set != static_cast<uint32_t>(tryengine::graphics::BindingScope::Pass)) {
+                std::printf("FAIL %s: acceleration structure is in set %u, expected the pass scope\n", path,
+                            binding.set);
+                ok = false;
+            }
+        }
+        if (uses_ray_query != has_acceleration_structure) {
+            std::printf("FAIL %s: %s acceleration structure in the reflection\n", path,
+                        uses_ray_query ? "missing" : "unexpected");
+            ok = false;
+            continue;
+        }
+        if (unpacked->reflection.bindings.size() != result->shader.reflection.bindings.size()) {
+            std::printf("FAIL %s: shader binary round-trip changed the binding count\n", path);
+            ok = false;
+            continue;
+        }
+
         std::printf(
             "OK   %s: vs=%zu B fs=%zu B deps=%zu attrs=[%s]\n", path, result->shader.vertex_spv.size(),
             result->shader.fragment_spv.size(), result->dependencies.size(),

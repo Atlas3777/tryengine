@@ -47,6 +47,9 @@ VulkanDevice::VulkanDevice(const uint32_t width, const uint32_t height, const ea
     VkPhysicalDeviceVulkan14Features features14{};
     features14.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES;
     features14.indexTypeUint8 = VK_TRUE;
+    // Set 0 шейдера — push descriptor: TLAS перестраивается каждый кадр, и обычный набор
+    // пришлось бы переписывать, пока GPU ещё читает кадры в полёте.
+    features14.pushDescriptor = VK_TRUE;
 
     // Фичи Vulkan 1.3 (Dynamic Rendering и Synchronization2)
     VkPhysicalDeviceVulkan13Features features13{};
@@ -85,6 +88,17 @@ VulkanDevice::VulkanDevice(const uint32_t width, const uint32_t height, const ea
     color_write_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COLOR_WRITE_ENABLE_FEATURES_EXT;
     color_write_features.colorWriteEnable = VK_TRUE;
 
+    // Тени считаются лучом из фрагментного шейдера (VK_KHR_ray_query), поэтому
+    // acceleration structure и ray query — обязательные возможности устройства, а не
+    // необязательная ветка: без них не собирается ни один Standard-материал.
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration_structure_features{};
+    acceleration_structure_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    acceleration_structure_features.accelerationStructure = VK_TRUE;
+
+    VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features{};
+    ray_query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    ray_query_features.rayQuery = VK_TRUE;
+
     vkb::PhysicalDeviceSelector selector{vkb_instance};
     auto phys_ret = selector.set_surface(surface_)
                         .set_minimum_version(1, 4)
@@ -97,9 +111,13 @@ VulkanDevice::VulkanDevice(const uint32_t width, const uint32_t height, const ea
                         .add_required_extension(VK_EXT_SHADER_OBJECT_EXTENSION_NAME)
                         .add_required_extension(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME)
                         .add_required_extension(VK_EXT_COLOR_WRITE_ENABLE_EXTENSION_NAME)
+                        .add_required_extension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME)
+                        .add_required_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME)
                         .add_required_extension_features(shader_object_features)
                         .add_required_extension_features(descriptor_buffer_features)
                         .add_required_extension_features(color_write_features)
+                        .add_required_extension_features(acceleration_structure_features)
+                        .add_required_extension_features(ray_query_features)
                         .select();
 
     TRY_CHECK(phys_ret.has_value(), "Не найдено физическое устройство Vulkan 1.4. Error : {}",

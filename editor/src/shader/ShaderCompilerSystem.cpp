@@ -201,6 +201,8 @@ const char* KindToString(ShaderResourceKind kind) {
             return "StorageBufferWrite";
         case ShaderResourceKind::StorageTexture:
             return "StorageTexture";
+        case ShaderResourceKind::AccelerationStructure:
+            return "AccelerationStructure";
     }
 }
 
@@ -341,6 +343,18 @@ bool IsStorageBufferType(slang::TypeReflection* type) {
     return false;
 }
 
+// RaytracingAccelerationStructure is a Resource with the acceleration-structure base shape.
+// It is a descriptor (set 0, push descriptor), not a storage buffer and not a sampled image:
+// without its own kind it would be classified as a texture and the shader would get the wrong
+// descriptor type.
+bool IsAccelerationStructureType(slang::TypeReflection* type) {
+    if (!type || type->getKind() != slang::TypeReflection::Kind::Resource)
+        return false;
+    const SlangResourceShape base_shape =
+        static_cast<SlangResourceShape>(type->getResourceShape() & SLANG_RESOURCE_BASE_SHAPE_MASK);
+    return base_shape == SLANG_ACCELERATION_STRUCTURE;
+}
+
 ShaderParamType MapSlangType(slang::TypeReflection* type) {
     const slang::TypeReflection::Kind kind = type->getKind();
 
@@ -420,6 +434,8 @@ ShaderReflectionData ExtractReflection(slang::ProgramLayout* layout) {
         } else if (IsStorageBufferType(type)) {
             binding.kind =
                 is_writeable ? ShaderResourceKind::StorageBufferWrite : ShaderResourceKind::StorageBufferRead;
+        } else if (IsAccelerationStructureType(type)) {
+            binding.kind = ShaderResourceKind::AccelerationStructure;
         } else if (kind == slang::TypeReflection::Kind::Resource) {
             binding.kind = is_writeable ? ShaderResourceKind::StorageTexture : ShaderResourceKind::SampledTexture;
         } else if (kind == slang::TypeReflection::Kind::SamplerState) {
@@ -609,8 +625,16 @@ tryengine::Result<ShaderCompileResult> ShaderCompilerSystem::Compile(const Shade
                                                                  request.source.c_str(), diagnostics.writeRef());
 
     if (diagnostics && diagnostics->getBufferSize() > 0) {
-        LogError(LogCategory::Importer, "Slang diagnostics (module compiled = {}):\n{}", module != nullptr,
-                 static_cast<const char*>(diagnostics->getBufferPointer()));
+        // Slang also reports warnings here (a profile upgraded to a capability the entry point
+        // needs, for example). Only a failed module is an error; when it compiled, the same
+        // text is a warning and must not read as an import failure in the log.
+        if (module != nullptr) {
+            LogWarn(LogCategory::Importer, "Slang diagnostics:\n{}",
+                    static_cast<const char*>(diagnostics->getBufferPointer()));
+        } else {
+            LogError(LogCategory::Importer, "Slang diagnostics (module did not compile):\n{}",
+                     static_cast<const char*>(diagnostics->getBufferPointer()));
+        }
     }
 
     if (!module) {

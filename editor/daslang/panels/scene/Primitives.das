@@ -173,6 +173,17 @@ def private CreatePrimitive(index : int; position : float3) : bool {
     return true
 }
 
+// One directional light per scene: the renderer takes the first entity that carries the
+// component, so the sun is an ordinary node the user can move and delete like any other.
+def private SpawnDirectionalLight() {
+    let eid = Spawn()
+    ApplyEntityTransform(eid, float3(0.0f, 0.0f, 5.0f), IdentityRotation(), float3(1.0f, 1.0f, 1.0f))
+    EcsSet(eid, Tag(value = "Directional Light"))
+    EcsSet(eid, DirectionalLight())
+    selected_eid = eid
+    UndoRedo::RecordCreated(eid, "Create directional light")
+}
+
 def private SpawnPointLight(position : float3) {
     let eid = Spawn()
     ApplyEntityTransform(eid, position + float3(0.0f, 0.0f, 3.0f), IdentityRotation(),
@@ -234,4 +245,8 @@ def public CreatePlane() {
 
 def public CreatePointLight() {
     SpawnPointLight(GetViewportCenterGroundPoint())
+}
+
+def public CreateDirectionalLight() {
+    SpawnDirectionalLight()
 }

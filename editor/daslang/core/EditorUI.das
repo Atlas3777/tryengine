@@ -163,6 +163,9 @@ def DrawMainMenu() {
             if (menu_label(CREATE_LIGHT, (text = "Point Light"))) {
                 Primitives::CreatePointLight()
             }
+            if (menu_label(CREATE_SUN, (text = "Directional Light"))) {
+                Primitives::CreateDirectionalLight()
+            }
         }
 
         menu(WINDOW_MENU, (text = "Window", enabled = true)) {
