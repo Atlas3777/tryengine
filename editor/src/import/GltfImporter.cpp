@@ -693,6 +693,11 @@ void ProcessAnimations(ImportResult& result, const tg3_model* m, uint64_t main_u
     artifact.bytes = eastl::move(bytes);
     asset_map.animations_id = artifact.sub_guid;
     asset_map.animation_count = clips_written;
+    // Клип — runtime-артефакт, но его id всё равно обязан попасть в мету: на холодном старте
+    // реестр наполняется из `header.sub_assets`, а не из штампа, и без этой записи
+    // `Skeleton.clips` указывает в никуда (после перезапуска окно анимаций пустое). Штамп
+    // читается только для editor-артефактов и решения о реимпорте.
+    asset_map.sub_assets.push_back({artifact.sub_guid, tryengine::fmt::format("{}.anim", artifact.sub_guid)});
     result.artifacts.push_back(eastl::move(artifact));
 
     LogInfo(LogCategory::Importer, "Animations: {} clip(s) baked, {} non-joint channel(s) dropped", clips_written,

@@ -70,7 +70,10 @@ public:
         //     карты моделей (артефакт 10) и корни ригов писали нули.
         // 22: клипы — runtime-артефакт (едут в пак, адресуются `Skeleton.clips`), поэтому
         //     `Skeleton.model` больше не нужен и убран.
-        return 22;
+        // 23: id клип-артефакта пишется в `sub_assets` меты. В 22 он попадал только в штамп,
+        //     а реестр на холодном старте читает мету, поэтому после перезапуска
+        //     `Skeleton.clips` был неизвестен и клипы не грузились.
+        return 23;
     }
 
     [[nodiscard]] tryengine::async::Task<ImportResult> Import(ImportContext ctx) const override;

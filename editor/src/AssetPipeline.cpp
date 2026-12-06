@@ -242,6 +242,30 @@ eastl::vector<eastl::string> CollectArtifactPaths(const ImportResult& res) {
     return paths;
 }
 
+// На холодном старте реестр наполняется из `header.sub_assets` меты, а не из штампа: артефакт,
+// которого там нет, живёт только до перезапуска, и ссылка на него (например `Skeleton.clips`)
+// после старта указывает в никуда. Импортёр обязан перечислить всё, что произвёл.
+void CheckRuntimeArtifactsIndexed(const ImportResult& res, const eastl::string& asset_path) {
+    if (res.meta_bytes.empty())
+        return;
+    const auto header = ParseMetaHeader(eastl::span<const uint8_t>(res.meta_bytes.data(), res.meta_bytes.size()));
+    if (!header.has_value())
+        return;
+    for (const ProducedArtifact& artifact : res.artifacts) {
+        // `sub_guid == 0` — импортёр с единственным артефактом: ресурс адресуется guid'ом
+        // самого ассета, и в `sub_assets` ему места нет (шрифт, скомпилированный шейдер).
+        if (artifact.target != ArtifactTarget::Runtime || artifact.sub_guid == 0)
+            continue;
+        bool listed = false;
+        for (uint64_t sub : header->sub_assets)
+            listed = listed || sub == artifact.sub_guid;
+        if (!listed)
+            LogWarn(LogCategory::Importer,
+                    "artifact {} of {} is not listed in the meta sub_assets: it will be unknown after a restart",
+                    artifact.sub_guid, asset_path.c_str());
+    }
+}
+
 // Stat внешних зависимостей импорта (модулей Slang, include-файлов). Ошибка stat не
 // фатальна: зависимость останется в штампе с нулевым размером, и следующий запуск
 // переимпортирует ассет.
@@ -470,6 +494,7 @@ Task<void> AssetPipeline::ImportOrphanAsset(eastl::string asset_path, AssetMount
         meta_written = true;
         meta_hash = HashBytes(res.meta_bytes);
     }
+    CheckRuntimeArtifactsIndexed(res, asset_path);
 
     // 6. Штамп импорта — запись о том, что именно лежит на диске. Порядок записей не важен:
     //    в следующий раз штамп сравнивается по содержимому, а не по mtime.
@@ -660,6 +685,7 @@ Task<void> AssetPipeline::ProcessExistingAsset(DiscoveredAssetPair asset_pair, A
             meta_hash = HashBytes(res.meta_bytes);
         }
     }
+    CheckRuntimeArtifactsIndexed(res, asset_path);
 
     // 6. Штамп. Хеш меты — тот, что теперь лежит на диске. Штамп сравнивается по
     //    содержимому, поэтому порядок его записи относительно артефактов и меты не важен.
