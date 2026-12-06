@@ -65,10 +65,17 @@ constexpr float kArrowRadius = 0.066f;
 constexpr float kScaleCube = 0.90f;
 constexpr float kScaleCubeHalf = 0.062f;
 constexpr float kRingRadius = 0.85f;
-constexpr float kRingTube = 0.028f;
+// Тонкое кольцо: три плоскости пересекаются в шести точках, и толстая труба в этих местах
+// читается как комок. Толщина на экране постоянна вместе с гизмо, поэтому 0.014 — это
+// примерно два с половиной пикселя при обычном размере гизмо.
+constexpr float kRingTube = 0.014f;
 // Дальняя половина кольца полупрозрачна: гизмо рисуется без depth-теста, и так объект
 // просвечивает сквозь заднюю дугу, а передняя остаётся чёткой.
 constexpr float kRingBackAlpha = 0.30f;
+// Во время вращения остальные кольца почти исчезают: активное кольцо и заливка сектора
+// должны читаться без конкуренции с двумя соседними плоскостями.
+constexpr float kRingFadeFrontAlpha = 0.06f;
+constexpr float kRingFadeBackAlpha = 0.035f;
 constexpr float kPlaneLow = 0.01f;
 constexpr float kPlaneHigh = 0.5f;
 constexpr float kPlaneBorder = 0.010f;
@@ -460,12 +467,16 @@ void BuildRotate(GizmoMesh& mesh, const GizmoDrawState& state, const das::float3
         axes[2] = highlighted;
     }
 
+    const bool dragging = state.active >= 0 && state.active <= 2;
+
     for (int pass = 0; pass < 2; ++pass) {
         const bool front = pass == 1;
         for (int i = 0; i < 3; ++i) {
             const int axis = axes[i];
             Color color = HandleColor(axis, state);
-            if (!front) {
+            if (dragging && axis != highlighted) {
+                color.a = front ? kRingFadeFrontAlpha : kRingFadeBackAlpha;
+            } else if (!front) {
                 // Задняя дуга подсвеченного кольца ярче остальных: иначе hover теряется
                 // на дальней стороне.
                 color.a = axis == highlighted ? 0.55f : kRingBackAlpha;
