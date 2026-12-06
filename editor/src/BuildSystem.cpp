@@ -182,7 +182,7 @@ struct BundleDoc {
     eastl::vector<BundleRef> assets;
 };
 
-enum class ResKind { Content, Material, Mesh, Shader, Texture, Font };
+enum class ResKind { Content, Material, Mesh, Shader, Texture, Font, Clip };
 
 struct Plan {
     BundleDoc doc;
@@ -549,6 +549,8 @@ Task<void> BuildSystem::Build(const char* build_directory) {
                 AddNeed(plan, material, ResKind::Material);
                 material_ids.insert(material);
             }
+            for (const uint64_t clips : deps.clips)
+                AddNeed(plan, clips, ResKind::Clip);
             for (const uint64_t prefab : deps.prefabs)
                 plan.prefab_deps.push_back(prefab);
 
@@ -784,6 +786,10 @@ Task<void> BuildSystem::Build(const char* build_directory) {
                 case ResKind::Font:
                     pak.fonts.push_back(id);
                     pak.fonts_data.push_back(eastl::move(*bytes));
+                    break;
+                case ResKind::Clip:
+                    pak.clips.push_back(id);
+                    pak.clips_data.push_back(eastl::move(*bytes));
                     break;
                 case ResKind::Content:
                     break;

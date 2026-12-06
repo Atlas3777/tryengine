@@ -17,6 +17,10 @@ struct ContentDependencies {
     eastl::vector<uint64_t> materials;
     eastl::vector<uint64_t> textures;
     eastl::vector<uint64_t> fonts;
+    //! Animation artifacts: baked clips of the rigs the document spawns. They are read by the
+    //! rig itself (`Anim::EnsureClips`), so the Loader does not preload them; packing them is
+    //! all the build has to do.
+    eastl::vector<uint64_t> clips;
 };
 
 namespace content_detail {
@@ -53,17 +57,25 @@ inline void CollectNodeDependencies(const ConfigObject& node, ContentDependencie
 
     for (const auto& element : components->elements) {
         // Компонент пишется именем типа: `ModelRender = { mesh: u64 = ... }`.
-        if (element.name != "ModelRender")
-            continue;
-        const ConfigObject* model = GetObject(element.value);
-        if (!model)
-            continue;
-        const uint64_t mesh = ConfigUInt64(FindField(*model, "mesh"));
-        if (mesh != 0)
-            out.meshes.push_back(mesh);
-        const uint64_t material = ConfigUInt64(FindField(*model, "material"));
-        if (material != 0)
-            out.materials.push_back(material);
+        if (element.name == "ModelRender") {
+            const ConfigObject* model = GetObject(element.value);
+            if (!model)
+                continue;
+            const uint64_t mesh = ConfigUInt64(FindField(*model, "mesh"));
+            if (mesh != 0)
+                out.meshes.push_back(mesh);
+            const uint64_t material = ConfigUInt64(FindField(*model, "material"));
+            if (material != 0)
+                out.materials.push_back(material);
+        } else if (element.name == "Skeleton") {
+            // The rig root names the model's one animation artifact.
+            const ConfigObject* skeleton = GetObject(element.value);
+            if (!skeleton)
+                continue;
+            const uint64_t clips = ConfigUInt64(FindField(*skeleton, "clips"));
+            if (clips != 0)
+                out.clips.push_back(clips);
+        }
     }
 }
 

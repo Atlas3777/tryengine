@@ -33,12 +33,16 @@ struct AssetPak {
     // Baked FontBinary artifacts (one per .ttf asset). The layout is guid -> bytes like any
     // other artifact, so the pak format itself does not grow a new concept.
     eastl::vector<uint64_t> fonts;
+    //! Baked animation clips (`Anim` artifacts). The pak layout is guid -> bytes for every kind,
+    //! so a clip needs no new concept in the format, only its bytes here.
+    eastl::vector<uint64_t> clips;
 
     eastl::vector<eastl::vector<uint8_t>> meshes_data;
     eastl::vector<eastl::vector<uint8_t>> shaders_data;
     eastl::vector<eastl::vector<uint8_t>> textures_data;
     eastl::vector<eastl::vector<uint8_t>> mats_data;
     eastl::vector<eastl::vector<uint8_t>> fonts_data;
+    eastl::vector<eastl::vector<uint8_t>> clips_data;
 
     // Content-файлы (scenes, prefabs): id — uid из `<файл>.uid`, данные — сам текст.
     eastl::vector<uint64_t> contents;

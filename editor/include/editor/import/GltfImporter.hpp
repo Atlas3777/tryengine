@@ -68,7 +68,9 @@ public:
         //     ссылки на модель не хранят.
         // 21: это поле наконец заполняется: `ModelAssetMap::main_guid` никто не ставил, и все
         //     карты моделей (артефакт 10) и корни ригов писали нули.
-        return 21;
+        // 22: клипы — runtime-артефакт (едут в пак, адресуются `Skeleton.clips`), поэтому
+        //     `Skeleton.model` больше не нужен и убран.
+        return 22;
     }
 
     [[nodiscard]] tryengine::async::Task<ImportResult> Import(ImportContext ctx) const override;

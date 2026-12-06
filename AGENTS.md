@@ -598,6 +598,8 @@ Conventional стиле на английском языке.
   (поворот корней модели в Z-up и `.meta` модели через кодек импортёра, без GUI),
   `mesh-probe.sh` (заголовок, границы, индексы и намотка committed примитивов
   `editor/assets/meshes` через `MeshBinary::Unpack`, без GUI),
+  `deps-probe.sh` (что сборка видит в сцене/префабе: меш `ModelRender` и клип-артефакт
+  `Skeleton`, тем же обходом, что и `BuildSystem`, без GUI),
   `raycast-probe.sh` (луч по настоящему `PhysicsWorld`: геометрия попадания, сенсоры,
   игнор-тело и привязка `RaycastHit`, без GUI),
   `script-reload-probe.sh` (настоящий `ScriptSystem`: `@live`, хуки, клоки и `is_reload()`

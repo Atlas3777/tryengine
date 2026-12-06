@@ -212,7 +212,7 @@ eastl::vector<uint8_t> AssetPakBinary::Pack(AssetPak& pak) {
     eastl::vector<ResourceLayout> layout;
     // Резервируем место под все типы ресурсов
     layout.reserve(pak.meshes.size() + pak.mats.size() + pak.shaders.size() + pak.textures.size() + pak.fonts.size() +
-                   pak.contents.size());
+                   pak.clips.size() + pak.contents.size());
     eastl::vector<uint8_t> data_buffer;
     // Один id не может лежать в паке дважды: материал, запечённый в mats, и тот же файл
     // из data — это один ресурс.
@@ -251,6 +251,10 @@ eastl::vector<uint8_t> AssetPakBinary::Pack(AssetPak& pak) {
         pak.textures.size() < pak.textures_data.size() ? pak.textures.size() : pak.textures_data.size();
     for (size_t i = 0; i < texture_count; ++i)
         append_resource(pak.textures[i], pak.textures_data[i]);
+
+    const size_t clip_count = pak.clips.size() < pak.clips_data.size() ? pak.clips.size() : pak.clips_data.size();
+    for (size_t i = 0; i < clip_count; ++i)
+        append_resource(pak.clips[i], pak.clips_data[i]);
 
     // Baked fonts (FontBinary artifacts), addressed by the asset guid like any other artifact.
     const size_t font_count = pak.fonts.size() < pak.fonts_data.size() ? pak.fonts.size() : pak.fonts_data.size();

@@ -688,7 +688,7 @@ void ProcessAnimations(ImportResult& result, const tg3_model* m, uint64_t main_u
 
     ProducedArtifact artifact;
     artifact.sub_guid = tryengine::core::random::CombineID(main_uuid, eastl::string_view("animations"));
-    artifact.target = ArtifactTarget::Editor;
+    artifact.target = ArtifactTarget::Runtime;
     artifact.extension = ".anim";
     artifact.bytes = eastl::move(bytes);
     asset_map.animations_id = artifact.sub_guid;
@@ -1057,7 +1057,6 @@ eastl::string BuildPrefabText(const ModelAssetMap& map, eastl::string_view asset
             if (source.skeleton_root) {
                 ConfigObject root;
                 root.fields.push_back(MakePrefabField("joint_count", "u32", ConfigValue(source.joint_count)));
-                root.fields.push_back(MakePrefabField("model", "u64", ConfigValue(map.main_guid)));
                 // The animation artifact of the whole model rides on its rig root: one id for
                 // every clip, so a scene needs no per-clip references.
                 if (map.animation_count > 0) {
@@ -1117,10 +1116,6 @@ AssetMeta<GltfImportSettings> GltfImporter::GenerateDefaultMeta() const {
     result.main_guid = meta.header.guid;
 
     ModelAssetMap asset_map;
-    // The map knows which asset it came from: the prefab writes the guid onto the rig root, so a
-    // component can address the model's editor artifacts (the clip artifact among them) without
-    // walking the trees. Nothing filled this field before, and every map/rig carried zero.
-    asset_map.main_guid = meta.header.guid;
     tinygltf3::Model model;
     tinygltf3::ErrorStack errors;
 

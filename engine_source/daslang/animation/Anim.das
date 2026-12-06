@@ -3,19 +3,30 @@ options relaxed_assign = false
 
 module Anim shared public
 
-//! Clip playback for skeletons made of `Joint` entities.
+//! Clip playback for skeletons made of `Joint` entities: decode the model's animation artifact,
+//! sample it and write the pose onto the joints.
 //!
-//! The data comes from the model's animation artifact (`AnimBinary`: joint-indexed channels,
-//! times and values already in engine units). Decoding it into `AnimClip` is the loader's job;
-//! this module owns sampling and application, so the same code serves the editor preview and
-//! the game.
+//! The data is the artifact `engine/resources/binary/AnimBinary.hpp` describes: joint-indexed
+//! channels, times and values already in engine units. One artifact holds every clip of one
+//! model and is addressed by `Skeleton.clips`; the model's other artifacts are not involved.
+//!
+//! Loading is lazy and idempotent: `EnsureClips` starts one read per rig and attaches `AnimSet`
+//! when it lands, so the editor preview and the game use the same path. Bytes come from the
+//! asset layer, which is why the artifact is a *runtime* artifact of the model and travels in
+//! the bundle pak.
+//!
+//! A corrupt or truncated artifact decodes to nothing: a model without animation is reported,
+//! and nothing panics on a bad file.
 
 require math
+require strings
 require tryengine/ecs/Ecs
 require tryengine/ecs/EcsMacros
 require tryengine/ecs/Types
 require tryengine/ecs/TransformSystem
 require tryengine/render/Skinning
+require tryengine/content/Assets
+require tryengine/core/Log
 
 //! One animated property of one joint.
 struct AnimChannel {
@@ -35,6 +46,137 @@ struct AnimClip {
 let public ANIM_PATH_TRANSLATION : uint8 = 0
 let public ANIM_PATH_ROTATION : uint8 = 1
 let public ANIM_PATH_SCALE : uint8 = 2
+
+// --- Artifact --------------------------------------------------------------------------
+//
+// Layout (little endian, tightly packed):
+//
+//     AnimHeader: magic:u32 version:u32 clip_count:u32 pad:u32
+//     clip_count × { name_len:u32, name bytes, duration:f32, channel_count:u32,
+//                    channel_count × { joint:u32 key_count:u32 path:u8 components:u8 pad:u16 },
+//                    channel by channel: times f32[key_count], then values f32[key_count × components] }
+
+let public ANIM_MAGIC : uint = 0x4D494E41u
+let public ANIM_VERSION : uint = 1u
+
+let private HEADER_BYTES : int = 16
+//! `joint`, `key_count`, `path`(u8), `components`(u8), `pad`(u16).
+let private CHANNEL_HEADER_BYTES : int = 12
+let private FLOAT_BYTES : int = 4
+
+def private ReadU32(bytes : array<uint8>&; at : int) : uint {
+    return uint(bytes[at]) + (uint(bytes[at + 1]) << 8) + (uint(bytes[at + 2]) << 16) + (uint(bytes[at + 3]) << 24)
+}
+
+def private ReadF32(bytes : array<uint8>&; at : int) : float {
+    return unsafe(reinterpret<float>(ReadU32(bytes, at)))
+}
+
+def private ReadName(bytes : array<uint8>&; at : int; count : int) : string {
+    var raw : array<uint8>
+    for (i in range(count)) {
+        raw |> push(bytes[at + i])
+    }
+    return string(raw)
+}
+
+//! The path byte of a channel header. An unknown value keeps the clip usable as a translation.
+def private PathOf(value : int) : uint8 {
+    if (value == 1) {
+        return ANIM_PATH_ROTATION
+    }
+    if (value == 2) {
+        return ANIM_PATH_SCALE
+    }
+    return ANIM_PATH_TRANSLATION
+}
+
+def private DecodeClip(bytes : array<uint8>&; var at : int; var clip : AnimClip&) : bool {
+    let size = length(bytes)
+    if (at + 4 > size) {
+        return false
+    }
+    let name_len = int(ReadU32(bytes, at))
+    at += 4
+    if (name_len < 0 || at + name_len + 8 > size) {
+        return false
+    }
+    clip.name = ReadName(bytes, at, name_len)
+    at += name_len
+
+    clip.duration = ReadF32(bytes, at)
+    at += 4
+
+    let channel_count = int(ReadU32(bytes, at))
+    at += 4
+    if (channel_count < 0 || at + channel_count * CHANNEL_HEADER_BYTES > size) {
+        return false
+    }
+
+    var key_counts : array<int>
+    resize(key_counts, channel_count)
+    resize(clip.channels, channel_count)
+    for (ch in range(channel_count)) {
+        let header = at + ch * CHANNEL_HEADER_BYTES
+        clip.channels[ch].joint = ReadU32(bytes, header)
+        key_counts[ch] = int(ReadU32(bytes, header + 4))
+        clip.channels[ch].path = PathOf(int(bytes[header + 8]))
+        clip.channels[ch].components = bytes[header + 9]
+    }
+    at += channel_count * CHANNEL_HEADER_BYTES
+
+    // Times and values follow the headers, one channel after another.
+    for (ch in range(channel_count)) {
+        let keys = key_counts[ch]
+        let components = int(clip.channels[ch].components)
+        let times_bytes = keys * FLOAT_BYTES
+        let values_bytes = times_bytes * components
+        if (keys < 0 || components < 0 || at + times_bytes + values_bytes > size) {
+            return false
+        }
+
+        resize(clip.channels[ch].times, keys)
+        for (k in range(keys)) {
+            clip.channels[ch].times[k] = ReadF32(bytes, at + k * FLOAT_BYTES)
+        }
+        at += times_bytes
+
+        resize(clip.channels[ch].values, keys * components)
+        for (v in range(keys * components)) {
+            clip.channels[ch].values[v] = ReadF32(bytes, at + v * FLOAT_BYTES)
+        }
+        at += values_bytes
+    }
+    return true
+}
+
+//! Every clip of an artifact, in file order. False means the buffer was not an animation
+//! artifact (bad magic, bad version, or truncated), and `out` is left empty.
+def public DecodeClips(bytes : array<uint8>&; var out : array<AnimClip>&) : bool {
+    out.clear()
+    let size = length(bytes)
+    if (size < HEADER_BYTES) {
+        return false
+    }
+    if (ReadU32(bytes, 0) != ANIM_MAGIC || ReadU32(bytes, 4) != ANIM_VERSION) {
+        return false
+    }
+
+    let clip_count = int(ReadU32(bytes, 8))
+    if (clip_count < 0) {
+        return false
+    }
+
+    var at = HEADER_BYTES
+    resize(out, clip_count)
+    for (ci in range(clip_count)) {
+        if (!DecodeClip(bytes, at, out[ci])) {
+            out.clear()
+            return false
+        }
+    }
+    return true
+}
 
 //! What a rig is playing right now. One per skeleton root.
 //!
@@ -214,4 +356,139 @@ def public AdvancePlayers(dt : float; var out_changed : array<EntityId>) {
             out_changed |> push(eid)
         }
     }
+}
+
+// --- Loading ----------------------------------------------------------------------------
+
+//! What `EnsureClips` found for this rig.
+enum public AnimClipsState {
+    None,     //!< the model was imported without clips
+    Loading,  //!< one read is in flight
+    Ready,    //!< `AnimSet` is attached and the rig can play
+    Failed,   //!< the read or the decode failed, and was logged
+}
+
+//! One read per rig. Transient and hidden: a rig that dies takes its request with it, so
+//! nothing has to be invalidated on a scene swap.
+[Component(hidden, transient)]
+struct AnimLoad {
+    handle : uint64 = 0ul
+    //! A failed request stays failed: without this every call would start a new read and log
+    //! the same error each frame. Remove the component to retry.
+    failed : bool = false
+}
+
+//! Index of a clip by name, -1 when the rig has no such clip.
+def public ClipIndex(clips : AnimSet&; name : string) : int {
+    for (i in range(length(clips.clips))) {
+        if (clips.clips[i].name == name) {
+            return i
+        }
+    }
+    return -1
+}
+
+//! Reads and decodes the rig's clip artifact once, then attaches `AnimSet`.
+//!
+//! Call it each frame: a `Loading` answer becomes `Ready` when the read lands, and `Failed` is
+//! logged once. The rig gets the same clips in the editor and in the game, because the bytes
+//! come from the asset layer rather than from a file path.
+def public EnsureClips(eid : EntityId) : AnimClipsState {
+    if (EcsHas(eid, type<AnimSet>)) {
+        return AnimClipsState.Ready
+    }
+    var skeleton := Skeleton()
+    if (!EcsTryGet(eid, type<Skeleton>, skeleton)) {
+        return AnimClipsState.None
+    }
+    if (skeleton.clips == 0ul || skeleton.clip_count == 0u) {
+        return AnimClipsState.None
+    }
+
+    var load := AnimLoad()
+    if (!EcsTryGet(eid, type<AnimLoad>, load) || (load.handle == 0ul && !load.failed)) {
+        // The text request is the byte path of the asset layer (`ReadAssetText` wraps
+        // `ReadAssetBytes`), and it is the only call that resolves a loose file in the editor
+        // and a pak chunk in the game the same way.
+        let handle = Assets::RequestTextById(skeleton.clips)
+        if (handle == 0ul) {
+            LogWarn("rig {eid}: clip artifact {skeleton.clips} is unknown to the asset registry")
+            EcsSet(eid, AnimLoad(failed = true))
+            return AnimClipsState.Failed
+        }
+        EcsSet(eid, AnimLoad(handle = handle))
+        return AnimClipsState.Loading
+    }
+    if (load.failed) {
+        return AnimClipsState.Failed
+    }
+
+    if (!Assets::TextIsReady(load.handle)) {
+        if (Assets::TextIsFailed(load.handle)) {
+            LogWarn("rig {eid}: clip artifact {skeleton.clips} failed to load")
+            Assets::CancelText(load.handle)
+            EcsSet(eid, AnimLoad(failed = true))
+            return AnimClipsState.Failed
+        }
+        return AnimClipsState.Loading
+    }
+
+    let text = Assets::TakeText(load.handle)
+    var bytes <- text.to_bytes()
+    var clips : array<AnimClip>
+    if (!DecodeClips(bytes, clips) || length(clips) == 0) {
+        LogWarn("rig {eid}: clip artifact {skeleton.clips} did not decode")
+        EcsSet(eid, AnimLoad(failed = true))
+        return AnimClipsState.Failed
+    }
+    EcsRemove(eid, type<AnimLoad>)
+    EcsSet(eid, AnimSet(clips <- clips))
+    return AnimClipsState.Ready
+}
+
+// --- Playback ---------------------------------------------------------------------------
+
+//! Starts a clip by name from its first frame. False when the rig has no clips loaded or no
+//! clip with that name — a typo is reported, not silently played as clip zero.
+def public Play(eid : EntityId; name : string; loop : bool = true; speed : float = 1.0f) : bool {
+    var clips := AnimSet()
+    if (!EcsTryGet(eid, type<AnimSet>, clips)) {
+        return false
+    }
+    let index = ClipIndex(clips, name)
+    if (index < 0) {
+        LogWarn("rig {eid}: no clip named '{name}'")
+        return false
+    }
+    EcsSet(eid, AnimPlayer(clip = uint(index), time = 0.0f, speed = speed, loop = loop, paused = false))
+    return true
+}
+
+//! Same by index, for a caller that already resolved it.
+def public PlayIndex(eid : EntityId; index : uint; loop : bool = true; speed : float = 1.0f) {
+    EcsSet(eid, AnimPlayer(clip = index, time = 0.0f, speed = speed, loop = loop, paused = false))
+}
+
+//! Holds the last written pose and rewinds to the first frame.
+def public Stop(eid : EntityId) {
+    var player := AnimPlayer()
+    if (!EcsTryGet(eid, type<AnimPlayer>, player)) {
+        return
+    }
+    player.time = 0.0f
+    player.paused = true
+    EcsSet(eid, player)
+}
+
+//! True when the rig is playing that clip right now (a paused clip is not playing).
+def public IsPlaying(eid : EntityId; name : string) : bool {
+    var clips := AnimSet()
+    if (!EcsTryGet(eid, type<AnimSet>, clips)) {
+        return false
+    }
+    var player := AnimPlayer()
+    if (!EcsTryGet(eid, type<AnimPlayer>, player) || player.paused) {
+        return false
+    }
+    return int(player.clip) == ClipIndex(clips, name)
 }

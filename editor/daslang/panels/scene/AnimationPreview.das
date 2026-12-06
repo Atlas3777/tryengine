@@ -19,25 +19,18 @@ module AnimationPreview shared public
 
 require math
 require strings
-require daslib/async_boost
-require daslib/coroutines
 
 require imgui
 require imgui/imgui_containers_builtin
 require imgui/imgui_widgets_builtin
 require imgui/imgui_boost_v2
 
-require TryEditor
-require tryengine/core/AsyncTaskManager
-require tryengine/core/Log
-require tryengine/content/FileReader
 require tryengine/ecs/Ecs
 require tryengine/ecs/EcsMacros
 require tryengine/ecs/Types
 require tryengine/ecs/TransformSystem
 require tryengine/render/Skinning
 require tryengine/animation/Anim
-require tryengine/animation/AnimBinary
 require tryeditor/panels/debug/SkeletonDebug
 require tryeditor/panels/scene/Hierarchy
 
@@ -46,9 +39,8 @@ var private g_rig : EntityId = INVALID_ENTITY_ID
 //! Rig the user stopped by hand. The preview follows the selection, so without this the next
 //! frame would engage the same rig again and the authored pose could never be restored.
 var private g_stopped : EntityId = INVALID_ENTITY_ID
-//! What the panel shows under the widgets: a load in flight, a decode failure, or nothing.
-var private g_status : string = ""
-var private g_loading : bool = false
+//! What `Anim::EnsureClips` last said about the rig; the panel reports it instead of retrying.
+var private g_clips_state : AnimClipsState = AnimClipsState.None
 
 //! Joint entities and their local pose at the moment the preview started.
 var private g_restore_joints : array<EntityId>
@@ -86,8 +78,7 @@ def private DetachPreview(rig : EntityId) {
 def public Reset() {
     g_rig = INVALID_ENTITY_ID
     g_stopped = INVALID_ENTITY_ID
-    g_status = ""
-    g_loading = false
+    g_clips_state = AnimClipsState.None
     g_synced_rig = INVALID_ENTITY_ID
     g_have_restore = false
     g_restore_joints.clear()
@@ -138,63 +129,13 @@ def private EnsurePlayer() {
     EcsSet(g_rig, AnimPlayer())
 }
 
-[async]
-def private LoadClipsTask(rig : EntityId; path : string) : void {
-    var failed = false
-    let size : uint64 <- await(FileReader::GetFileSize(path))
-    var clips : array<AnimClip>
-    if (size == 0ul) {
-        g_status = "clip artifact not found: {path}"
-        failed = true
-    } else {
-        let bytes : array<uint8> <- await(FileReader::ReadFile(path, 0ul, uint(size)))
-        if (!AnimBinary::DecodeClips(bytes, clips) || length(clips) == 0) {
-            g_status = "clip artifact did not decode: {path}"
-            failed = true
-        }
-    }
-
-    g_loading = false
-    // The entity can be gone by the time the read finishes: a scene load or a delete replaces the
-    // world while the file is still in flight.
-    if (!failed && rig == g_rig && EcsIsAlive(rig)) {
-        EcsSet(rig, AnimSet(clips <- clips))
+//! Asks the engine for the rig's clips. `Anim::EnsureClips` reads once and keeps the state on
+//! the rig, so polling it every frame is what "load the clips" means here.
+def private PollClips() {
+    g_clips_state = Anim::EnsureClips(g_rig)
+    if (g_clips_state == AnimClipsState.Ready) {
         EnsurePlayer()
     }
-}
-
-//! Reads the artifact of the rig's model, once per rig: the decoded form lives in `AnimSet`.
-def private RequestClips() {
-    var skeleton := Skeleton()
-    if (!EcsTryGet(g_rig, type<Skeleton>, skeleton)) {
-        return
-    }
-    if (skeleton.clips == 0ul || skeleton.clip_count == 0u) {
-        g_status = "this model has no baked clips"
-        return
-    }
-    if (EcsHas(g_rig, type<AnimSet>)) {
-        EnsurePlayer()
-        return
-    }
-
-    var source = ""
-    if (skeleton.model != 0ul) {
-        source = GetAssetSourcePath(skeleton.model)
-    }
-    if (source == "") {
-        g_status = "this rig has no model id: drop the model again after a reimport"
-        return
-    }
-    let path = GetSubArtifactPath(source, skeleton.model, skeleton.clips)
-    if (path == "") {
-        g_status = "cannot resolve the clip artifact path"
-        return
-    }
-
-    g_loading = true
-    g_status = ""
-    StartTask(LoadClipsTask(g_rig, path))
 }
 
 //! Follows the selection; switching rig restores the pose of the previous one.
@@ -213,22 +154,18 @@ def private FollowSelection() {
     RestorePose()
     DetachPreview(g_rig)
     g_rig = want
-    g_status = ""
-    g_loading = false
+    g_clips_state = AnimClipsState.None
     g_synced_rig = INVALID_ENTITY_ID
-    // Coming back to a rig the user stopped keeps it stopped; the panel offers to start it.
-    if (g_rig != INVALID_ENTITY_ID && g_rig != g_stopped) {
-        RequestClips()
-    }
 }
 
 //! Advances the preview. Called once per editor frame, before the frame is drawn, so the joints
 //! the camera shows are the ones written here.
 def public Update(dt : float) {
     FollowSelection()
-    if (g_rig == INVALID_ENTITY_ID || g_rig == g_stopped || g_loading || !EcsIsAlive(g_rig)) {
+    if (g_rig == INVALID_ENTITY_ID || g_rig == g_stopped || !EcsIsAlive(g_rig)) {
         return
     }
+    PollClips()
     if (!EcsHas(g_rig, type<AnimSet>)) {
         return
     }
@@ -251,16 +188,12 @@ def public StopPreview() {
     RestorePose()
     DetachPreview(g_rig)
     g_stopped = g_rig
-    g_status = ""
     g_synced_rig = INVALID_ENTITY_ID
 }
 
 //! Engages the preview on the current rig again after `StopPreview`.
 def public StartPreview() {
     g_stopped = INVALID_ENTITY_ID
-    if (g_rig != INVALID_ENTITY_ID) {
-        RequestClips()
-    }
 }
 
 def private DrawPlayer(clips : AnimSet&) {
@@ -352,10 +285,16 @@ def private DrawRig() {
         }
         return
     }
-    if (g_status != "") {
-        text(ANIMATION_STATUS, (text = g_status))
+    if (g_clips_state == AnimClipsState.None) {
+        text(ANIMATION_STATUS, (text = "This model was imported without clips."))
+        return
     }
-    if (g_loading) {
+    if (g_clips_state == AnimClipsState.Loading) {
+        text(ANIMATION_STATUS, (text = "Loading clips..."))
+        return
+    }
+    if (g_clips_state == AnimClipsState.Failed) {
+        text(ANIMATION_STATUS, (text = "Clips failed to load, see the Log."))
         return
     }
 

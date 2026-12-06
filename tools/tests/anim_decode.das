@@ -11,7 +11,6 @@ options relaxed_assign = false
 require math
 require strings
 require tryengine/animation/Anim
-require tryengine/animation/AnimBinary
 
 var g_failures : int
 
@@ -95,7 +94,7 @@ def main() {
     var bytes := BuildArtifact()
 
     var clips : array<AnimClip>
-    Check(AnimBinary::DecodeClips(bytes, clips), "artifact decodes")
+    Check(Anim::DecodeClips(bytes, clips), "artifact decodes")
     if (length(clips) != 1) {
         print("FAIL: expected 1 clip, got {length(clips)}\n")
         return 1
@@ -129,15 +128,15 @@ def main() {
     var truncated := BuildArtifact()
     resize(truncated, length(truncated) - 9)
     var bad : array<AnimClip>
-    Check(!AnimBinary::DecodeClips(truncated, bad), "truncated artifact is rejected")
+    Check(!Anim::DecodeClips(truncated, bad), "truncated artifact is rejected")
     Check(length(bad) == 0, "truncated artifact decodes to nothing")
 
     var wrong_magic := BuildArtifact()
     wrong_magic[0] = uint8(0x42u)
-    Check(!AnimBinary::DecodeClips(wrong_magic, bad), "wrong magic is rejected")
+    Check(!Anim::DecodeClips(wrong_magic, bad), "wrong magic is rejected")
 
     var empty : array<uint8>
-    Check(!AnimBinary::DecodeClips(empty, bad), "empty buffer is rejected")
+    Check(!Anim::DecodeClips(empty, bad), "empty buffer is rejected")
 
     if (g_failures > 0) {
         print("FAILED: {g_failures}\n")

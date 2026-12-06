@@ -63,14 +63,11 @@ struct SkinnedMesh {
 [Component(hidden)]
 struct Skeleton {
     joint_count : uint = 0
-    //! Id of the model's animation artifact (`AnimBinary`), zero when the source had no
-    //! clips. One artifact holds every clip of the model.
+    //! Runtime artifact with every clip of the model (`Anim` owns the format), zero when the
+    //! source had no animation. The rig reads it by this id, so a scene needs no per-clip
+    //! references and the artifact travels in the bundle pak like a mesh.
     clips       : uint64 = 0ul
     clip_count  : uint = 0
-    //! Guid of the model asset the rig came from. The joints keep no link to it, and the clip
-    //! artifact is addressed by path (`artifacts/editor/<model guid>/<clips>`), so the id has to
-    //! travel with the rig.
-    model       : uint64 = 0ul
 }
 
 // Authored local transform. The derived world transform is a separate type on purpose:

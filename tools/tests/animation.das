@@ -107,6 +107,42 @@ def main() : int {
     EcsTryGet(pose.joints[0], type<Transform>, local)
     Check(Near3(local.position, float3(2.5f, 0.0f, 0.0f)), "a looping player wraps at the clip end")
 
+    // Playback verbs: a name finds its clip, a typo is reported and leaves the player alone.
+    var playback : array<AnimClip>
+    var walk := AnimClip()
+    MakeClip(walk)
+    playback |> emplace(walk)
+    var idle := AnimClip()
+    MakeClip(idle)
+    idle.name = "idle"
+    playback |> emplace(idle)
+    EcsSet(root, AnimSet(clips <- playback))
+
+    var loaded := AnimSet()
+    Check(EcsTryGet(root, type<AnimSet>, loaded) && length(loaded.clips) == 2, "the rig holds both clips")
+    Check(ClipIndex(loaded, "idle") == 1, "a clip is found by name")
+    Check(ClipIndex(loaded, "nope") == -1, "an unknown name has no index")
+
+    Check(Play(root, "idle"), "playing a clip by name")
+    var player := AnimPlayer()
+    EcsTryGet(root, type<AnimPlayer>, player)
+    Check(player.clip == 1u, "the named clip is selected, got {player.clip}")
+    Check(!player.paused && player.time == 0.0f, "playing starts at the first frame")
+    Check(IsPlaying(root, "idle") && !IsPlaying(root, "nope"), "IsPlaying answers for the current clip")
+
+    Check(!Play(root, "nope"), "an unknown clip is refused")
+    EcsTryGet(root, type<AnimPlayer>, player)
+    Check(player.clip == 1u, "a refused play does not change the player")
+
+    PlayIndex(root, 0u, false, 2.0f)
+    EcsTryGet(root, type<AnimPlayer>, player)
+    Check(player.clip == 0u && !player.loop && player.speed == 2.0f, "PlayIndex takes the index and the flags")
+
+    Stop(root)
+    EcsTryGet(root, type<AnimPlayer>, player)
+    Check(player.paused && player.time == 0.0f, "Stop rewinds and holds the pose")
+    Check(!IsPlaying(root, "test"), "a stopped rig is not playing")
+
     if (g_failures == 0) {
         print("animation: ok\n")
         return 0
