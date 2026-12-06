@@ -102,7 +102,8 @@ struct ContactEvent {
 };
 
 //! Линия отладочной отрисовки. Раскладка совпадает с tryeditor::DebugLine
-//! (start, rgba, end, padding), чтобы DebugPass только копировал поля.
+//! (start, rgba, end, width), чтобы DebugPass только копировал поля; физика не задаёт
+//! свою ширину, поэтому pad остаётся нулём и линия получает толщину пасса.
 struct PhysicsDebugLine {
     das::float3 start = das::float3(0.0f, 0.0f, 0.0f);
     uint8_t color[4] = {255, 255, 255, 255};

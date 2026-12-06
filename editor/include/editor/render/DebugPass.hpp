@@ -16,10 +16,12 @@ struct DebugLine {
     das::float3 start;
     uint8_t r, g, b, a;
     das::float3 end;
-    uint32_t _pad;
+    // 0 keeps the pass-wide thickness; a positive value overrides it for this line only.
+    float width;
 };
 
-// Линии поверх SceneColor. Шейдер и толщина линий живут в самом пассе.
+// Линии поверх SceneColor. Шейдер и толщина по умолчанию живут в самом пассе; отдельная
+// линия может задать свою толщину в `DebugLine::width`.
 class DebugPass final : public tryengine::graphics::IRenderPass {
 public:
     explicit DebugPass(tryengine::resources::ResourceHandle<tryengine::graphics::Shader> shader) {

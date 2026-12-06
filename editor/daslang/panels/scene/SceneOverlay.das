@@ -41,6 +41,10 @@ let private ICON_DISTANCE : float = 20.0f
 let private ICON_ROW : float = 21.0f
 let private ICON_MARGIN : float = 34.0f
 
+// The frustum is an annotation, not a collider: thin gray lines read as context instead of
+// competing with the gizmo and the geometry.
+let private CAMERA_LINE_WIDTH : float = 1.5f
+
 let private ICON_DARK : uint = 0xF0141210u
 let private ICON_BULB : uint = 0xFF6ED6FFu
 let private ICON_SUN : uint = 0xFF3CBEFFu
@@ -124,20 +128,20 @@ def private DrawCameraFrustum(world : WorldTransform; camera : Camera; aspect : 
     let far_tl = far_center - right * far_w + up * far_h
 
     // Apex edges: they are what makes the shape read as a camera, not just a box.
-    AddLine(apex, far_bl, Color.Cyan)
-    AddLine(apex, far_br, Color.Cyan)
-    AddLine(apex, far_tr, Color.Cyan)
-    AddLine(apex, far_tl, Color.Cyan)
+    AddLine(apex, far_bl, Color.LightGrey, CAMERA_LINE_WIDTH)
+    AddLine(apex, far_br, Color.LightGrey, CAMERA_LINE_WIDTH)
+    AddLine(apex, far_tr, Color.LightGrey, CAMERA_LINE_WIDTH)
+    AddLine(apex, far_tl, Color.LightGrey, CAMERA_LINE_WIDTH)
 
-    AddLine(near_bl, near_br, Color.Cyan)
-    AddLine(near_br, near_tr, Color.Cyan)
-    AddLine(near_tr, near_tl, Color.Cyan)
-    AddLine(near_tl, near_bl, Color.Cyan)
+    AddLine(near_bl, near_br, Color.LightGrey, CAMERA_LINE_WIDTH)
+    AddLine(near_br, near_tr, Color.LightGrey, CAMERA_LINE_WIDTH)
+    AddLine(near_tr, near_tl, Color.LightGrey, CAMERA_LINE_WIDTH)
+    AddLine(near_tl, near_bl, Color.LightGrey, CAMERA_LINE_WIDTH)
 
-    AddLine(far_bl, far_br, Color.Cyan)
-    AddLine(far_br, far_tr, Color.Cyan)
-    AddLine(far_tr, far_tl, Color.Cyan)
-    AddLine(far_tl, far_bl, Color.Cyan)
+    AddLine(far_bl, far_br, Color.LightGrey, CAMERA_LINE_WIDTH)
+    AddLine(far_br, far_tr, Color.LightGrey, CAMERA_LINE_WIDTH)
+    AddLine(far_tr, far_tl, Color.LightGrey, CAMERA_LINE_WIDTH)
+    AddLine(far_tl, far_bl, Color.LightGrey, CAMERA_LINE_WIDTH)
 }
 
 //! The authored vector points toward the light. Rays travel the other way; the arrow follows

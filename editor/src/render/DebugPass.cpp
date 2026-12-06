@@ -13,6 +13,12 @@ using namespace tryengine::graphics;
 
 namespace {
 
+static_assert(sizeof(DebugLine) == 32, "DebugLine must match DebugRender.das and Debug.slang");
+static_assert(alignof(DebugLine) == 4);
+static_assert(offsetof(DebugLine, start) == 0);
+static_assert(offsetof(DebugLine, r) == 12);
+static_assert(offsetof(DebugLine, end) == 16);
+static_assert(offsetof(DebugLine, width) == 28);
 static_assert(sizeof(tryengine::physics::PhysicsDebugLine) == sizeof(DebugLine),
               "PhysicsDebugLine and DebugLine must share the 32-byte layout");
 static_assert(alignof(tryengine::physics::PhysicsDebugLine) == alignof(DebugLine));
@@ -50,7 +56,7 @@ void DebugPass::Collect(CollectContext& ctx) {
             line.b = source.color[2];
             line.a = source.color[3];
             line.end = source.end;
-            line._pad = 0;
+            line.width = 0.0f;
             lines_.push_back(line);
         }
     }

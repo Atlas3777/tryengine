@@ -8,7 +8,7 @@ struct DebugLine
     float3 start; // 12
     uint colorPacked; // 4
     float3 end;   // 12
-    uint _pad; // 4
+    float width;  // 0 = pass-wide thickness, otherwise this line's own width in pixels
 }; // 32
 
 struct VSOutput
@@ -22,7 +22,7 @@ struct DebugPushConstants
     DebugLine* lines;      // BDA указатель на массив линий
     Camera*    camera;     // BDA указатель на Камеру
     float2     screenSize; // Размер вьюпорта (ширина, высота)
-    float      thickness;  // Толщина линии в ПИКСЕЛЯХ (например, 20.0)
+    float      thickness;  // Толщина линии в ПИКСЕЛЯХ, если у линии своя не задана
     uint       _padding;
 };
 
@@ -69,8 +69,12 @@ VSOutput vsMain(uint vertexID : SV_VertexID)
 
     float4 baseClip = isEnd ? clipEnd : clipStart;
 
+    // У линии может быть своя толщина: фрустум камеры рисуется тонко, а коллайдеры и
+    // скелет остаются крупными. 0 означает «толщина пасса».
+    float lineThickness = lineData.width > 0.0 ? lineData.width : pc.thickness;
+
     // Смещение в NDC: (thickness / screenSize) дает размер полупикселей в NDC (диапазон NDC = 2.0)
-    float2 offsetNDC = ndcNormal * (pc.thickness / pc.screenSize) * side;
+    float2 offsetNDC = ndcNormal * (lineThickness / pc.screenSize) * side;
 
     // Применяем смещение к Clip-позиции до деления на W
     baseClip.xy += offsetNDC * baseClip.w;
