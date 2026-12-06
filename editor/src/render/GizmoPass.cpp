@@ -1,5 +1,6 @@
 #include "editor/render/GizmoPass.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <daScript/simulate/aot_builtin_matrix.h>
@@ -16,7 +17,7 @@ using namespace tryengine::graphics;
 
 namespace {
 
-static_assert(sizeof(GizmoDrawState) == 48, "GizmoDrawState must match the [cpp_layout] struct in Gizmo.das");
+static_assert(sizeof(GizmoDrawState) == 64, "GizmoDrawState must match the [cpp_layout] struct in Gizmo.das");
 static_assert(offsetof(GizmoDrawState, position) == 0);
 static_assert(offsetof(GizmoDrawState, size) == 12);
 static_assert(offsetof(GizmoDrawState, rotation) == 16);
@@ -24,6 +25,8 @@ static_assert(offsetof(GizmoDrawState, mode) == 32);
 static_assert(offsetof(GizmoDrawState, hover) == 36);
 static_assert(offsetof(GizmoDrawState, active) == 40);
 static_assert(offsetof(GizmoDrawState, visible) == 44);
+static_assert(offsetof(GizmoDrawState, drag_start) == 48);
+static_assert(offsetof(GizmoDrawState, drag_angle) == 60);
 static_assert(sizeof(GizmoVertex) == 48, "GizmoVertex must match Gizmo.slang (three float4 members)");
 static_assert(offsetof(GizmoVertex, position) == 0);
 static_assert(offsetof(GizmoVertex, normal) == 16);
@@ -260,6 +263,41 @@ public:
         }
     }
 
+    // Залитый сектор в плоскости кольца: он показывает, насколько кольцо уже повернули.
+    // Больше оборота не рисуем — второй оборот закрасил бы тот же диск, а число градусов
+    // всё равно выводит скрипт. Сектор строится веером от центра, поэтому заполнение
+    // читается даже при взгляде на кольцо почти с ребра.
+    void Sector(const das::float3& axis, const das::float3& start_dir, float angle, float radius, const Color& color,
+                int segments) {
+        das::float3 u, v;
+        AxisBasis(axis, u, v);
+
+        const float full_turn = 2.0f * kPi;
+        float sweep = angle;
+        if (sweep > full_turn)
+            sweep = full_turn;
+        else if (sweep < -full_turn)
+            sweep = -full_turn;
+        if (std::fabs(sweep) < 1e-4f)
+            return;
+
+        const float start = std::atan2(Dot(start_dir, v), Dot(start_dir, u));
+        const int steps =
+            std::max(2, static_cast<int>(std::ceil(std::fabs(sweep) / full_turn * static_cast<float>(segments))));
+        const das::float3 center = Make3(0.0f, 0.0f, 0.0f);
+
+        for (int i = 0; i < steps; ++i) {
+            const float a0 = start + sweep * static_cast<float>(i) / static_cast<float>(steps);
+            const float a1 = start + sweep * static_cast<float>(i + 1) / static_cast<float>(steps);
+            const das::float3 d0 = Add(Mul(u, std::cos(a0)), Mul(v, std::sin(a0)));
+            const das::float3 d1 = Add(Mul(u, std::cos(a1)), Mul(v, std::sin(a1)));
+
+            Emit(center, axis, color);
+            Emit(Mul(d0, radius), axis, color);
+            Emit(Mul(d1, radius), axis, color);
+        }
+    }
+
     void Box(const das::float3& center, float half, const Color& color) {
         const das::float3 x(half, 0.0f, 0.0f);
         const das::float3 y(0.0f, half, 0.0f);
@@ -435,6 +473,35 @@ void BuildRotate(GizmoMesh& mesh, const GizmoDrawState& state, const das::float3
             mesh.TorusHalf(Make3(0.0f, 0.0f, 0.0f), AxisUnit(axis), kRingRadius, kRingTube, color, camera_dir, front,
                            128, 10);
         }
+    }
+
+    // Заливка «насколько уже повернули»: сектор от стартового направления до текущего.
+    // Он рисуется поверх колец, поэтому виден и на дальней дуге; прозрачность держит
+    // объект под ним читаемым.
+    if (state.active >= 0 && state.active <= 2 && std::fabs(state.drag_angle) > 1e-4f) {
+        const int axis = state.active;
+        const das::float3 ring_axis = AxisUnit(axis);
+        const das::float3 start_dir = Normalize(state.drag_start);
+
+        Color fill = kHighlight;
+        fill.a = 0.17f;
+        mesh.Sector(ring_axis, start_dir, state.drag_angle, kRingRadius, fill, 128);
+
+        // Спица на текущем угле: граница сектора и так видна, но тонкая яркая линия
+        // показывает точное положение кольца, когда угол мал.
+        float sweep = state.drag_angle;
+        if (sweep > 2.0f * kPi)
+            sweep = 2.0f * kPi;
+        else if (sweep < -2.0f * kPi)
+            sweep = -2.0f * kPi;
+
+        das::float3 u, v;
+        AxisBasis(ring_axis, u, v);
+        const float start = std::atan2(Dot(start_dir, v), Dot(start_dir, u));
+        const das::float3 current_dir = Add(Mul(u, std::cos(start + sweep)), Mul(v, std::sin(start + sweep)));
+        Color spoke = kHighlight;
+        spoke.a = 0.95f;
+        mesh.Cylinder(Make3(0.0f, 0.0f, 0.0f), Mul(current_dir, kRingRadius), 0.010f, spoke, 8);
     }
 }
 

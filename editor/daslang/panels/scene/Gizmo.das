@@ -57,6 +57,11 @@ struct GizmoDrawState {
     hover : int
     active : int
     visible : int
+    //! Start direction of the grabbed rotation handle, in gizmo-local space. Only meaningful
+    //! while `active` names one of the three rotation rings; GizmoPass fills the swept sector.
+    drag_start : float3
+    //! Signed angle swept since the ring was grabbed, in radians, unwrapped past half a turn.
+    drag_angle : float
 }
 
 struct GizmoRay {
@@ -100,6 +105,13 @@ struct GizmoDrag {
     start_value : float
     start_point : float3
     start_scale : float3
+    // Rotate only: the raw angle of the previous update and the unwrapped total. A dial that
+    // passes the atan2 seam (or makes more than half a turn) has to keep counting instead of
+    // jumping to the other side, otherwise the object would snap by half a revolution.
+    angle_valid : bool
+    last_angle : float
+    total_angle : float
+    display_angle : float
 }
 
 // Handle ids (see the comment at the top of the module).
@@ -147,6 +159,21 @@ def GetGizmoDrawState : GizmoDrawState ? {
 [export]
 def IsGizmoDragging : bool {
     return g_drag.active
+}
+
+//! True while a rotation ring is being dragged. The viewport uses it to draw the degree
+//! readout next to the cursor; the swept sector itself is drawn by GizmoPass.
+def public IsGizmoRotating : bool {
+    return g_drag.active && g_drag.mode == GizmoMode.Rotate
+}
+
+//! Signed angle applied by the current rotation drag, in degrees. Already snapped when Ctrl
+//! is held, so the readout shows the value the transform actually got.
+def public GetGizmoRotationDegrees : float {
+    if (!g_drag.active || g_drag.mode != GizmoMode.Rotate) {
+        return 0.0f
+    }
+    return degrees(g_drag.display_angle)
 }
 
 def private AxisUnit(axis : int) : float3 {
@@ -539,6 +566,10 @@ def public GizmoBeginDrag(target : GizmoTarget; mode : GizmoMode; space : GizmoS
         }
         g_drag.start_point = point
         g_drag.plane_normal = AxisUnit(handle_id)
+        g_drag.angle_valid = false
+        g_drag.last_angle = 0.0f
+        g_drag.total_angle = 0.0f
+        g_drag.display_angle = 0.0f
         g_drag.active = true
         return true
     }
@@ -627,10 +658,29 @@ def public GizmoUpdateDrag(ray : GizmoRay; snap : bool) : GizmoDelta {
         }
         let a = normalize(g_drag.start_point)
         let b = normalize(point)
-        var angle = atan2(dot(cross(a, b), g_drag.plane_normal), dot(a, b))
+        let raw_angle = atan2(dot(cross(a, b), g_drag.plane_normal), dot(a, b))
+        if (!g_drag.angle_valid) {
+            g_drag.total_angle = raw_angle
+            g_drag.angle_valid = true
+        } else {
+            // Unwrap: atan2 reports the short way around, so a dial that crosses the +/-pi
+            // seam would otherwise jump by almost a full turn. Accumulating the step keeps
+            // the rotation continuous and lets the ring fill past half a revolution.
+            var step = raw_angle - g_drag.last_angle
+            if (step > PI) {
+                step -= 2.0f * PI
+            } elif (step < -PI) {
+                step += 2.0f * PI
+            }
+            g_drag.total_angle += step
+        }
+        g_drag.last_angle = raw_angle
+
+        var angle = g_drag.total_angle
         if (snap) {
             angle = radians(SnapFloat(degrees(angle), ROTATE_SNAP_DEG))
         }
+        g_drag.display_angle = angle
         let world_axis = normalize(quat_mul_vec(g_drag.basis, g_drag.plane_normal))
         delta.rotation = quat_from_unit_vec_ang(world_axis, angle)
         delta.changed = true
@@ -813,6 +863,10 @@ def public UpdateGizmoDrawState() {
     g_draw.hover = g_hover
     g_draw.active = g_drag.active ? g_drag.handle : -1
     g_draw.visible = 0
+    if (g_drag.active && g_drag.mode == GizmoMode.Rotate) {
+        g_draw.drag_start = g_drag.start_point
+        g_draw.drag_angle = g_drag.display_angle
+    }
 
     var target : GizmoTarget
     if (!SelectedTarget(target)) {
@@ -828,7 +882,15 @@ def public UpdateGizmoDrawState() {
     }
 
     g_draw.position = target.position
-    g_draw.rotation = GizmoBasis(target, gizmo_mode, gizmo_space)
+    // The drag math works in the basis frozen when the handle was grabbed. While a rotation
+    // drag runs, the object (and with it the local basis) is already turning, so drawing the
+    // rings from that live basis would slide the ring under the cursor and place the swept
+    // sector at the wrong angle. Keep the grabbed basis for the whole gesture.
+    if (g_drag.active && g_drag.mode == GizmoMode.Rotate) {
+        g_draw.rotation = g_drag.basis
+    } else {
+        g_draw.rotation = GizmoBasis(target, gizmo_mode, gizmo_space)
+    }
     g_draw.size = size
     g_draw.visible = 1
 }
