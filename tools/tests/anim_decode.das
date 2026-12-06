@@ -48,14 +48,8 @@ def private PutChannel(var bytes : array<uint8>&; joint : uint; key_count : uint
     bytes |> push(0u8)
 }
 
-//! One clip: "Take", 2.5 s, a two-key translation on joint 0 and a single-key rotation on joint 4.
-def private BuildArtifact() : array<uint8> {
-    var bytes : array<uint8>
-    PutU32(bytes, ANIM_MAGIC)
-    PutU32(bytes, ANIM_VERSION)
-    PutU32(bytes, 1u)  // clip_count
-    PutU32(bytes, 0u)  // pad
-
+//! "Take", 2.5 s, a two-key translation on joint 0 and a single-key rotation on joint 4.
+def private PutTakeClip(var bytes : array<uint8>&) {
     let name = "Take"
     PutU32(bytes, uint(length(name)))
     for (i in range(length(name))) {
@@ -83,7 +77,37 @@ def private BuildArtifact() : array<uint8> {
     PutF32(bytes, 0.0f)
     PutF32(bytes, 0.0f)
     PutF32(bytes, 1.0f)
+}
 
+//! "Second", 1 s, one rotation key on joint 7. The artifact holds two clips on purpose: the
+//! decoder carries its read offset from clip to clip, and with the offset passed by value every
+//! clip came back as a copy of the first one. A single-clip artifact cannot show that.
+def private PutSecondClip(var bytes : array<uint8>&) {
+    let name = "Second"
+    PutU32(bytes, uint(length(name)))
+    for (i in range(length(name))) {
+        bytes |> push(uint8(character_at(name, i)))
+    }
+    PutF32(bytes, 1.0f)
+    PutU32(bytes, 1u)  // channel_count
+
+    PutChannel(bytes, 7u, 1u, ANIM_PATH_ROTATION, 4u8)
+
+    PutF32(bytes, 0.0f)  // time
+    PutF32(bytes, 0.0f)  // value x
+    PutF32(bytes, 0.0f)  // y
+    PutF32(bytes, 0.0f)  // z
+    PutF32(bytes, 1.0f)  // w
+}
+
+def private BuildArtifact() : array<uint8> {
+    var bytes : array<uint8>
+    PutU32(bytes, ANIM_MAGIC)
+    PutU32(bytes, ANIM_VERSION)
+    PutU32(bytes, 2u)  // clip_count
+    PutU32(bytes, 0u)  // pad
+    PutTakeClip(bytes)
+    PutSecondClip(bytes)
     return <- bytes
 }
 
@@ -95,8 +119,8 @@ def main() {
 
     var clips : array<AnimClip>
     Check(Anim::DecodeClips(bytes, clips), "artifact decodes")
-    if (length(clips) != 1) {
-        print("FAIL: expected 1 clip, got {length(clips)}\n")
+    if (length(clips) != 2) {
+        print("FAIL: expected 2 clips, got {length(clips)}\n")
         return 1
     }
 
@@ -123,6 +147,17 @@ def main() {
     let half = Anim::SampleChannel(clips[0].channels[0], 1.25f)
     Check(Near(half.x, 5.0f), "sampled translation x at half time, got {half.x}")
     Check(Near(half.y, 0.0f) && Near(half.z, 0.0f), "sampled translation y/z stay zero")
+
+    // The second clip must start where the first one ended: the read offset travels through the
+    // decode loop, and a copy of it makes every clip a copy of the first.
+    Check(clips[1].name == "Second", "second clip name, got '{clips[1].name}'")
+    Check(Near(clips[1].duration, 1.0f), "second clip duration, got {clips[1].duration}")
+    Check(length(clips[1].channels) == 1, "second clip channel count, got {length(clips[1].channels)}")
+    if (length(clips[1].channels) == 1) {
+        Check(clips[1].channels[0].joint == 7u, "second clip channel joint, got {clips[1].channels[0].joint}")
+        Check(clips[1].channels[0].path == ANIM_PATH_ROTATION, "second clip channel path is rotation")
+        Check(Near(clips[1].channels[0].values[3], 1.0f), "second clip rotation w")
+    }
 
     // Truncation and a wrong magic are a decode failure, not a panic and not half a clip.
     var truncated := BuildArtifact()

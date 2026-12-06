@@ -91,7 +91,7 @@ def private PathOf(value : int) : uint8 {
     return ANIM_PATH_TRANSLATION
 }
 
-def private DecodeClip(bytes : array<uint8>&; var at : int; var clip : AnimClip&) : bool {
+def private DecodeClip(bytes : array<uint8>&; var at : int&; var clip : AnimClip&) : bool {
     let size = length(bytes)
     if (at + 4 > size) {
         return false
