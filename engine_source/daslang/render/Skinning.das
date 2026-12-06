@@ -13,16 +13,15 @@ module Skinning shared public
 //! Bind pose is captured once, the first time the binding is built — the rig stands in its
 //! bind pose right after the prefab spawns, and the prefab bakes world transforms.
 //!
-//! The inverse bind matrix is taken **relative to the skeleton root**, not to the world:
-//! `ibm = inverse(bindLocal)` with `bindLocal = World(joint) * inverse(World(root))`. That is
-//! what keeps the model's own placement out of the skinning — the A-pose of a Y-up source
-//! rotated into the engine's Z-up frame is a transform of the root, and a world-space bind
-//! matrix would cancel it and lay the character on its side.
+//! The palette is `World(joint) * inverse(bindWorld) * bindRootWorld` — read right to left in
+//! daslang, which applies the right operand first: the vertex goes bind-space -> bind world ->
+//! joint space -> current world. `bindRootWorld` is the model's placement at bind (the
+//! skeleton root's world), so a rig in bind pose yields exactly that placement and the mesh is
+//! drawn where the prefab put it; a skinned draw therefore uses an **identity model matrix**.
 //!
-//! `palette = ibm * World(joint)` is then the joint's delta in the root's frame, and a
-//! skinned draw uses an **identity model matrix**: at bind the palette equals the root's
-//! matrix, so the mesh lands exactly where the model root places it, and moving the root or
-//! the joints never applies the placement twice.
+//! The order matters and is easy to get wrong: daslang's `a * b` applies `b` first, so
+//! `ibm * world` is the reverse of what skinning needs and turns any joint rotation into a
+//! stretched mess.
 
 require math
 require daslib/math_boost
@@ -33,8 +32,9 @@ require tryengine/ecs/Types
 //! Per-skeleton binding: joint entities in skin order plus their inverse bind matrices.
 [Component(hidden, transient)]
 struct SkeletonPose {
-    joints : array<EntityId>
-    ibm    : array<float4x4>
+    joints     : array<EntityId>
+    ibm        : array<float4x4>
+    bind_world : float4x4 = float4x4()
 }
 
 //! Per-mesh link to the skeleton that deforms it.
@@ -122,11 +122,11 @@ def private BuildSkeletonPose(skel : EntityId; joint_count : uint) : bool {
     ibm.reserve(count)
     let root_world = WorldMatrix(skel)
     for (joint_entity in ordered) {
-        // `root_world * inverse(joint_world)` is `inverse(joint_world * inverse(root_world))`:
-        // the joint's bind pose in the skeleton's frame, so the model placement stays out.
-        ibm |> push(root_world * inverse(WorldMatrix(joint_entity)))
+        // World -> joint space at bind. The model placement is applied separately, by
+        // `bind_world`, so it is never folded into the per-joint term.
+        ibm |> push(inverse(WorldMatrix(joint_entity)))
     }
-    EcsSet(skel, SkeletonPose(joints <- ordered, ibm <- ibm))
+    EcsSet(skel, SkeletonPose(joints <- ordered, ibm <- ibm, bind_world = root_world))
     return true
 }
 
@@ -205,7 +205,8 @@ def public BuildPalettes() {
         let offset = length(g_palette)
         g_palette_offset[EcsRaw(eid)] = offset
         for (i in range(length(pose.joints))) {
-            g_palette |> push(pose.ibm[i] * WorldMatrix(pose.joints[i]))
+            // Applied right to left: bind model -> bind world -> joint space -> world now.
+            g_palette |> push(WorldMatrix(pose.joints[i]) * pose.ibm[i] * pose.bind_world)
         }
     }
 }

@@ -41,6 +41,10 @@ def private IsIdentity(m : float4x4) : bool {
     return true
 }
 
+def private Apply(m : float4x4; p : float4) : float4 {
+    return p.x * Row(m, 0) + p.y * Row(m, 1) + p.z * Row(m, 2) + p.w * Row(m, 3)
+}
+
 def private SpawnAt(pos : float3) : EntityId {
     let eid = Spawn()
     ApplyEntityTransform(eid, pos, float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
@@ -133,6 +137,45 @@ def main() : int {
             let row = Row(matrices[0], 3)
             Check(abs(row.x - 5.0f) < 1e-4f && abs(row.y) < 1e-4f,
                   "a placed model root is carried by the bind palette, not cancelled")
+        }
+    }
+
+    // Rotation, not just translation: a joint spun 90 degrees about Z must rotate the skin
+    // about its own origin. A palette written as `ibm * world` (the reverse order) turns this
+    // into a stretch, which translation-only checks cannot see.
+    let spin_root = SpawnAt(float3(0.0f, 0.0f, 0.0f))
+    EcsSet(spin_root, Skeleton(joint_count = 1u))
+
+    let spin_joint = SpawnAt(float3(1.0f, 0.0f, 0.0f))
+    EcsSet(spin_joint, Joint(index = 0u))
+    AddChild(spin_root, spin_joint)
+
+    let spin_mesh = SpawnAt(float3(0.0f, 0.0f, 0.0f))
+    EcsSet(spin_mesh, SkinnedMesh(joint_count = 1u))
+    AddChild(spin_root, spin_mesh)
+
+    UpdateWorldTransforms()
+    EnsureSkins()
+    BuildPalettes()
+
+    // 90 degrees about Z, in place.
+    let half = sqrt(0.5f)
+    ApplyEntityTransform(spin_joint, float3(1.0f, 0.0f, 0.0f), float4(0.0f, 0.0f, half, half),
+                         float3(1.0f, 1.0f, 1.0f))
+    UpdateWorldTransforms()
+    BuildPalettes()
+
+    var spin_binding := SkinBinding()
+    Check(EcsTryGet(spin_mesh, type<SkinBinding>, spin_binding), "the spin rig binds")
+    let spin_palette = PaletteOf(spin_binding.pose)
+    Check(spin_palette != null, "the spin rig has a palette")
+    if (spin_palette != null) {
+        unsafe {
+            let matrices = reinterpret<float4x4?>(spin_palette)
+            // A vertex one unit along the joint's X: (1,0,0) + (1,0,0) -> (1,1,0).
+            let moved = Apply(matrices[0], float4(2.0f, 0.0f, 0.0f, 1.0f))
+            Check(abs(moved.x - 1.0f) < 1e-4f && abs(moved.y - 1.0f) < 1e-4f && abs(moved.z) < 1e-4f,
+                  "a rotated joint spins the skin about its own origin")
         }
     }
 
