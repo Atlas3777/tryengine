@@ -66,7 +66,9 @@ public:
         //     в его штампе артефакта `.anim` нет, и `AllArtifactsExist` его не заметит.
         // 20: `Skeleton.model` — guid модели: клип-артефакт адресуется путём от него, а кости
         //     ссылки на модель не хранят.
-        return 20;
+        // 21: это поле наконец заполняется: `ModelAssetMap::main_guid` никто не ставил, и все
+        //     карты моделей (артефакт 10) и корни ригов писали нули.
+        return 21;
     }
 
     [[nodiscard]] tryengine::async::Task<ImportResult> Import(ImportContext ctx) const override;

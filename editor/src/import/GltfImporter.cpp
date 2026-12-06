@@ -1117,6 +1117,10 @@ AssetMeta<GltfImportSettings> GltfImporter::GenerateDefaultMeta() const {
     result.main_guid = meta.header.guid;
 
     ModelAssetMap asset_map;
+    // The map knows which asset it came from: the prefab writes the guid onto the rig root, so a
+    // component can address the model's editor artifacts (the clip artifact among them) without
+    // walking the trees. Nothing filled this field before, and every map/rig carried zero.
+    asset_map.main_guid = meta.header.guid;
     tinygltf3::Model model;
     tinygltf3::ErrorStack errors;
 
