@@ -5,24 +5,131 @@ module Physics shared public
 
 //! Physics facade over the native tryPhysics module.
 //!
-//! Jolt owns the simulation in C++; physics also owns its fixed step, its accumulator and
-//! its catch-up limit. The game passes only the frame delta to `Update`, which performs zero
-//! or more fixed steps; there is no physics clock in the game. `Step` remains for a game
-//! that wants to count steps itself. This module owns the script-side shape of the API and
-//! the bridge to the ECS heap: a body remembers the entity it belongs to, and `PhysicsSync`
-//! copies the resulting pose back into `Transform` before the world transform pass runs. A
-//! virtual character follows the same bridge through `CharacterSync`: a CapsuleCollider +
-//! CharacterController pair makes one, and the runtime CharacterBody component carries its
-//! handle.
+//! Jolt owns the simulation in C++; this module owns the fixed step and its clock. The game
+//! runs the fixed loop with `BeginFixedFrame`/`NextFixedStep`/`EndFixedFrame` and calls
+//! `Step` once per tick, so gameplay and the simulation always advance by the same step.
+//! The frame delta comes from the physics clock, not from the game's world clock. This module
+//! also owns the bridge to the ECS heap: a body remembers the entity it belongs to, and
+//! `PhysicsSync` copies the resulting pose back into `Transform` before the world transform
+//! pass runs. A virtual character follows the same bridge through `CharacterSync`: a
+//! CapsuleCollider + CharacterController pair makes one, and the runtime CharacterBody
+//! component carries its handle.
 
+// The live host only exists in the development hosts (the editor, the CLI gate and
+// the probes). The game pak is compiled without it, so these modules stay clean of
+// live: the guarded require is skipped and @live is just an unused annotation.
+require ?live_host live_host
+require ?live_host live/live_vars
 require math
 require tryengine/content/ConfigFormatBoost
 require tryengine/ecs/Ecs
 require tryengine/ecs/EcsMacros
 require tryengine/core/Profiling
+require tryengine/core/Time
 require tryengine/ecs/TransformSystem
 require tryengine/ecs/Types
 require tryPhysics
+
+//! Fixed simulation step, seconds. The `fixed` gameplay phase and `Step` share it, so a
+//! gameplay tick and a simulation tick are always the same length.
+let public kFixedStep : float = 1.0f / 60.0f
+
+//! Upper bound for the fixed loop. A long stall must not become an unbounded catch-up
+//! spiral: after this many steps the backlog is dropped instead of simulated later.
+let private kMaxFixedSteps : int = 8
+
+//! Physics-owned fixed-step accumulator. The game owns the loop and the calls; this struct
+//! only keeps the arithmetic. `alpha` is the fraction of a step left after the last tick:
+//! 0 right after a step, approaching 1 before the next one.
+struct FixedClock {
+    accumulator : float = 0.0f
+    alpha : float = 0.0f
+    steps : int = 0
+}
+
+def public ResetFixedClock(var clock : FixedClock&) {
+    clock.accumulator = 0.0f
+    clock.alpha = 0.0f
+    clock.steps = 0
+}
+
+//! Adds one frame of physics time. Call once per frame, before the fixed loop.
+def public BeginFixedFrame(var clock : FixedClock&; dt : float) {
+    if (dt > 0.0f) {
+        clock.accumulator += dt
+    }
+    clock.steps = 0
+    clock.alpha = clock.accumulator / kFixedStep
+}
+
+//! Yields one fixed tick, or false when the accumulator is empty or the catch-up limit is
+//! reached. The loop body is the game's: this function only moves the clock.
+def public NextFixedStep(var clock : FixedClock&) : bool {
+    if (clock.accumulator < kFixedStep || clock.steps >= kMaxFixedSteps) {
+        return false
+    }
+    clock.accumulator -= kFixedStep
+    clock.steps++
+    clock.alpha = clock.accumulator / kFixedStep
+    return true
+}
+
+//! Drops the backlog after the catch-up limit. Call once per frame after the fixed loop.
+def public EndFixedFrame(var clock : FixedClock&) {
+    if (clock.steps >= kMaxFixedSteps) {
+        clock.accumulator = 0.0f
+        clock.alpha = 0.0f
+    }
+}
+
+//! Physics' own clock: gameplay time scales and pauses must not change the simulation
+//! cadence. It hangs off the engine root and is `@live` for the same reason every clock tag
+//! is: a restored tag addresses its slot in the restored clock array.
+struct private PhysicsClock : ClockTag {}
+
+var private @live g_physics_clock = PhysicsClock()
+
+var private g_fixed_clock : FixedClock = FixedClock()
+
+def private EnsurePhysicsClock() {
+    if (g_physics_clock.slot_ >= 0) {
+        return
+    }
+    // A headless probe runs without the engine root clock; its clock stays unattached and
+    // `PhysicsDelta` returns zero instead of asserting.
+    if (root_clock.slot_ < 0) {
+        return
+    }
+    TimeAttach(g_physics_clock)
+}
+
+def private PhysicsDelta() : float {
+    EnsurePhysicsClock()
+    if (g_physics_clock.slot_ < 0) {
+        return 0.0f
+    }
+    return TimeDelta(g_physics_clock)
+}
+
+//! One frame of the shared physics clock. The game does not pass its world-clock delta:
+//! physics advances on its own time, and `Step` uses `kFixedStep`.
+def public BeginFixedFrame() {
+    BeginFixedFrame(g_fixed_clock, PhysicsDelta())
+}
+
+def public NextFixedStep() : bool {
+    return NextFixedStep(g_fixed_clock)
+}
+
+def public EndFixedFrame() {
+    EndFixedFrame(g_fixed_clock)
+}
+
+//! Resets the physics fixed clock and attaches the physics clock if the engine root exists.
+def public ResetFixedClock() {
+    EnsurePhysicsClock()
+    ResetFixedClock(g_fixed_clock)
+}
 
 enum PhysicsShape {
     Box,
@@ -246,29 +353,11 @@ def Reset() {
     commit()
 }
 
-//! The usual entry point: physics accumulates `frame_dt` itself and performs zero or more
-//! steps of `FixedStep`, up to `MaxSubsteps` per frame. The game calls it once per frame
-//! after the fixed gameplay phase; it does not keep a physics accumulator of its own.
-[profile]
-def Update(frame_dt : float) {
-    if (frame_dt <= 0.0f) {
-        return
-    }
-    ReconcileComponents()
-    ReconcileCharacters()
-    PhysicsPushPoses()
-    CharacterPushPoses()
-    ApplyConstantForces()
-    PhysicsUpdate(frame_dt)
-    PhysicsSync()
-    CharacterSync()
-}
-
-//! One simulation step of the configured fixed step. The caller owns the cadence and decides
-//! how many steps to run; use `Update` unless the game really wants manual stepping. The pass
-//! reconciles ECS components into bodies and characters, pushes entity poses into
-//! static/kinematic bodies and characters, advances Jolt by exactly one step, then copies the
-//! resulting poses back into Transform.
+//! One simulation step of `kFixedStep`. The game calls it from the fixed loop after
+//! `RunSystems("fixed")`, once per tick yielded by `NextFixedStep`. The pass reconciles ECS
+//! components into bodies and characters, pushes entity poses into static/kinematic bodies
+//! and characters, advances Jolt by exactly one step, then copies the resulting poses back
+//! into Transform.
 [profile]
 def Step() {
     ReconcileComponents()
@@ -276,28 +365,9 @@ def Step() {
     PhysicsPushPoses()
     CharacterPushPoses()
     ApplyConstantForces()
-    PhysicsStep()
+    PhysicsStep(kFixedStep)
     PhysicsSync()
     CharacterSync()
-}
-
-//! Simulation step used by both `Update` and `Step`. The default is 1/60 s; a non-positive
-//! value is ignored by the native layer.
-def SetFixedStep(step : float) {
-    PhysicsSetFixedStep(step)
-}
-
-def FixedStep() : float {
-    return PhysicsGetFixedStep()
-}
-
-//! Upper bound of the catch-up steps one `Update` may perform. The default is 4.
-def SetMaxSubsteps(steps : int) {
-    PhysicsSetMaxSubsteps(steps)
-}
-
-def MaxSubsteps() : int {
-    return PhysicsGetMaxSubsteps()
 }
 
 def private FloatBits(value : float) : uint64 {

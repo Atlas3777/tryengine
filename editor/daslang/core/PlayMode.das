@@ -115,6 +115,6 @@ def public ResumePlay() {
 // One synthetic frame at one fixed step: TimeStepOnce ignores the pause flag, and
 // GameUpdate runs the fixed loop and declares the UI.
 def public StepPlay() {
-    TimeStepOnce(GameTime::kFixedStep)
+    TimeStepOnce(Physics::kFixedStep)
     GameUpdate()
 }

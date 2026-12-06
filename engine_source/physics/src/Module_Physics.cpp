@@ -74,29 +74,8 @@ void PhysicsClear(das::Context* ctx) {
     World(ctx).Clear();
 }
 
-void PhysicsStep(das::Context* ctx) {
-    World(ctx).Step();
-}
-
-void PhysicsUpdate(float frame_dt, das::Context* ctx) {
-    World(ctx).Update(frame_dt);
-}
-
-void PhysicsSetFixedStep(float step, das::Context* ctx) {
-    World(ctx).SetFixedStep(step);
-}
-
-float PhysicsGetFixedStep(das::Context* ctx) {
-    return World(ctx).FixedStep();
-}
-
-void PhysicsSetMaxSubsteps(int32_t steps, das::Context* ctx) {
-    if (steps > 0)
-        World(ctx).SetMaxSubsteps(static_cast<uint32_t>(steps));
-}
-
-int32_t PhysicsGetMaxSubsteps(das::Context* ctx) {
-    return static_cast<int32_t>(World(ctx).MaxSubsteps());
+void PhysicsStep(float dt, das::Context* ctx) {
+    World(ctx).Step(dt);
 }
 
 void PhysicsSetGravity(das::float3 gravity, das::Context* ctx) {
@@ -360,16 +339,6 @@ public:
                                                    "PhysicsClear");
         das::addExtern<DAS_BIND_FUN(PhysicsStep)>(*this, lib, "PhysicsStep", das::SideEffects::accessGlobal,
                                                   "PhysicsStep");
-        das::addExtern<DAS_BIND_FUN(PhysicsUpdate)>(*this, lib, "PhysicsUpdate", das::SideEffects::accessGlobal,
-                                                    "PhysicsUpdate");
-        das::addExtern<DAS_BIND_FUN(PhysicsSetFixedStep)>(*this, lib, "PhysicsSetFixedStep",
-                                                          das::SideEffects::accessGlobal, "PhysicsSetFixedStep");
-        das::addExtern<DAS_BIND_FUN(PhysicsGetFixedStep)>(*this, lib, "PhysicsGetFixedStep",
-                                                          das::SideEffects::accessGlobal, "PhysicsGetFixedStep");
-        das::addExtern<DAS_BIND_FUN(PhysicsSetMaxSubsteps)>(*this, lib, "PhysicsSetMaxSubsteps",
-                                                            das::SideEffects::accessGlobal, "PhysicsSetMaxSubsteps");
-        das::addExtern<DAS_BIND_FUN(PhysicsGetMaxSubsteps)>(*this, lib, "PhysicsGetMaxSubsteps",
-                                                            das::SideEffects::accessGlobal, "PhysicsGetMaxSubsteps");
         das::addExtern<DAS_BIND_FUN(PhysicsSetGravity)>(*this, lib, "PhysicsSetGravity", das::SideEffects::accessGlobal,
                                                         "PhysicsSetGravity");
         das::addExtern<DAS_BIND_FUN(PhysicsGetGravity)>(*this, lib, "PhysicsGetGravity", das::SideEffects::accessGlobal,

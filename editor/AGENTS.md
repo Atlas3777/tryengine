@@ -661,7 +661,7 @@
   чтобы на `SceneGameView` не остался HUD от прошлого Play (список команд очищается только
   при открытии кадра). Игровые бандлы в Edit не грузятся, `GameStart` их не просит.
 - `Pause` замораживает gameplay, но не UI: `EditorUpdate` всё равно зовёт `GameUpdate`,
-  который через `GameFlow::CanRun` видит остановленный `game_world_clock` и не запускает
+  который через `CanRun` в `Game.das` видит остановленный `game_world_clock` и не запускает
   fixed-цикл, но всё равно объявляет UI последним. `StepPlay` (`PlayMode.das`) делает один
   `TimeStepOnce` и зовёт `GameUpdate`.
 - Тему (`Ui::SetTheme`) ставит `GameStart` при входе в Play и `ApplyReloadState` после

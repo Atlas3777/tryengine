@@ -103,14 +103,14 @@ cmake --build build-release --target das_modules -j "$(nproc)"
 примитив — `BoxCollider`, `SphereCollider`, `CapsuleCollider`, `CylinderCollider`,
 `PlaneCollider`. Размеры коллайдеров и параметры тела правятся в инспекторе и
 сохраняются в сцену/префаб. Коллайдер без `RigidBody` — статичная часть уровня;
-`Physics::Update` сам создаёт, пересоздаёт и удаляет тела по компонентам, поэтому
+`Physics::Step` сам создаёт, пересоздаёт и удаляет тела по компонентам, поэтому
 отдельный код регистрации не нужен. Связь сущности с телом Jolt — runtime-компонент
 `PhysicsBody` (`handle`, `signature`, `managed`): он не сериализуется и не показывается
 в инспекторе, а `FindBody`, prune и удаление сущности работают через него; скрытых
-таблиц и C++-map для этого нет. У физики свой таймер: `Physics::Update(frame_dt)` копит
-время и делает 0..N шагов; шаг и предел догоняющих шагов настраиваются
-`Physics::SetFixedStep`/`SetMaxSubsteps`. Пауза и замедление игры просто перестают звать
-`Update`.
+таблиц и C++-map для этого нет. У физики свой таймер и свои константы: `Physics::kFixedStep`,
+`Physics::BeginFixedFrame`/`NextFixedStep`/`EndFixedFrame` и `Physics::Step` живут в
+`Physics.das`. Аккумулятор берёт дельту из физического клока, а не из `game_world_clock`;
+игра на каждом тике зовёт `Physics::Step()`. Пауза игры просто не запускает fixed-цикл.
 Отладочные каркасы коллайдеров рисует `DebugPass` редактора; в game client отдельного
 debug-прохода пока нет.
 

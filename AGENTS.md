@@ -286,7 +286,7 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   поколений и `get_last_error` — по её завершении. Поэтому `is_reload()` под редактором
   ведёт себя как под `daslang-live`; хранилище — SDK (`live_store_bytes`/`live_load_bytes`).
 - Что помечено `@live`: массив `clocks` и `root_clock` в `Time` и **каждый** тег клока
-  (`editor_clock`, `game_clock`/`game_world_clock`/`game_ui_clock`, клок `Ui`);
+  (`editor_clock`, `game_clock`/`game_world_clock`/`game_ui_clock`, клок `Ui`, клок физики);
   `Scene::active_scene` и `scene_context`; снимок Play
   (`g_saved_world`/`g_saved_chunks`/`g_saved_scene`/`g_saved_selected_eid` в `PlayMode.das`); `is_playing`,
   `is_paused`, `selected_eid`. Игровое состояние — поля `[Script] PlayerScript` и
@@ -310,10 +310,12 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   (`Loader::IsActive()`), после свапа ставит тему и зовёт `GameStart`, если boot-загрузка
   не успела, иначе `Game::RestoreUi`. Мир, сцена, ECS-куча, выделение и режим Play через
   него не идут.
-- Мир физики — C++ (Jolt), он переживает перезагрузку. У физики свой таймер и свои
-  константы: фиксированный шаг, аккумулятор и предел догоняющих шагов. Игра передаёт
-  только `Physics::Update(frame_dt)` раз в кадр; `Physics::Step()` остаётся для ручного
-  одного шага. `SetFixedStep`/`SetMaxSubsteps` — настройка, живущая в физике.
+- Мир физики — C++ (Jolt), он переживает перезагрузку. Таймер и константы физики живут в
+  `Physics.das`: `kFixedStep`, `FixedClock`, `BeginFixedFrame`/`NextFixedStep`/
+  `EndFixedFrame`. Аккумулятор берёт дельту из физического клока, а не из
+  `game_world_clock`; игра на каждом тике зовёт `Physics::Step()`, и
+  `PhysicsWorld::Step(dt)` делает ровно один шаг. `Physics::ResetFixedClock()` сбрасывает
+  аккумулятор и подцепляет клок к руту.
 - ECS — `tryengine/ecs/Ecs` (`engine_source/daslang/ecs/Ecs.das`): типизированные архетипы, компонент
   адресуется **хэшем типа**, а не именем. Идентичность компонента — структура: `[Component]`
   делает структуру компонентом и генерирует всё, что нужно слоям выше (хелперы спавн-плана,
@@ -400,14 +402,13 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - Поток игры живёт в `Game.das`: `GameStart` регистрирует время, ставит тему и запускает
   один boot-запрос бандла `game`; callback применяет `Scene::Load("new_scene.scene")` и
   зовёт `ScreenHud::Show()`. Сцен не переключаем: меню и `RequestScene` удалены.
-  `GameUpdate` начинается с `GameFlow::Update`: загрузчик, клавиша паузы и мышь живут
-  там, а не в цикле. Если `GameFlow::CanRun()`, кадр идёт так: `RunSystems("input")` раз в
-  кадр, fixed-цикл `GameTime::FixedClock`/`NextFixedStep` с `RunSystems("fixed")`,
-  `Physics::Update(TimeDelta)` — физика сама копит время и делает 0..N шагов, — затем
-  `RunSystems("present")`. Потом один `UpdateWorldTransforms` и **последним** `GameUiFrame`:
-  UI — представление, он читает уже готовый кадр. Барьер после UI доставит события экранов
-  следующему fixed-тику. `GameFlow` — временный дом для контролов, пока у игры нет
-  отдельной точки обработки ввода.
+  `GameUpdate` начинается с `UpdateSession`: загрузчик, клавиша паузы и мышь живут в
+  `Game.das`, выше цикла. Если `CanRun()`, кадр идёт так: `RunSystems("input")` раз в
+  кадр, fixed-цикл `Physics::BeginFixedFrame`/`NextFixedStep`/`EndFixedFrame` с
+  `RunSystems("fixed")` и `Physics::Step()` на каждом тике, затем `RunSystems("present")`.
+  Потом один `UpdateWorldTransforms` и **последним** `GameUiFrame`: UI — представление, он
+  читает уже готовый кадр. Барьер после UI доставит события экранов следующему fixed-тику.
+  `UpdateSession` — временное место для контролов, пока у игры нет отдельной точки ввода.
 - `EngineUpdate` — сервисный тик хоста, а не player loop: `TimeTick` и `tick_async_tasks`,
   без ECS, физики, UI и прохода поз. Он нужен и редактору в Edit, и экрану загрузки,
   поэтому игра его не заменяет. Player loop игры — `GameUpdate`, редактора —
@@ -474,11 +475,11 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - `Game.das` — игра, точка входа и player loop. `GameStart` ставит время и тему, затем
   одним `LoaderRequest` грузит единственный бандл `game`; `OnWorldLoaded` применяет сцену
   и показывает HUD. У игры нет ни флага готовности, ни запроса сцены: «загружаемся» — это
-  `Loader::IsActive()`. `GameUpdate` зовёт `GameFlow::Update`, затем при `GameFlow::CanRun`
+  `Loader::IsActive()`. `GameUpdate` сначала зовёт `UpdateSession`, затем при `CanRun`
   запускает `RunSystems("input")` (`ReadPlayerInput`: клавиатура/мышь -> `BodyInput`/
   `CameraInput`) раз в кадр, fixed-цикл `RunSystems("fixed")` (`ControlBody`: `BodyInput` ->
-  Jolt), `Physics::Update(TimeDelta)` (физика сама копит время) и `RunSystems("present")`
-  (`UpdatePlayerCamera`: тело и pitch -> камера, каждый кадр). Потом один
+  Jolt) с `Physics::Step()` на каждом тике и `RunSystems("present")` (`UpdatePlayerCamera`:
+  тело и pitch -> камера, каждый кадр). Потом один
   `UpdateWorldTransforms` и последним `GameUiFrame`. Пауза и экран над HUD fixed-цикл не
   запускают, но UI объявляется всегда. Камера не держит dirty-флаг: запись того же значения
   не считается изменением, а лишний компонент и `[on_change]` только добавляли boilerplate.

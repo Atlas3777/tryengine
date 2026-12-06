@@ -4,15 +4,17 @@ options rtti = true
 
 module Game shared public
 
-//! The game: one bundle, one boot load and the player loop. `GameUpdate` runs session flow,
-//! `input`, the fixed gameplay loop, `Physics::Update` (physics owns its own timer), `present`
-//! and the world transform pass; the UI is declared last, after everything it presents. The
-//! fixed accumulator lives in `GameTime`, the physics timer in physics.
+//! The game: one bundle, one boot load and the player loop. `GameUpdate` handles the
+//! session controls, then `input`, the fixed gameplay loop, `present` and the world
+//! transform pass; the UI is declared last, after everything it presents. The fixed clock
+//! and the fixed step live in physics, so a gameplay tick and a simulation step are the
+//! same tick.
 
 require tryengine/core/AsyncTaskManager
 require tryengine/content/Loader
 require tryengine/ecs/Ecs
 require tryengine/core/Engine
+require tryengine/core/Input
 require tryengine/core/Log
 require tryengine/core/Profiling
 require tryengine/core/Time
@@ -22,7 +24,6 @@ require tryengine/render/Render
 require tryengine/ui/Ui
 require tryengine/world/Scene
 require tryUi
-require trygame/core/GameFlow
 require trygame/core/GameScreens
 require trygame/core/GameTime public
 require trygame/gameplay/Body
@@ -32,12 +33,6 @@ require trygame/ui/UiTheme
 
 let private kGameBundleName : string = "game"
 let private kSceneKey : string = "new_scene.scene"
-
-var private g_fixed_clock : GameTime::FixedClock = GameTime::FixedClock()
-
-def private ResetFixedTime() {
-    GameTime::ResetFixedClock(g_fixed_clock)
-}
 
 def private StartLoad(on_loaded : LoaderCallback) {
     if (Loader::IsActive()) {
@@ -61,27 +56,50 @@ def private OnUiRestored() {
     ScreenHud::Show()
 }
 
-//! Explicit entry point, shared by the standalone game and editor Play. The scene is loaded
-//! here, not by a screen: a session has one boot scene and one bundle.
+def private HudOnTop() : bool {
+    return GameScreens::Top().build == @@ScreenHud::Draw
+}
+
+//! Gameplay runs only when the loader is done, the game clock is live, no screen covers the
+//! HUD and the game is not paused.
+def private CanRun() : bool {
+    if (Loader::IsActive() || Loader::IsFailed()) {
+        return false
+    }
+    return !GameTime::IsGamePaused() && HudOnTop() && TimeIsAdvancing(game_world_clock)
+}
+
+//! Session controls, above the player loop. The pause key and the mouse release do not
+//! belong to gameplay systems; a screen that pauses (inventory, menu) will call the same
+//! session API once the game has a dedicated input point.
+def private UpdateSession() {
+    if (Loader::IsActive()) {
+        return
+    }
+    // The game pause key. It must not react to the editor's frozen clock: only a real game
+    // pause may be toggled from here.
+    if (pressed(Key.Escape) && (TimeIsAdvancing(game_world_clock) || GameTime::IsGamePaused())) {
+        GameTime::ToggleGamePaused()
+    }
+    if (!CanRun()) {
+        Player::ReleaseMouse()
+        Player::ClearPendingInput()
+    }
+}
+
 [export]
 def GameStart() {
     RegisterGameTime()
-    ResetFixedTime()
+    Physics::ResetFixedClock()
     Ui::SetTheme(UiTheme::kTheme)
     StartLoad(@@OnWorldLoaded)
 }
 
-//! Hot reload: the world, the scene and the player state survived; only the screen stack and
-//! the loader's holds did not. Reload the bundle and put the HUD back.
 def public RestoreUi() {
-    ResetFixedTime()
+    Physics::ResetFixedClock()
     StartLoad(@@OnUiRestored)
 }
 
-//! The UI is declared every frame on its own clock. It is called from `GameUpdate`, not from
-//! C++: the host has one game entry point. It is the last phase of the frame, so it presents
-//! the world after gameplay, physics and the present camera have finished. Screens emit
-//! gameplay events; the barrier after the frame delivers them to the next fixed tick.
 def private GameUiFrame() {
     ScreenHud::SyncPause()
     Ui::Frame() {
@@ -92,23 +110,19 @@ def private GameUiFrame() {
 
 [export, profile]
 def GameUpdate() {
-    // Session flow, loader state and controls are not part of the player loop.
-    GameFlow::Update()
+    UpdateSession()
 
-    if (GameFlow::CanRun()) {
+    if (CanRun()) {
         Ecs::RunSystems("input")
-        GameTime::BeginFixedFrame(g_fixed_clock, TimeDelta(game_world_clock))
-        while (GameTime::NextFixedStep(g_fixed_clock)) {
+        Physics::BeginFixedFrame()
+        while (Physics::NextFixedStep()) {
             Ecs::RunSystems("fixed")
+            Physics::Step()
         }
-        GameTime::EndFixedFrame(g_fixed_clock)
-        // Physics owns its fixed step, its accumulator and its catch-up limit: pass the frame
-        // delta and let it decide how many simulation steps this frame needs.
-        Physics::Update(TimeDelta(game_world_clock))
+        Physics::EndFixedFrame()
         Ecs::RunSystems("present")
     }
 
     UpdateWorldTransforms()
-    // Presentation is last and only reads the finished frame.
     GameUiFrame()
 }
