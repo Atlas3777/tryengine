@@ -19,6 +19,7 @@ module AnimationPreview shared public
 
 require math
 require strings
+require daslib/strings_boost
 
 require imgui
 require imgui/imgui_containers_builtin
@@ -196,6 +197,18 @@ def public StartPreview() {
     g_stopped = INVALID_ENTITY_ID
 }
 
+//! Label in the clip list. Exports from Blender/FBX prefix every clip with the armature name
+//! ("PW_armature|pig_idle"), which is the same for the whole file, so a narrow combo made four
+//! different clips look like one entry repeated. The list shows the segment after the last '|',
+//! the authored name is in the tooltip.
+def private ClipLabel(name : string) : string {
+    let parts <- split(name, "|")
+    if (length(parts) <= 1) {
+        return name
+    }
+    return parts[length(parts) - 1]
+}
+
 def private DrawPlayer(clips : AnimSet&) {
     var player := AnimPlayer()
     if (!EcsTryGet(g_rig, type<AnimPlayer>, player)) {
@@ -204,7 +217,7 @@ def private DrawPlayer(clips : AnimSet&) {
 
     var names : array<string>
     for (i in range(length(clips.clips))) {
-        names |> push(clips.clips[i].name)
+        names |> push(ClipLabel(clips.clips[i].name))
     }
 
     var updated := player
@@ -228,6 +241,7 @@ def private DrawPlayer(clips : AnimSet&) {
     if (index < 0 || index >= length(clips.clips)) {
         return
     }
+    set_item_tooltip(ANIMATION_CLIP_NAME, (text = clips.clips[index].name))
     let duration = clips.clips[index].duration
 
     if (button(g_play_button, (text = player.paused ? "Play" : "Pause"))) {
