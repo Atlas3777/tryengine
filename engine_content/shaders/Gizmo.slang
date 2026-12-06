@@ -36,6 +36,7 @@ struct VSOutput
     float3 worldPosition;
     float3 normal;
     float4 color;
+    float  unlit;
 };
 
 [shader("vertex")]
@@ -48,12 +49,17 @@ VSOutput vsMain(uint vertexID : SV_VertexID)
     output.worldPosition = vertex.position.xyz;
     output.normal = vertex.normal.xyz;
     output.color = vertex.color;
+    output.unlit = vertex.normal.w;
     return output;
 }
 
 [shader("fragment")]
 float4 fsMain(VSOutput input) : SV_Target
 {
+    if (input.unlit > 0.5) {
+        return float4(input.color.rgb * input.color.a, input.color.a);
+    }
+
     float3 normal = normalize(input.normal);
     float3 light = normalize(float3(0.35, -0.55, 0.75));
     float3 view = normalize(pc.camera->position.xyz - input.worldPosition);

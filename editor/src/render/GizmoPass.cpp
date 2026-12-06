@@ -68,7 +68,7 @@ constexpr float kRingRadius = 0.85f;
 // Тонкое кольцо: три плоскости пересекаются в шести точках, и толстая труба в этих местах
 // читается как комок. Толщина на экране постоянна вместе с гизмо, поэтому 0.0065 — это
 // примерно пиксель с небольшим при обычном размере гизмо.
-constexpr float kRingTube = 0.0065f;
+constexpr float kRingTube = 0.0065f * 2.5;
 // Светлая обводка чуть больше трубы: она даёт тонкий контур вокруг цветной линии, как у
 // гизмо Unity, и заодно отделяет кольца друг от друга в точках пересечения.
 constexpr float kRingOutlineTube = 0.011f;
@@ -166,6 +166,12 @@ Color HandleColor(int32_t handle, const GizmoDrawState& state) {
 class GizmoMesh {
 public:
     GizmoMesh(const GizmoDrawState& state, eastl::vector<GizmoVertex>& out) : state_(state), out_(out) {}
+
+    //! Плоский цвет без освещения. Спица поворота должна быть одинаково яркой при любом
+    //! угле, иначе на теневой стороне она сливается с заливкой.
+    void SetUnlit(bool unlit) {
+        unlit_ = unlit;
+    }
 
     void Quad(const das::float3& a, const das::float3& b, const das::float3& c, const das::float3& d,
               const das::float3& normal, const Color& color) {
@@ -352,13 +358,15 @@ private:
 
         GizmoVertex vertex{};
         vertex.position = das::float4(world_position.x, world_position.y, world_position.z, 1.0f);
-        vertex.normal = das::float4(world_normal.x, world_normal.y, world_normal.z, 0.0f);
+        // normal.w — флаг unlit: Gizmo.slang пропускает освещение для вершин с единицей.
+        vertex.normal = das::float4(world_normal.x, world_normal.y, world_normal.z, unlit_ ? 1.0f : 0.0f);
         vertex.color = das::float4(color.r, color.g, color.b, color.a);
         out_.push_back(vertex);
     }
 
     const GizmoDrawState& state_;
     eastl::vector<GizmoVertex>& out_;
+    bool unlit_ = false;
 };
 
 struct PlaneHandle {
@@ -510,7 +518,7 @@ void BuildRotate(GizmoMesh& mesh, const GizmoDrawState& state, const das::float3
         const das::float3 start_dir = Normalize(state.drag_start);
 
         Color fill = kHighlight;
-        fill.a = 0.17f;
+        fill.a = 0.22f;
         mesh.Sector(ring_axis, start_dir, state.drag_angle, kRingRadius, fill, 128);
 
         // Спица на текущем угле: граница сектора и так видна, но тонкая яркая линия
@@ -525,9 +533,12 @@ void BuildRotate(GizmoMesh& mesh, const GizmoDrawState& state, const das::float3
         AxisBasis(ring_axis, u, v);
         const float start = std::atan2(Dot(start_dir, v), Dot(start_dir, u));
         const das::float3 current_dir = Add(Mul(u, std::cos(start + sweep)), Mul(v, std::sin(start + sweep)));
-        Color spoke = kHighlight;
-        spoke.a = 0.95f;
+        // Спица — единственная линия, которая должна читаться всегда: плоский яркий цвет
+        // без освещения и полная непрозрачность.
+        Color spoke{1.0f, 0.97f, 0.75f, 1.0f};
+        mesh.SetUnlit(true);
         mesh.Cylinder(Make3(0.0f, 0.0f, 0.0f), Mul(current_dir, kRingRadius), 0.010f, spoke, 8);
+        mesh.SetUnlit(false);
     }
 }
 
