@@ -59,7 +59,8 @@ public:
         //     собственного `node.skin` (у корня скелета его нет, и счётчик был нулевым).
         // 17: кости переставлены в bind-позу из `inverseBindMatrices`: поза нод в файле от неё
         //     отличается, и скелет/палитра расходились с мешем.
-        return 17;
+        // 18: клипы анимации пекутся в артефакт `AnimBinary`, его id — в компоненте `Skeleton`.
+        return 18;
     }
 
     [[nodiscard]] tryengine::async::Task<ImportResult> Import(ImportContext ctx) const override;

@@ -23,6 +23,9 @@ struct ModelNodeData {
 
 struct ModelAssetMap {
     uint64_t main_guid = 0;
+    //! Animation artifact of this model (`AnimBinary`), zero when the source has no clips.
+    uint64_t animations_id = 0;
+    uint32_t animation_count = 0;
     eastl::vector<eastl::pair<uint64_t, eastl::string>> sub_assets;
 
     eastl::vector<int32_t> scene_roots;

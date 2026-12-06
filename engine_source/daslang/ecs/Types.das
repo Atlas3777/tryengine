@@ -63,6 +63,10 @@ struct SkinnedMesh {
 [Component(hidden)]
 struct Skeleton {
     joint_count : uint = 0
+    //! Id of the model's animation artifact (`AnimBinary`), zero when the source had no
+    //! clips. One artifact holds every clip of the model.
+    clips       : uint64 = 0ul
+    clip_count  : uint = 0
 }
 
 // Authored local transform. The derived world transform is a separate type on purpose:

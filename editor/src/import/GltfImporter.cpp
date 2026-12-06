@@ -18,6 +18,7 @@
 #include "engine/resources/Content.hpp"
 #include "engine/resources/Json.hpp"
 #include "engine/resources/TextureTypes.hpp"
+#include "engine/resources/binary/AnimBinary.hpp"
 #include "engine/resources/binary/TextureBinary.hpp"
 #include "tiny_gltf_v3.h"
 
@@ -503,6 +504,175 @@ void ApplyBindPose(const tg3_model* m, ModelAssetMap& asset_map) {
     }
 }
 
+// --- Animations ------------------------------------------------------------------------
+//
+// One artifact per model holds every clip (`AnimBinary`). Only channels that drive a joint
+// survive: a channel on a plain node has no entity to move in the engine's model, where a
+// skeleton is a tree of `Joint` entities. The channel keeps the joint index, not the glTF
+// node index, so the runtime never has to map nodes to entities.
+
+namespace {
+
+void AppendU32(eastl::vector<uint8_t>& out, uint32_t value) {
+    const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
+    out.insert(out.end(), bytes, bytes + sizeof(uint32_t));
+}
+
+void AppendF32(eastl::vector<uint8_t>& out, float value) {
+    const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
+    out.insert(out.end(), bytes, bytes + sizeof(float));
+}
+
+bool AnimPathOf(const tg3_str& path, tryengine::resources::AnimPath& out) {
+    const eastl::string_view text(path.data, path.len);
+    if (text == "translation") {
+        out = tryengine::resources::AnimPath::Translation;
+        return true;
+    }
+    if (text == "rotation") {
+        out = tryengine::resources::AnimPath::Rotation;
+        return true;
+    }
+    if (text == "scale") {
+        out = tryengine::resources::AnimPath::Scale;
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+void ProcessAnimations(ImportResult& result, const tg3_model* m, uint64_t main_uuid, ModelAssetMap& asset_map) {
+    if (!m || m->animations_count == 0)
+        return;
+
+    eastl::vector<int32_t> joint_of_node(m->nodes_count, -1);
+    for (uint32_t s = 0; s < m->skins_count; ++s) {
+        const tg3_skin& skin = m->skins[s];
+        for (uint32_t j = 0; j < skin.joints_count; ++j) {
+            const int32_t node = skin.joints[j];
+            if (node >= 0 && node < static_cast<int32_t>(m->nodes_count) && joint_of_node[node] < 0)
+                joint_of_node[node] = static_cast<int32_t>(j);
+        }
+    }
+
+    eastl::vector<uint8_t> bytes;
+    tryengine::resources::AnimHeader header{};
+    header.clip_count = 0;
+    bytes.insert(bytes.end(), reinterpret_cast<const uint8_t*>(&header),
+                 reinterpret_cast<const uint8_t*>(&header) + sizeof(header));
+
+    uint32_t clips_written = 0;
+    uint32_t channels_dropped = 0;
+
+    for (uint32_t a = 0; a < m->animations_count; ++a) {
+        const tg3_animation& anim = m->animations[a];
+
+        // Collect the channels first: the clip header needs the count, and a channel whose
+        // target is not a joint is dropped before anything is written.
+        struct Channel {
+            int32_t joint;
+            tryengine::resources::AnimPath path;
+            uint32_t components;
+            uint32_t key_count;
+            const float* times;
+            const float* values;
+        };
+
+        eastl::vector<Channel> channels;
+        float duration = 0.0f;
+
+        for (uint32_t ch = 0; ch < anim.channels_count; ++ch) {
+            const tg3_animation_channel& channel = anim.channels[ch];
+            const int32_t node = channel.target.node;
+            if (node < 0 || node >= static_cast<int32_t>(m->nodes_count))
+                continue;
+            const int32_t joint = joint_of_node[node];
+            if (joint < 0) {
+                channels_dropped++;
+                continue;
+            }
+            if (channel.sampler < 0 || channel.sampler >= static_cast<int32_t>(anim.samplers_count))
+                continue;
+            tryengine::resources::AnimPath path;
+            if (!AnimPathOf(channel.target.path, path))
+                continue;  // morph weights are not part of this format
+
+            const tg3_animation_sampler& sampler = anim.samplers[channel.sampler];
+            uint32_t time_stride = 0;
+            uint32_t key_count = 0;
+            const uint8_t* time_data = GetAccessorData(m, sampler.input, time_stride, key_count);
+            uint32_t value_stride = 0;
+            uint32_t value_count = 0;
+            const uint8_t* value_data = GetAccessorData(m, sampler.output, value_stride, value_count);
+            if (!time_data || !value_data || key_count == 0)
+                continue;
+
+            const uint32_t components = tryengine::resources::AnimPathComponents(path);
+            if (value_count < key_count * components)
+                continue;
+
+            Channel out{};
+            out.joint = joint;
+            out.path = path;
+            out.components = components;
+            out.key_count = key_count;
+            out.times = reinterpret_cast<const float*>(time_data);
+            out.values = reinterpret_cast<const float*>(value_data);
+            channels.push_back(out);
+
+            duration = eastl::max(duration, out.times[key_count - 1]);
+        }
+
+        if (channels.empty())
+            continue;
+
+        const eastl::string_view name(anim.name.data, anim.name.len);
+        AppendU32(bytes, static_cast<uint32_t>(name.size()));
+        bytes.insert(bytes.end(), name.begin(), name.end());
+        AppendF32(bytes, duration);
+        AppendU32(bytes, static_cast<uint32_t>(channels.size()));
+
+        const size_t headers_at = bytes.size();
+        bytes.resize(headers_at + channels.size() * sizeof(tryengine::resources::AnimChannelHeader));
+        for (size_t i = 0; i < channels.size(); ++i) {
+            tryengine::resources::AnimChannelHeader channel_header{};
+            channel_header.joint = static_cast<uint32_t>(channels[i].joint);
+            channel_header.key_count = channels[i].key_count;
+            channel_header.path = channels[i].path;
+            channel_header.components = static_cast<uint8_t>(channels[i].components);
+            std::memcpy(bytes.data() + headers_at + i * sizeof(channel_header), &channel_header,
+                        sizeof(channel_header));
+        }
+        // Times and values follow the headers, channel by channel (see AnimBinary.hpp).
+        for (const Channel& channel : channels) {
+            const auto* times = reinterpret_cast<const uint8_t*>(channel.times);
+            bytes.insert(bytes.end(), times, times + channel.key_count * sizeof(float));
+            const auto* values = reinterpret_cast<const uint8_t*>(channel.values);
+            bytes.insert(bytes.end(), values, values + channel.key_count * channel.components * sizeof(float));
+        }
+        clips_written++;
+    }
+
+    if (clips_written == 0)
+        return;
+
+    auto* header_out = reinterpret_cast<tryengine::resources::AnimHeader*>(bytes.data());
+    header_out->clip_count = clips_written;
+
+    ProducedArtifact artifact;
+    artifact.sub_guid = tryengine::core::random::CombineID(main_uuid, eastl::string_view("animations"));
+    artifact.target = ArtifactTarget::Editor;
+    artifact.extension = ".anim";
+    artifact.bytes = eastl::move(bytes);
+    asset_map.animations_id = artifact.sub_guid;
+    asset_map.animation_count = clips_written;
+    result.artifacts.push_back(eastl::move(artifact));
+
+    LogInfo(LogCategory::Importer, "Animations: {} clip(s) baked, {} non-joint channel(s) dropped", clips_written,
+            channels_dropped);
+}
+
 void ProcessNodes(const tg3_model* m, ModelAssetMap& asset_map,
                   const eastl::vector<eastl::vector<uint64_t>>& mesh_primitive_guids,
                   const eastl::vector<uint64_t>& material_guids) {
@@ -861,6 +1031,12 @@ eastl::string BuildPrefabText(const ModelAssetMap& map, eastl::string_view asset
             if (source.skeleton_root) {
                 ConfigObject root;
                 root.fields.push_back(MakePrefabField("joint_count", "u32", ConfigValue(source.joint_count)));
+                // The animation artifact of the whole model rides on its rig root: one id for
+                // every clip, so a scene needs no per-clip references.
+                if (map.animation_count > 0) {
+                    root.fields.push_back(MakePrefabField("clips", "u64", ConfigValue(map.animations_id)));
+                    root.fields.push_back(MakePrefabField("clip_count", "u32", ConfigValue(map.animation_count)));
+                }
                 components.elements.push_back(MakePrefabField(
                     "Skeleton", "Skeleton", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(root)))));
             }
@@ -929,6 +1105,7 @@ AssetMeta<GltfImportSettings> GltfImporter::GenerateDefaultMeta() const {
     eastl::vector<eastl::vector<uint64_t>> mesh_primitive_guids =
         ProcessMeshes(result, m, meta.header.guid, asset_map, material_guids);
     ProcessNodes(m, asset_map, mesh_primitive_guids, material_guids);
+    ProcessAnimations(result, m, meta.header.guid, asset_map);
     // Before the up-axis conversion: the bind matrices live in the file's own frame.
     ApplyBindPose(m, asset_map);
 
