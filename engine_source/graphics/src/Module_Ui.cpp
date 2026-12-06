@@ -59,12 +59,6 @@ uint32_t UiAtlasVersion() {
     return 0u;
 }
 
-//! Authored path of the base UI material. The game adds it to the boot request explicitly
-//! (`AddAsset("material", UiMaterialPath())`), so the loader, not the UI, reads it from disk.
-const char* UiMaterialPath() {
-    return tryengine::graphics::kUiMaterialPath;
-}
-
 class Module_Ui : public das::Module {
 public:
     Module_Ui() : das::Module("tryUi") {
@@ -85,8 +79,6 @@ public:
         das::addExtern<DAS_BIND_FUN(UiIsReady)>(*this, lib, "UiIsReady", das::SideEffects::accessGlobal, "UiIsReady");
         das::addExtern<DAS_BIND_FUN(UiAtlasVersion)>(*this, lib, "UiAtlasVersion", das::SideEffects::accessGlobal,
                                                      "UiAtlasVersion");
-        das::addExtern<DAS_BIND_FUN(UiMaterialPath)>(*this, lib, "UiMaterialPath", das::SideEffects::none,
-                                                     "UiMaterialPath");
 
         verifyAotReady();
     }

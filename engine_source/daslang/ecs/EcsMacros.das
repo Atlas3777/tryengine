@@ -1869,7 +1869,7 @@ class SystemMacro : AstFunctionAnnotation {
             }
         }
         let phaseArg = find_arg(args, "phase")
-        let phase = phaseArg is tString ? string(phaseArg as tString) : "fixed"
+        let phase = phaseArg is tString ? string(phaseArg as tString) : "update"
         let afterArg = find_arg(args, "after")
         let after = afterArg is tString ? string(afterArg as tString) : ""
         let beforeArg = find_arg(args, "before")

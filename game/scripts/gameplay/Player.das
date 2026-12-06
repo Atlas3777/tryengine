@@ -3,9 +3,9 @@ options relaxed_assign = false
 
 module Player shared public
 
-//! The player script: state, gameplay methods and reactions. Systems query `PlayerScript`
-//! directly, so nothing searches for the player entity. The camera follows the body through
-//! a dirty flag set by `[on_change]`, not through a per-frame "update camera" call.
+//! The player script: state, gameplay methods and systems. Systems query `PlayerScript`
+//! directly, so nothing searches for the player entity. The camera is rebuilt in `present`
+//! from the current body pose and view pitch; there is no dirty flag to maintain.
 
 require math
 require tryengine/core/Input
@@ -30,12 +30,6 @@ struct CameraInput {
     pitch : float = 0.0f
 }
 
-[Component(hidden, transient)]
-struct PlayerCamera {
-    //! Set by input/pose reactions, consumed by `UpdatePlayerCamera`.
-    dirty : bool = true
-}
-
 [Event]
 struct PlayerFire {
     heal : float = 4.0f
@@ -55,7 +49,7 @@ struct PlayerBuyHealth {
 //! Player state and settings. Every field is a component of its own; screens read and write
 //! them through the script handle the ECS gives them, and the actions below are methods on
 //! the same script.
-[Script, uses(health = Health, input = BodyInput, look = CameraInput, camera = PlayerCamera)]
+[Script, uses(health = Health, input = BodyInput, look = CameraInput)]
 struct PlayerScript {
     gold : int = 50
     clicks : int = 0
@@ -103,23 +97,6 @@ struct PlayerScript {
     def OnPlayerBuyHealth(ev : PlayerBuyHealth) {
         BuyHealth(ev.cost, ev.amount)
     }
-
-    // Reactive camera: any input or body-pose write marks the camera dirty; the present
-    // system rebuilds it once for all changes in the frame.
-    [on_change(BodyInput)]
-    def OnBodyInput(value : BodyInput) {
-        entity.camera.dirty := true
-    }
-
-    [on_change(CameraInput)]
-    def OnCameraInput(value : CameraInput) {
-        entity.camera.dirty := true
-    }
-
-    [on_change(Transform)]
-    def OnTransform(value : Transform) {
-        entity.camera.dirty := true
-    }
 }
 
 let private MAX_PITCH = radians(89.0f)
@@ -132,8 +109,8 @@ def public ReleaseMouse() {
     SetMouseCaptured(false)
 }
 
-//! Writes the keyboard and mouse into the player's body and camera command components. The
-//! script reactions then mark the camera dirty; nothing here touches the camera itself.
+//! Writes the keyboard and mouse into the player's body and camera command components.
+//! Nothing here touches the camera itself.
 [system(phase = "input")]
 def ReadPlayerInput(p : PlayerScript; var input : BodyInput; var look : CameraInput) {
     g_mouse_captured = SetMouseCaptured(true)
@@ -159,18 +136,14 @@ def ReadPlayerInput(p : PlayerScript; var input : BodyInput; var look : CameraIn
     look.pitch = pitch
 }
 
-//! Rebuilds the game camera from the body pose and the view pitch. Runs only when a reaction
-//! marked it dirty, so idle frames do not touch the camera.
+//! Rebuilds the game camera from the body pose and the view pitch. Cheap enough to run every
+//! present frame: one player query and one camera query, and a write of the same value is not
+//! a change.
 [system(phase = "present")]
-def UpdatePlayerCamera(p : PlayerScript; var camera_state : PlayerCamera; body : CharacterBody;
-                       transform : Transform) {
-    if (!camera_state.dirty) {
-        return
-    }
+def UpdatePlayerCamera(p : PlayerScript; look : CameraInput; body : CharacterBody; transform : Transform) {
     if (body.handle == 0ul || !Physics::IsCharacterAlive(body.handle)) {
         return
     }
-    let look = EcsGet(p.entity.eid, type<CameraInput>)
     let q_yaw = quat_from_unit_vec_ang(WORLD_UP, YawFromRotation(transform.rotation))
     let q_pitch = quat_from_unit_vec_ang(RIGHT, look.pitch)
     let view = normalize(quat_mul(q_yaw, q_pitch))
@@ -184,5 +157,4 @@ def UpdatePlayerCamera(p : PlayerScript; var camera_state : PlayerCamera; body :
         cam_transform.position = eye
         cam_transform.rotation = view
     }
-    camera_state.dirty := false
 }

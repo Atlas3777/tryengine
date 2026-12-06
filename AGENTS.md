@@ -247,9 +247,9 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   `ScriptSystemConfig::post_background`. Пока идёт компиляция, `ScriptSystem::IsReady()` ложно,
   и вызовы скриптов отклоняются: компилятор daScript не потокобезопасен. Экран
   загрузки/ошибки рисует C++ (ImGui в редакторе, fallback `UiPass` с точками в игре), а не
-  скрипт. Оверлею `UiPass` нужен базовый материал UI: в игре его грузит boot-запрос уже
-  после компиляции, поэтому на время JIT окно пустое, а ошибка компиляции остаётся только
-  в `logs/`. Первая неудачная загрузка запирает скрипты
+  скрипт. Оверлею `UiPass` нужен базовый материал UI: в игре его приносит boot-запрос
+  бандла после компиляции, поэтому на время JIT окно пустое, а ошибка компиляции остаётся
+  только в `logs/`. Первая неудачная загрузка запирает скрипты
   (`ScriptStatus::Failed`), но процесс
   не перезапускается: оверлей редактора и F5 зовут `RetryMainScriptAsync`, который читает
   файлы заново. Неудачная перезагрузка оставляет старое поколение рабочим, но
@@ -290,8 +290,8 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   `Ui`, `Physics::g_physics_attached`); `Scene::active_scene` и `scene_context`; снимок Play
   (`g_saved_world`/`g_saved_chunks`/`g_saved_scene`/`g_saved_selected_eid` в `PlayMode.das`); `is_playing`,
   `is_paused`, `selected_eid`. Игровое состояние — поля `[Script] PlayerScript` и
-  компоненты `Health`/`BodyInput`/`CameraInput`/`PlayerCamera`: это ECS, его переносит
-  `LiveEcs`, а не `@live`.
+  компоненты `Health`/`BodyInput`/`CameraInput`: это ECS, его переносит `LiveEcs`, а не
+  `@live`.
   Тег клока — индекс в массиве `clocks`, поэтому
   восстанавливать его без массива нельзя: слот укажет в чужой клок. `active_scene`
   специально НЕ перезахватывает ресурсы: держания прошлого поколения не освобождались, и
@@ -354,8 +354,8 @@ transform pass, префабы, сцены, undo). Гейт компиляции
     `ModelRender`, `MeshScale`, `Camera`, `PointLight`, `EditorCameraTag`; физика — в
     `Physics.das` (`RigidBody`, коллайдеры, `CharacterController`, `ConstantForce`,
     runtime `PhysicsBody`/`CharacterBody`). Компоненты игры — `game/scripts/gameplay`:
-    `Health`, `CameraInput` и `PlayerCamera` (`Player.das`, transient), `BodyInput`
-    (`Body.das`, transient), поля `[Script] PlayerScript`.
+    `Health` и transient `CameraInput` (`Player.das`), transient `BodyInput` (`Body.das`),
+    поля `[Script] PlayerScript`.
   - Проход преобразований — `tryengine/ecs/TransformSystem` обходит `ChildOf` от корней
     (`ParentOf(eid) == ECS_NULL_ENTITY` или родитель без `Transform`), родитель всегда
     компонируется раньше ребёнка. `UpdateWorldTransformsFor(eid)` — то же для поддерева.
@@ -396,13 +396,14 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   узлы: `Screen` подмешивает в id номер слоя.
   Новые стили и цвета добавляются в тему, а не в разметку.
 - Поток игры живёт в `Game.das`: `GameStart` регистрирует время, привязывает физику к
-  `game_world_clock`, ставит тему и запускает один boot-запрос бандла `game` (+ базовый
-  материал UI); callback применяет `Scene::Load("new_scene.scene")` и зовёт
-  `ScreenHud::Show()`. Сцен не переключаем: меню и `RequestScene` удалены. `GameUpdate`
-  сначала ждёт загрузчик, затем зовёт `RunSystems("input")` → `RunSystems("fixed")` →
-  `RunSystems("present")`; пауза и экран над HUD отпускают мышь и фазы не запускают.
-  `GameUiFrame` после кадра UI делает `ecs_barrier`, поэтому события экранов доходят до
-  скрипта даже на паузе и при открытом магазине.
+  `game_world_clock`, ставит тему и запускает один boot-запрос бандла `game`; callback
+  применяет `Scene::Load("new_scene.scene")` и зовёт `ScreenHud::Show()`. Сцен не
+  переключаем: меню и `RequestScene` удалены. `GameUpdate` сначала ждёт загрузчик, затем
+  зовёт `RunSystems("input")` → `RunSystems("update")` → `RunSystems("present")`; пауза и
+  экран над HUD отпускают мышь и фазы не запускают. Фазы — кадровые: фиксированный шаг
+  живёт внутри `PhysicsWorld::Step`, а не в ECS. `GameUiFrame` после кадра UI делает
+  `ecs_barrier`, поэтому события экранов доходят до скрипта даже на паузе и при открытом
+  магазине.
 - UI не часть `GameUpdate`: `[export] GameUiFrame()` (`game/scripts/Game.das`) вызывает и
   `game_client`, и редактор. UI живёт на своём клоке (`game_ui_clock`/внутренний UiClock),
   поэтому пауза `game_world_clock` его не останавливает — это нужно меню паузы игры.
@@ -421,8 +422,9 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   SDF-атлас в `FontBinary`. Шрифт объявляется в бандле `game` (`assets` с `path`), а стиль
   ссылается на него ключом: `UiStyle(font = "ui/body.ttf")`; без ключа в стиле шрифт не
   грузится. UI резолвит ключ через `tryengine/content/Catalog` (C++, один на процесс).
-  Базовый материал UI фиксирован (`UiConfig.material_path`), грузится boot-запросом
-  (`AddResource`); см. `game/assets/fonts/README.md`.
+  Базовый материал UI — обычный ассет бандла `game` (`ui/ui.mat`); `UiConfig.material_key`
+  — его ключ каталога, и загрузчик ставит материал в очередь вместе с остальными ассетами.
+  См. `game/assets/fonts/README.md`.
 - Текстуры игрового UI: экран называет виртуальный путь —
   `Ui::ImageTexture("##logo", Catalog::Texture("ui/logo.png"), size)`. Бандл
   (`game/bundles/game.bundle`) хранит `ключ -> path`; `TextureImporter`
@@ -466,10 +468,11 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   `game`; `OnWorldLoaded` применяет сцену и показывает HUD. У игры нет ни флага готовности,
   ни запроса сцены: «загружаемся» — это `Loader::IsActive()`. `GameUpdate` зовёт
   `RunSystems("input")` (`ReadPlayerInput`: клавиатура/мышь -> `BodyInput`/`CameraInput`),
-  `RunSystems("fixed")` (`ControlBody`: `BodyInput` -> Jolt) и `RunSystems("present")`
-  (`UpdatePlayerCamera`: грязный `PlayerCamera` -> камера), если игра не на паузе и сверху
-  HUD. Реакции `[on_change]` в `PlayerScript` ставят `PlayerCamera.dirty` при изменении
-  ввода, позы или pitch. Ни загрузчик, ни `Scene::Load`/`Prefab::Spawn` не читают диск.
+  `RunSystems("update")` (`ControlBody`: `BodyInput` -> Jolt) и `RunSystems("present")`
+  (`UpdatePlayerCamera`: тело и pitch -> камера, каждый кадр), если игра не на паузе и
+  сверху HUD. Камера не держит dirty-флаг: запись того же значения не считается
+  изменением, а лишний компонент и `[on_change]` только добавляли boilerplate. Ни
+  загрузчик, ни `Scene::Load`/`Prefab::Spawn` не читают диск.
   После горячей перезагрузки координатор (`editor/daslang/core/ReloadSession.das`) зовёт
   `Game::RestoreUi`: игра перечитывает бандлы и заново показывает HUD, мир, сцена и поля
   `PlayerScript` уже восстановлены движком.
@@ -488,11 +491,11 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   тот же путь; `PlayMode.BeginPlay` зовёт `ReloadLooseBundles()` (C++ разбирает
   `game/bundles/*.bundle`), `EndPlay` делает `Loader::Abort`, а задача `Load` завершается
   по своему поколению. Запрос типизирован (`AddBundle(name)`; редакторская форма —
-  `AddDocument(kind, id)`), а `AddResource(kind, id)` добавляет уже адресованный ресурс
-  (базовый материал UI: `ResolveAssetPath(UiMaterialPath())`). Четыре ресурсных вида
-  (mesh/material/texture/font) обслуживает одна таблица операций в Loader: «где
-  запрашивается текстура» — одно место. Callback не получает таблицы: после `Ready` каталог
-  уже виден, а документы лежат в `AssetCache`. `Content::Dependencies` несёт
+  `AddDocument(kind, id)`); отдельной формы `AddResource` нет: всё, что нужно игре,
+  приходит из каталога бандла. Четыре ресурсных вида (mesh/material/texture/font)
+  обслуживает одна таблица операций в Loader: «где запрашивается текстура» — одно место.
+  Callback не получает таблицы: после `Ready` каталог уже виден, а документы лежат в
+  `AssetCache`. `Content::Dependencies` несёт
   prefabs/meshes/materials/textures/fonts. Рантайм берёт ссылки только через `Hold*` (refcount без I/O):
   сцена, префаб и UI не могут начать чтение с диска — это делает только Loader.
 - Камера — часть сцены: `test.scene` содержит свою `Camera`, игровой код её двигает, а не

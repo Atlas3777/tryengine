@@ -16,16 +16,16 @@ namespace tryengine::graphics {
 
 class VulkanDevice;
 
-//! Authored base material of the UI shader. The material is fixed for the whole UI: texture and
-//! font materials are derived from it at runtime (same shader, different `albedo_map`), so no
-//! bundle entry is needed for it. The game's boot request loads it by this path:
-//! `request.AddAsset("material", UiMaterialPath())`.
-inline constexpr const char* kUiMaterialPath = "game/data/materials/ui.mat";
+//! Catalog key of the UI shader's base material. The material is fixed for the whole UI:
+//! texture and font materials are derived from it at runtime (same shader, different
+//! `albedo_map`). It is a normal asset of the game bundle, addressed by key like every other
+//! UI asset.
+inline constexpr const char* kUiMaterialKey = "ui/ui.mat";
 
-//! UI configuration. The base material path is the only engine-owned asset; fonts, textures
-//! and custom materials come from screen bundles and are resolved by the UI script.
+//! UI configuration. The base material is a bundle asset like fonts and textures; this key
+//! only tells the UI which catalog entry to poll.
 struct UiConfig {
-    eastl::string material_path = kUiMaterialPath;
+    eastl::string material_key = kUiMaterialKey;
 };
 
 //! Frame constants of the UI shader, pushed once per draw. Mirrored in Ui.slang.
@@ -77,9 +77,9 @@ public:
     [[nodiscard]] bool IsReady() const;
     [[nodiscard]] Material* GetMaterial() const;
 
-    //! Authored path of the base material; diagnostics only.
-    [[nodiscard]] const eastl::string& MaterialPath() const {
-        return config_.material_path;
+    //! Catalog key of the base material; diagnostics only.
+    [[nodiscard]] const eastl::string& MaterialKey() const {
+        return config_.material_key;
     }
 
     //! Material that draws `texture_guid` through the UI shader: the same shader and pipeline as
@@ -108,8 +108,8 @@ public:
     //! Width and line height of one line of UTF-8 text; zero while the font is not resident.
     [[nodiscard]] das::float2 Measure(const char* utf8, float px, uint64_t font_id) const;
 
-    //! Overlay text has no font when the boot request has not run yet; the fallback draws only
-    //! its dots then. Kept as an overload so the pass does not special-case it.
+    //! Overlay text has no font before the bundle has loaded; the fallback draws only its dots
+    //! then. Kept as an overload so the pass does not special-case it.
     [[nodiscard]] das::float2 Measure(const char* utf8, float px) const {
         (void) utf8;
         (void) px;

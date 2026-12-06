@@ -8,6 +8,7 @@ options relaxed_assign = false
 //! build's own half (dependencies, hoisting, nested prefabs) is only reachable through a
 //! packed build, so it is not covered here.
 
+require daslib/fio
 require tryeditor/panels/build/BundleWindow
 
 let kUiBundle = "version: u32 = 1\nname: string = \"ui\"\nassets: AssetRef[] = [\n\t\{\n\t\tkey: string = \"ui/body.ttf\"\n\t\tpath: string = \"game/assets/fonts/body.ttf\"\n\t\}\n\t\{\n\t\tkey: string = \"ui/ui.mat\"\n\t\tpath: string = \"game/data/materials/ui.mat\"\n\t\}\n]\n"
@@ -88,6 +89,29 @@ def private CheckParse() {
     }
 }
 
+// The game bundle is the runtime input: if the UI material leaves it, the UI has nothing to
+// draw and no boot request may add it behind the bundle's back.
+def private CheckGameBundle() {
+    let text = fread("game/bundles/game.bundle")
+    Check(!empty(text), "game/bundles/game.bundle is readable")
+
+    var error = ""
+    let doc <- BundleWindow::ParseBundleDocument(text, error)
+    Check(empty(error), "the game bundle parses ({error})")
+    if (!empty(error)) {
+        return
+    }
+    Check(doc.name == "game", "the game bundle is named game")
+
+    var has_ui_material = false
+    for (asset in doc.assets) {
+        if (asset.key == "ui/ui.mat") {
+            has_ui_material = true
+        }
+    }
+    Check(has_ui_material, "the game bundle carries the UI material")
+}
+
 def private CheckReject() {
     Rejects("", "an empty document is rejected")
     Rejects("name: string = \"x\"\n", "a document without version is rejected")
@@ -151,6 +175,7 @@ def main() : int {
     CheckKinds()
     CheckDefaultKeys()
     CheckParse()
+    CheckGameBundle()
 
     CheckReject()
     CheckRoundTrip()

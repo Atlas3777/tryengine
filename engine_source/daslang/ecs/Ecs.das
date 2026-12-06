@@ -2011,7 +2011,8 @@ def private SystemNames(spec : string) : array<string> {
 }
 
 def public RunSystems(phase : string) {
-    //! Runs systems of one phase in phase -> after/before -> declaration order.
+    //! Runs systems of one phase in phase -> after/before -> declaration order. The phase is a
+    //! label only; cadence is the caller's business.
     var idxs : array<int>
     var phaseNames : table<string; bool>
     for (i in range(length(g_systems))) {
@@ -2079,8 +2080,10 @@ def public RunSystems(phase : string) {
 }
 
 def public RunFrameSystems() {
-    //! Canonical phase order. The host can call one phase explicitly instead.
-    for (phase in ["load", "fixed", "update", "present"]) {
+    //! Canonical per-frame order. The host can call one phase explicitly instead. A phase is
+    //! a label, not a cadence: `RunSystems("fixed")` would still run once per frame. The fixed
+    //! simulation step lives in `PhysicsWorld::Step`.
+    for (phase in ["load", "input", "update", "present"]) {
         RunSystems(phase)
     }
 }

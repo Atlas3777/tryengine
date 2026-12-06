@@ -103,10 +103,10 @@ void UiPass::Collect(CollectContext& ctx) {
         // missing base material an error. Before Edit/Play this is the normal idle state.
         if (!warned_missing_material_) {
             warned_missing_material_ = true;
-            LogError(
-                LogCategory::Graphics,
-                "UiPass: UI commands were produced but base material '{}' is not loaded; the boot request must add it",
-                ui->MaterialPath().c_str());
+            LogError(LogCategory::Graphics,
+                     "UiPass: UI commands were produced but base material '{}' is not loaded; the bundle that declares "
+                     "it must be loaded",
+                     ui->MaterialKey().c_str());
         }
         return;
     }

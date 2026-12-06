@@ -86,4 +86,5 @@
   `assets`. Загрузчик ждёт шрифт как отдельный resource job в фазе Resources; Loader —
   `FontLoader` в graphics, тип `Font` в `ResourceManager`. `UiSystem` шрифт не запрашивает:
   его приносит бандл экрана (обычно общий `ui`), а `UiSystem::FontMaterial` только вяжет
-  атлас к готовому `Font`. Базовый материал UI грузится boot-запросом `AddResource`.
+  атлас к готовому `Font`. Базовый материал UI объявлен ассетом бандла (`ui/ui.mat`) и
+  приезжает тем же каталогом.

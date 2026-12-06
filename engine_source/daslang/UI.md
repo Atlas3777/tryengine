@@ -16,7 +16,7 @@ Retained UI на daslang: узлы (виджеты) живут между кад
 | Составные виджеты игры | `game/scripts/ui/UiWidgets.das` | повторяющиеся пары/группы виджетов: `StatRow`, `MeterRow` |
 | Экраны игры | `game/scripts/screens/Screen*.das` | по файлу на экран (`hud`, `pause`, `shop`): `Draw()`, «что и где стоит» |
 | Навигация | `game/scripts/core/GameScreens.das` | стек `ScreenRef` и политика поверх него (никогда не пустой) |
-| Состояние игрока | `game/scripts/gameplay/Player.das` | поля `[Script] PlayerScript`, `Health`, `BodyInput`, `CameraInput`, `PlayerCamera`; экраны берут handle обычным `query()` |
+| Состояние игрока | `game/scripts/gameplay/Player.das` | поля `[Script] PlayerScript`, `Health`, `BodyInput`, `CameraInput`; экраны берут handle обычным `query()` |
 | Поток игры и boot | `game/scripts/Game.das` | один boot-запрос, `Scene::Load`, последовательность систем в `GameUpdate` |
 | Биндинги | `engine_source/graphics/src/Module_Ui.cpp` | измерение текста, размер окна, таблица строк кадра |
 | Проход | `engine_source/graphics/src/UiPass.cpp` | вершины, батчи, scissor, блендинг, SDF-текст |
@@ -315,9 +315,10 @@ assets: AssetRef[] = [
 
 `UiSystem::FontMaterial(font_id)` строит материал текста из базового шейдера и атласа
 шрифта; `TextureMaterial` — то же для картинки. Базовый материал UI фиксирован
-(`UiConfig.material_path`), грузится boot-запросом как ресурс и не перечисляется в бандле.
-Каталог живёт в C++ и один на процесс; ребёнок перекрывает ключ родителя, а несвязанные
-бандлы с одним ключом дают ошибку и требуют скоупа (`hud::ui/logo.png`).
+(`UiConfig.material_key`) и объявлен обычным ассетом бандла `game` (`ui/ui.mat`); загрузчик
+ставит его в очередь по каталогу, отдельного `AddResource` нет. Каталог живёт в C++ и один
+на процесс; ребёнок перекрывает ключ родителя, а несвязанные бандлы с одним ключом дают
+ошибку и требуют скоупа (`hud::ui/logo.png`).
 
 ## Свои виджеты
 
@@ -393,9 +394,9 @@ HUD, а `ScreenHud` — на pause/shop, поэтому набор экрано�
   над замороженной сценой;
 - в Edit игра не запущена: пустой кадр, без экранов.
 
-`GameStart` ставит тему и привязку физики и запускает один boot-запрос бандла `game`
-(+ базовый материал UI); по callback игра применяет
-`Scene::Load("new_scene.scene")` и показывает HUD. Сцен не переключаем, отдельного
+`GameStart` ставит тему и привязку физики и запускает один boot-запрос бандла `game`;
+по callback игра применяет `Scene::Load("new_scene.scene")` и показывает HUD. Сцен не
+переключаем, отдельного
 `GameUi.das` нет: `GameUiFrame` синхронизирует слой паузы с флагом клока и рисует стек.
 
 `GameUiFrame`/`Ui::Frame` не должны зависеть от состояния загрузчика или мира: их зовут и до

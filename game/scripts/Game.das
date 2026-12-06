@@ -4,10 +4,10 @@ options rtti = true
 
 module Game shared public
 
-//! The game: one bundle, one boot load and three system phases per frame:
-//! `input` (keyboard/mouse -> components), `fixed` (body command -> Jolt) and `present`
-//! (dirty camera). `GameUpdate` does not call gameplay methods; the systems and the script
-//! reactions do.
+//! The game: one bundle, one boot load and three per-frame system phases:
+//! `input` (keyboard/mouse -> components), `update` (body command -> Jolt) and `present`
+//! (camera). The fixed simulation step lives inside `PhysicsWorld::Step`; there is no fixed
+//! ECS phase. `GameUpdate` does not call gameplay methods; the systems do.
 
 require tryengine/core/AsyncTaskManager
 require tryengine/content/Loader
@@ -20,7 +20,6 @@ require tryengine/physics/Physics
 require tryengine/render/Render
 require tryengine/ui/Ui
 require tryengine/world/Scene
-require tryResources
 require tryUi
 require trygame/core/GameScreens
 require trygame/core/GameTime public
@@ -29,7 +28,9 @@ require trygame/gameplay/Player
 require trygame/screens/ScreenHud
 require trygame/ui/UiTheme
 
-let private kGameBundle : string = "game"
+// Bundle name, not a file name: the build input is game/bundles/game.bundle, the built
+// artifact is game.pak, and the catalog addresses a bundle by this name.
+let private kGameBundleName : string = "game"
 let private kSceneKey : string = "new_scene.scene"
 
 def private StartLoad(on_loaded : LoaderCallback) {
@@ -37,10 +38,7 @@ def private StartLoad(on_loaded : LoaderCallback) {
         Loader::Abort()
     }
     var request <- LoaderRequest()
-    request.AddBundle(kGameBundle)
-    // The base UI material is engine-owned: its path is a C++ constant, resolved to the uid
-    // from the pak path table, so it is added as a ready resource instead of a document.
-    request.AddResource("material", ResolveAssetPath(UiMaterialPath()))
+    request.AddBundle(kGameBundleName)
     StartTask(Loader::Load(request, on_loaded))
 }
 
@@ -103,6 +101,6 @@ def GameUpdate() {
         return
     }
     Ecs::RunSystems("input")
-    Ecs::RunSystems("fixed")
+    Ecs::RunSystems("update")
     Ecs::RunSystems("present")
 }

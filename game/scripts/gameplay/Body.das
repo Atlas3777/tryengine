@@ -37,8 +37,9 @@ def public YawFromRotation(q : float4) : float {
 }
 
 //! Applies every body's command to its character. Forward/right are local to the body's
-//! facing, so an input source never computes world directions.
-[system(phase = "fixed")]
+//! facing, so an input source never computes world directions. This is a per-frame command:
+//! `PhysicsWorld::Step` is the fixed loop and consumes the current input on every substep.
+[system(phase = "update")]
 def ControlBody(var transform : Transform; var input : BodyInput; body : CharacterBody) {
     if (body.handle == 0ul || !Physics::IsCharacterAlive(body.handle)) {
         return

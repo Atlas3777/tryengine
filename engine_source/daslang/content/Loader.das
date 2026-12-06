@@ -11,9 +11,9 @@ module Loader shared public
 //! the visible catalog lists, collects mesh/material/prefab dependencies and waits for the
 //! resources.
 //!
-//! The request has no paths: a bundle is named, a document is a uid the catalog produced. The
-//! only path-addressed entry is `AddDocument`, which the editor fills after it resolves a file
-//! dialog path; the game never calls it, because the game has no loose documents.
+//! The request has no paths: a bundle is named and a document is a uid. `AddDocument` is the
+//! editor's form: it fills the uid after resolving a file-dialog path; the game never calls it,
+//! because the game has no loose documents.
 //!
 //! Every document kind is served by `tryengine/content/AssetCache`; the kind modules own their public
 //! `Request`/`Advance`/`Cancel`, and this module names them explicitly. There is no registry
@@ -58,14 +58,6 @@ enum public LoadPhase {
 //! synchronous hits inside it. No alias table is handed out: names live in the catalog.
 typedef public LoaderCallback = function<() : void>
 
-// One already-addressed resource (mesh/material/texture/font). Content dependencies are
-// collected automatically; this is for engine-owned ids that no document names, such as the
-// fixed UI material.
-struct public LoaderResourceRequest {
-    kind : string
-    id : uint64
-}
-
 // One already-addressed document. The editor resolves a file path to its uid first; the game
 // lets a bundle fill the queue from its catalog.
 struct public LoaderDocumentRequest {
@@ -77,7 +69,6 @@ struct public LoaderDocumentRequest {
 struct public LoaderRequest {
     bundles : array<string>
     documents : array<LoaderDocumentRequest>
-    resources : array<LoaderResourceRequest>
 
     def static AddBundle(var self : LoaderRequest; name : string) {
         self.bundles |> push(name)
@@ -87,10 +78,6 @@ struct public LoaderRequest {
     //! The game never calls this; a bundled document comes from the catalog.
     def static AddDocument(var self : LoaderRequest; kind : string; id : uint64) {
         self.documents |> push(LoaderDocumentRequest(kind = kind, id = id))
-    }
-
-    def static AddResource(var self : LoaderRequest; kind : string; id : uint64) {
-        self.resources |> push(LoaderResourceRequest(kind = kind, id = id))
     }
 }
 
@@ -542,28 +529,6 @@ def private Begin(var request : LoaderRequest; on_loaded : LoaderCallback) : boo
             Fail("document '{document.kind}' {document.id:d} is not readable")
             return false
         }
-    }
-
-    for (resource in request.resources) {
-        // Map the name inline: an enum passed as `var out` does not write back in this
-        // daslang version (checked with a minimal probe), so a helper would leave the
-        // default Mesh and request a material as a mesh.
-        var kind = ResourceJobKind.Mesh
-        if (resource.kind == "material") {
-            kind = ResourceJobKind.Material
-        } elif (resource.kind == "texture") {
-            kind = ResourceJobKind.Texture
-        } elif (resource.kind == "font") {
-            kind = ResourceJobKind.Font
-        } elif (resource.kind != "mesh") {
-            Fail("resource of unknown kind '{resource.kind}'")
-            return false
-        }
-        if (resource.id == 0ul) {
-            Fail("resource of kind '{resource.kind}' has id 0")
-            return false
-        }
-        AddResourceJob(kind, resource.id, "request")
     }
 
     g_phase = NextPhase(LoadPhase.Idle)

@@ -206,7 +206,7 @@ def AutoSystem(eid : Ecs::Entity; var h : Health; g : AutoScript; p : ChildOf__P
     h.hp := h.hp + 1
 }
 
-[system(phase = "fixed", reads = "Transform", writes = "Health")]
+[system(phase = "update", reads = "Transform", writes = "Health")]
 def Sense() {
     // System body would call query() $(eid : Entity; t : Transform; h : Health) { ... }.
 }

@@ -33,9 +33,9 @@ void UiSystem::Tick() {
 void UiSystem::PollMaterial() {
     if (material_id_ == 0) {
         const auto& registry = resource_manager_.GetAssetRegistry();
-        const auto resolved = registry.ResolveRef(config_.material_path);
+        const auto resolved = registry.ResolveCatalog(config_.material_key, "material");
         if (!resolved.has_value() || *resolved == 0)
-            return;  // registry may still be scanning at startup; retried next frame
+            return;  // the bundle may not be mounted yet; retried next frame
         material_id_ = *resolved;
     }
 
@@ -59,7 +59,7 @@ void UiSystem::PollMaterial() {
     }
     if (resource_manager_.IsFailed<Material>(material_id_) && !material_failed_logged_) {
         material_failed_logged_ = true;
-        LogError("UI material '{}' failed to load", config_.material_path.c_str());
+        LogError("UI material '{}' failed to load", config_.material_key.c_str());
     }
 }
 

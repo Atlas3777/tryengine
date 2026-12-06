@@ -958,7 +958,7 @@ struct ThreatDetected {
     distance : float  = 0.0
 }
 
-[system(phase = .fixed)]
+[system(phase = .update)]
 def SenseThreats(eid : Entity; t : Transform) {
     let d = NearestEnemy(t.position)
     if (d.distance < 6.0) {
@@ -1087,14 +1087,14 @@ pair-колбэки. `[on_change]` для non-POD и `[on_add]`/`[on_remove]` п
 wrapper. Аннотация задаёт фазу, `after`/`before` и декларацию доступа.
 
 ```das
-[system(phase = "fixed", reads = "Transform,ChildOf")]
+[system(phase = "update", reads = "Transform,ChildOf")]
 def FollowParents() {
     query() $(eid : Entity; t : Transform; childOf : Pair(type<ChildOf>)) {
         // t.position := ParentPosition(childOf.target)
     }
 }
 
-[system(phase = "fixed")]
+[system(phase = "update")]
 def InputInteract() {
     if (!clicked()) { return }
     let hit = Raycast(mouse_ray())
@@ -1107,7 +1107,7 @@ def InputInteract() {
 * `[system(phase = "...", after = "A,B", before = "C", reads = "...", writes = "...")]`;
   имя для `after`/`before` — имя функции.
 * `RunSystems(phase)` — порядок `фаза → after/before → объявление`; `RunFrameSystems()` —
-  канонические фазы `load`, `fixed`, `update`, `present`.
+  канонические кадровые фазы `load`, `input`, `update`, `present`.
 * `after`/`before` разрешаются только внутри одной фазы; неизвестное имя или цикл — паника.
 * Декларация `reads`/`writes` валидируется и генерирует строки `<System>Reads/Writes`;
   hashes и планировщик по ним — следующий шаг.
@@ -1118,7 +1118,7 @@ def InputInteract() {
   `value`). Пример:
 
 ```das
-[system(phase = "fixed", reads = "Transform,Health", writes = "Health")]
+[system(phase = "update", reads = "Transform,Health", writes = "Health")]
 def GuardPatrol(eid : Entity; var t : Transform; var h : Health; g : Guard; p : ChildOf__Pair) {
     // t и h — ссылки на колонки, p.target/p.value — пара
 }
@@ -1151,8 +1151,9 @@ query() $(eid : EntityId; physicsBody : PhysicsBody) {
 
 ### 6.2 Фазы и барьеры
 
-* Фазы: `.load`, `.fixed` (фиксированный шаг, вся игровая логика и предсказание),
-  `.update` (переменный dt, визуал), `.present`.
+* Фазы — метки для `RunSystems`, а не каденция: `.fixed` не запускает фиксированный шаг.
+  Кадровые фазы: `.load`, `.input`, `.update`, `.present`; фиксированный шаг живёт в
+  `PhysicsWorld::Step`, который сам делает нужное число подшагов из кадрового dt.
 * Барьер в конце каждой системы: применить структурные команды, доставить события.
   Следующая система видит созданное; итератор текущей не инвалидируется.
 * `query()` сам делает `ecs_begin_pass()` / `ecs_end_pass()` / `ecs_barrier()`; внутри
@@ -1379,7 +1380,7 @@ struct Weapon {
 // ---------------------------------------------------------------- systems
 
 // Один луч на кадр, адресное событие попавшей сущности.
-[system(phase = .fixed)]
+[system(phase = .update)]
 def InputInteract() {
     if (!clicked()) { return }
     let hit = Raycast(mouse_ray())
@@ -1389,7 +1390,7 @@ def InputInteract() {
 }
 
 // Сенсор: аргументы функции — запрос; никакой обёртки-вызова.
-[system(phase = .fixed, reads = "Transform")]
+[system(phase = .update, reads = "Transform")]
 def FollowParents() {
     query() $(eid : Entity; t : Transform; childOf : Pair(type<ChildOf>)) {
         // t.position := ParentPosition(childOf.target)
