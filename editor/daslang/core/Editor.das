@@ -57,6 +57,9 @@ def private OnSceneLoaded(name : string; path : string; empty : bool) {
     AnimationPreview::Reset()
     selected_eid = INVALID_ENTITY_ID
     UndoRedo::ClearHistory()
+    if (!is_playing) {
+        UndoRedo::MarkSaved()
+    }
 
     let eid = Spawn()
     EcsSet(eid, Tag(value = "EditorCamera"))
@@ -81,6 +84,9 @@ def private OnSceneUnloaded() {
     LogInfo("scene unloaded")
     AnimationPreview::Reset()
     UndoRedo::ClearHistory()
+    if (!is_playing) {
+        UndoRedo::MarkSaved()
+    }
     selected_eid = INVALID_ENTITY_ID
 
     var ids : array<EntityId>

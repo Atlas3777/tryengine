@@ -135,32 +135,71 @@ inline void ApplyMaterialParams(const MaterialConfig& config, Material& material
     }
 }
 
-// Live-правка из редактора: конфиг применяется к уже загруженному материалу, GPU-ресурсы
-// не пересоздаются. Текстуры перепривязываются только если они уже лежат в кеше.
-inline bool ApplyMaterialConfigLive(resources::ResourceManager& rm, uint64_t material_guid,
-                                    const MaterialConfig& config) {
-    Material* material = rm.GetPointerExplicit<Material>(material_guid);
-    if (!material)
-        return false;
-
-    ApplyMaterialParams(config, *material);
-
-    for (const resources::ConfigField& field : config.textures.fields) {
-        if (!material_detail::HasTextureBinding(material->shader->reflection, field.name))
-            continue;
-
-        uint64_t texture_id = 0;
-        if (!material_detail::GetTextureId(field.value, texture_id) || texture_id == 0)
-            continue;
-
-        auto texture = rm.Get<TextureSampler>(texture_id);
-        if (!texture.has_value() || !texture->IsReady()) {
-            LogWarn("Material '{}': texture '{}' is not loaded yet, live rebind skipped", config.name.c_str(),
-                    field.name.c_str());
-            continue;
-        }
-        material->SetTexture(field.name, *texture);
+inline bool IsMaterialParamTypeCompatible(ShaderParamType type, eastl::string_view config_type) {
+    switch (type) {
+        case ShaderParamType::Float:
+            return config_type == "f32";
+        case ShaderParamType::Int:
+            return config_type == "i32" || config_type == "u32";
+        case ShaderParamType::Vec2:
+            return config_type == "f32x2";
+        case ShaderParamType::Vec3:
+            return config_type == "f32x3";
+        case ShaderParamType::Vec4:
+            return config_type == "f32x4";
+        case ShaderParamType::Mat3:
+            return config_type == "f32m3x3" || config_type == "f32m3x4";
+        case ShaderParamType::Mat4:
+            return config_type == "f32m4x4";
     }
+    return false;
+}
+
+// Live-правка одного uniform-параметра из редактора: байты значения копируются прямо в
+// замапленный UBO, без сборки и разбора ConfigFormat на каждое движение виджета.
+// `config_type` — тип поля из схемы; он сверяется с рефлексией шейдера, чтобы int не попал
+// в float-слот.
+inline bool ApplyMaterialParamLive(resources::ResourceManager& rm, uint64_t material_guid, const char* name,
+                                   const char* config_type, const void* data, uint32_t size) {
+    if (!name || !*name || !config_type || !data)
+        return false;
+    Material* material = rm.GetPointerExplicit<Material>(material_guid);
+    if (!material || !material->shader)
+        return false;
+    const ShaderReflectedParam* param = material_detail::FindUniformParam(material->shader->reflection, name);
+    if (!param) {
+        LogWarn("Material '{}': parameter '{}' is not declared by shader", material_guid, name);
+        return false;
+    }
+    if (!IsMaterialParamTypeCompatible(param->type, config_type) || size > param->size) {
+        LogWarn("Material '{}': parameter '{}' does not accept type '{}'", material_guid, name, config_type);
+        return false;
+    }
+    material->SetParamRaw(RGTagOf(name), data, size);
+    return true;
+}
+
+// Live-правка одной текстуры. id 0 снимает биндинг: UpdateDescriptors подставит дефолтную
+// белую текстуру, как при загрузке материала без этой текстуры.
+inline bool ApplyMaterialTextureLive(resources::ResourceManager& rm, uint64_t material_guid, const char* name,
+                                     uint64_t texture_id) {
+    if (!name || !*name)
+        return false;
+    Material* material = rm.GetPointerExplicit<Material>(material_guid);
+    if (!material || !material->shader)
+        return false;
+    if (!material_detail::HasTextureBinding(material->shader->reflection, name)) {
+        LogWarn("Material '{}': texture '{}' is not declared by shader", material_guid, name);
+        return false;
+    }
+    if (texture_id == 0)
+        return material->ClearTexture(name);
+    auto texture = rm.Get<TextureSampler>(texture_id);
+    if (!texture.has_value() || !texture->IsReady()) {
+        LogWarn("Material '{}': texture '{}' is not loaded yet, live rebind skipped", material_guid, name);
+        return false;
+    }
+    material->SetTexture(name, *texture);
     return true;
 }
 

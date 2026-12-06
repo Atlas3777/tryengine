@@ -37,12 +37,22 @@ var W_STRING : table<string; InputTextState>
 // and applying it inside the walk would move the entity's row under the loop.
 var private g_pending_remove : string = ""
 
+// Component headers are tree nodes drawn in a loop, so their state is per component rather
+// than the single auto-declared widget state: one node per component, one `same_line` and
+// one separator on the header row.
+var private g_component_nodes : table<string; TreeNodeState>
+var private g_component_same_line : table<string; EmptyMarkerState>
+var private g_component_separator : table<string; EmptyMarkerState>
+
 // Last entity the panel drew, so per-entity widget state is dropped when the selection moves.
 var last_selected_eid : EntityId = INVALID_ENTITY_ID
 
 def clear_inspector_states() {
     clear(W_BOOL)
     clear(W_STRING)
+    clear(g_component_nodes)
+    clear(g_component_same_line)
+    clear(g_component_separator)
     CloseAssetPicker()
 }
 
@@ -54,22 +64,20 @@ def clear_inspector_states() {
 // ---------------------------------------------------------------------
 //! Appearance details that are derived from the mesh artifact, not authored fields: the
 //! vertex attributes a material's shader can rely on, and the mesh's default material. This
-//! is the "what can I put on this mesh" answer in the Inspector; the mesh uid itself is the
-//! authored field above it.
+//! is the "what can I put on this mesh" answer in the Inspector. The mesh path itself is
+//! already the `mesh` asset field above, so it is not repeated here.
 def private DrawMeshInfo(eid : EntityId) {
     var model : ModelRender = ModelRender()
     if (!EcsTryGet(eid, type<ModelRender>, model)) {
         return
     }
     if (model.mesh == 0ul) {
-        text(MDL_NO_MESH, (text = "mesh: (none)"))
         return
     }
     if (GetMeshPointer(model.mesh) == null) {
         text(MDL_ATTRS_LOADING, (text = "mesh attributes: loading..."))
         return
     }
-    text(MDL_MESH, (text = "mesh: {AssetLabel(model.mesh)}"))
     text(MDL_ATTRS, (text = "mesh attributes: {DescribeMeshAttributes(GetMeshAttributeFlags(model.mesh))}"))
     let default_material = MeshDefaultMaterial(model.mesh)
     if (default_material != 0ul) {
@@ -159,13 +167,24 @@ def DrawInspector() {
                 continue
             }
 
-            with_id("{info.name}{Ecs::EcsRaw(selected_eid)}") {
-                collapsing_header(BASIC_CHR, (text = info.name, closable = false, flags = ImGuiTreeNodeFlags.DefaultOpen)) {
-                    if (button(BT_REMOVE_CMP, (text = "Remove component"))) {
-                        g_pending_remove = info.name
-                    }
-                    separator()
+            let key = "{Ecs::EcsRaw(selected_eid)}_{info.name}"
+            with_id(key) {
+                // The removal control belongs on the component header line, not in a row of
+                // its own: a tree node (not `collapsing_header`) leaves the cursor on the
+                // header so the button can be placed at the right edge of that same line.
+                let opened = tree_node_ex(g_component_nodes[key],
+                                          (text = info.name, flags = ImGuiTreeNodeFlags.DefaultOpen))
+                same_line(g_component_same_line[key])
+                assume style = GetStyle()
+                let remove_w = CalcTextSize("Remove").x + style.FramePadding.x * 2.0f
+                SetCursorPosX(GetCursorPosX() + GetContentRegionAvail().x - remove_w)
+                if (button(BT_REMOVE_CMP, (text = "Remove", size = float2(remove_w, 0.0f)))) {
+                    g_pending_remove = info.name
+                }
+                if (opened) {
+                    separator(g_component_separator[key])
                     DrawCatalogComponent(i, selected_eid)
+                    tree_pop()
                 }
             }
         }

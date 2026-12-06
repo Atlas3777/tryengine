@@ -82,9 +82,9 @@ def public OpenAssetPicker(info : AssetFieldInfo; display_name : string; current
 
     var domains : array<StorageDomain>
     domains |> push(AssetDomainOfKind(info.kind))
-    // Materials live in both the game's data root and the editor's tool root; a material
-    // field must offer either.
-    if (info.ext == ".mat") {
+    // Materials and meshes live in both the game's content root and the editor's tool root:
+    // a field must offer either, so a scene can reference `editor/assets/meshes` primitives.
+    if (info.ext == ".mat" || info.ext == ".mesh") {
         domains |> push(StorageDomain.Editor)
     }
     var ext_keys : array<uint64>

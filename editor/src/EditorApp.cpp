@@ -153,6 +153,16 @@ void EditorApp::Run() {
             TRY_PROFILE_SCOPE("Input.PollEvents");
             input.PollEvents();
         }
+        // The window close button is a request, not a verdict: the script can cancel it and
+        // show the unsaved-changes dialog. `CancelQuit` from the script clears the request
+        // SDL just made, so the loop below keeps running until the user picks an option.
+        if (input.IsCloseRequested()) {
+            input.ClearCloseRequest();
+            if (scripts_started_ && script_system.IsReady()) {
+                TRY_PROFILE_SCOPE("Editor.CloseRequest");
+                script_system.InvokeFunctionFast<"EditorCloseRequested">();
+            }
+        }
         {
             TRY_PROFILE_SCOPE("Async.Pull");
             async_file_manager.Pull();

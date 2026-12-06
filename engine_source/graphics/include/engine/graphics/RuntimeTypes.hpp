@@ -633,6 +633,27 @@ struct Material {
             SetTexture(b->binding, std::move(tex));
     }
 
+    //! Drops a live texture binding and rebinds the default white texture. The descriptor
+    //! set is rebuilt through the same retire path as SetTexture: the old set may already be
+    //! referenced by a recorded command buffer.
+    bool ClearTexture(eastl::string_view name) {
+        if (!shader)
+            return false;
+        const auto* b = shader->reflection.FindBinding(name);
+        if (!b)
+            return false;
+        for (size_t i = 0; i < textures.size(); ++i) {
+            if (textures[i].binding != b->binding)
+                continue;
+            for (size_t j = i + 1; j < textures.size(); ++j)
+                textures[j - 1] = textures[j];
+            textures.pop_back();
+            UpdateDescriptors();
+            return true;
+        }
+        return true;
+    }
+
     //! Binds an already-created texture (font atlas, render target) without a resource handle.
     //! Same descriptor path as SetTexture: after FinalizeDescriptors the old set is retired,
     //! because it may already be referenced by a recorded command buffer.

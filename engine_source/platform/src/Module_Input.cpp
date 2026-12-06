@@ -41,6 +41,14 @@ void request_quit(das::Context* ctx) {
         input->RequestQuit();
 }
 
+//! Withdraws a pending quit, including the one SDL made for the window close button. The
+//! editor calls it while its unsaved-changes dialog is up.
+void cancel_quit(das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    if (auto* input = try_ctx->engine.TryGet<InputService>())
+        input->CancelQuit();
+}
+
 bool set_relative_mouse_mode(bool enabled, das::Context* ctx) {
     auto* try_ctx = static_cast<TryengineContext*>(ctx);
     auto* input = try_ctx->engine.TryGet<InputService>();
@@ -85,6 +93,7 @@ public:
                                                 "input_released");
 
         addExtern<DAS_BIND_FUN(request_quit)>(*this, lib, "RequestQuit", SideEffects::accessGlobal, "request_quit");
+        addExtern<DAS_BIND_FUN(cancel_quit)>(*this, lib, "CancelQuit", SideEffects::accessGlobal, "cancel_quit");
         addExtern<DAS_BIND_FUN(set_relative_mouse_mode)>(*this, lib, "set_relative_mouse_mode",
                                                          SideEffects::accessGlobal, "set_relative_mouse_mode");
 

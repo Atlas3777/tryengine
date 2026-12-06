@@ -211,6 +211,11 @@ def public GetScenePath() : string {
     return scene_context.scene_path
 }
 
+//! Stem of the open scene, empty for the untitled scene the editor starts with.
+def public GetSceneName() : string {
+    return scene_context.scene_name
+}
+
 //! Editor play mode: the scene the editor had open before GameStart. `ApplyState` puts
 //! it back and re-requests its resources; the caller restores the world separately.
 def public CaptureState() : SceneState {
@@ -377,8 +382,15 @@ def public SaveCurrentScene() : void {
     await(SaveSceneAsync(scene_context.scene_path))
 }
 
+//! Result of the last `SaveSceneAsync`: the editor clears its unsaved marker only after a
+//! write that actually reached the file.
+var private g_last_save_ok : bool = false
+
+def public LastSaveSucceeded() : bool => g_last_save_ok
+
 [async]
 def public SaveSceneAsync(path : string) : void {
+    g_last_save_ok = false
     let target = ScenePath(path)
     if (empty(target)) {
         LogError("scene has no path; use Save As first")
@@ -392,6 +404,7 @@ def public SaveSceneAsync(path : string) : void {
             if (id != 0ul) {
                 AssetCache::Invalidate(g_values, id)
             }
+            g_last_save_ok = true
             LogInfo("scene saved to '{target}'")
         }
     }

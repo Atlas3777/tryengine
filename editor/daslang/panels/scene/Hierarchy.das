@@ -1,5 +1,8 @@
 options gen2
 options relaxed_assign = false
+// The tree row owns a per-entity context popup: raw ImGui ids are what makes one popup per
+// row possible, the same reason the profiler's row menus use the legacy escape.
+options _allow_imgui_legacy = true
 
 module Hierarchy shared
 
@@ -19,9 +22,20 @@ require tryengine/ecs/EcsMacros
 require tryengine/core/Profiling
 require tryengine/ecs/TransformSystem
 require tryengine/ecs/Types
+require tryengine/world/Prefab
 require tryeditor/panels/scene/UndoRedo
 
 var ENTITY_NODE : TreeNodeState
+
+// Prefab instance roots get a blue label so an authored prefab is visible in the tree
+// without selecting it: `PrefabInstance` is the runtime marker the spawn writes on the root.
+let private kPrefabColor : float4 = float4(0.45f, 0.68f, 1.0f, 1.0f)
+
+// A context-menu action mutates the world (and changes archetypes), so it is deferred until
+// the root query walk below is over; applying it inside `DrawEntityNode` would move the row
+// the query is still reading.
+var private g_context_action : string = ""
+var private g_context_eid : EntityId = INVALID_ENTITY_ID
 
 //! The selection is editor state, not world state: `@live` keeps it on the restored world
 //! (the id is stable there because the world is the same snapshot).
@@ -76,6 +90,89 @@ def SetSelectedEntity(eid : uint64) {
     selected_eid = Ecs::EcsFromRaw(eid)
 }
 
+def private IsEntityEditable(eid : EntityId) : bool {
+    return EcsIsAlive(eid) && !EcsHas(eid, type<EditorCameraTag>) && !UndoRedo::IsSuspended()
+}
+
+def private BeginContextAction(action : string; eid : EntityId) {
+    g_context_action = action
+    g_context_eid = eid
+    CloseCurrentPopup()
+}
+
+//! Runs the action picked in the entity context menu. Called after the hierarchy walk:
+//! delete/paste/duplicate change the archetype the query was iterating.
+def private ApplyContextAction() {
+    if (empty(g_context_action)) {
+        return
+    }
+    let action = g_context_action
+    let eid = g_context_eid
+    g_context_action = ""
+    g_context_eid = INVALID_ENTITY_ID
+
+    if (action == "paste") {
+        let pasted = UndoRedo::PasteClipboard()
+        if (pasted != INVALID_ENTITY_ID) {
+            selected_eid = pasted
+        }
+        return
+    }
+
+    if (!EcsIsAlive(eid)) {
+        return
+    }
+    if (action == "copy") {
+        UndoRedo::CopyEntity(eid)
+    } elif (action == "cut") {
+        if (UndoRedo::CopyEntity(eid) && UndoRedo::DeleteSubtree(eid)) {
+            selected_eid = INVALID_ENTITY_ID
+        }
+    } elif (action == "duplicate") {
+        if (UndoRedo::CopyEntity(eid)) {
+            let pasted = UndoRedo::PasteClipboard()
+            if (pasted != INVALID_ENTITY_ID) {
+                selected_eid = pasted
+            }
+        }
+    } elif (action == "delete") {
+        if (UndoRedo::DeleteSubtree(eid)) {
+            selected_eid = INVALID_ENTITY_ID
+        }
+    }
+}
+
+//! Right-click menu of one hierarchy row. It only records the action; `ApplyContextAction`
+//! runs it after the tree walk, when changing archetypes is safe.
+def private DrawEntityContextMenu(eid : EntityId) {
+    let menu_id = "entity_context"
+    if (IsItemHovered() && IsMouseClicked(ImGuiMouseButton.Right, false)) {
+        selected_eid = eid
+        OpenPopup(menu_id)
+    }
+    if (BeginPopup(menu_id)) {
+        let editable = IsEntityEditable(eid)
+        if (MenuItem("Copy", "Ctrl+C", false, editable)) {
+            BeginContextAction("copy", eid)
+        }
+        if (MenuItem("Cut", "Ctrl+X", false, editable)) {
+            BeginContextAction("cut", eid)
+        }
+        if (MenuItem("Duplicate", "", false, editable)) {
+            BeginContextAction("duplicate", eid)
+        }
+        Separator()
+        if (MenuItem("Paste", "Ctrl+V", false, UndoRedo::HasClipboard() && !UndoRedo::IsSuspended())) {
+            BeginContextAction("paste", eid)
+        }
+        Separator()
+        if (MenuItem("Delete", "Del", false, editable)) {
+            BeginContextAction("delete", eid)
+        }
+        EndPopup()
+    }
+}
+
 [profile]
 def DrawHierarchy() {
     window(BASICS_WIN, (text = "HierarchyDas", closable = false, flags = ImGuiWindowFlags.None)) {
@@ -108,6 +205,8 @@ def DrawHierarchy() {
         // keep the force/scroll request alive for the next frame.
         g_force_open_selection = false
         g_scroll_to_selection = false
+
+        ApplyContextAction()
     }
 }
 
@@ -122,11 +221,17 @@ def DrawEntityNode(eid : EntityId; depth : int) {
         node_label = tag.value
     }
 
-    var children <- ChildrenOf(eid)
-    let has_children = !empty(children)
+    // Only the cheap leaf question is asked while the row is collapsed: `ChildrenOf` builds
+    // and sorts an array per node, and a large subtree is what made expanding a branch hitch.
+    let has_children = HasChildren(eid)
     let is_selected = (eid == selected_eid)
+    let is_prefab = EcsHas(eid, type<PrefabInstance>)
 
-    var flags = ImGuiTreeNodeFlags.OpenOnArrow | ImGuiTreeNodeFlags.SpanAvailWidth
+    // A plain click toggles the node as well as selecting it. `OpenOnArrow` used to swallow
+    // label clicks, so an already-selected branch needed a second click on the arrow; the
+    // auto-reveal of a freshly selected entity then opened it one frame later and looked
+    // like a lag.
+    var flags = ImGuiTreeNodeFlags.SpanAvailWidth
     if (!has_children) {
         flags |= ImGuiTreeNodeFlags.Leaf
     }
@@ -139,11 +244,18 @@ def DrawEntityNode(eid : EntityId; depth : int) {
             SetNextItemOpen(true, ImGuiCond.Always)
         }
 
+        if (is_prefab) {
+            PushStyleColor(ImGuiCol.Text, kPrefabColor)
+        }
         let opened = tree_node_ex(ENTITY_NODE, (text = node_label, flags = flags))
+        if (is_prefab) {
+            PopStyleColor(1)
+        }
 
         if (IsItemClicked()) {
             selected_eid = eid
         }
+        DrawEntityContextMenu(eid)
 
         if (g_scroll_to_selection && is_selected) {
             if (!IsItemVisible()) {
@@ -153,6 +265,7 @@ def DrawEntityNode(eid : EntityId; depth : int) {
         }
 
         if (opened) {
+            var children <- ChildrenOf(eid)
             for (child in children) {
                 DrawEntityNode(child, depth + 1)
             }

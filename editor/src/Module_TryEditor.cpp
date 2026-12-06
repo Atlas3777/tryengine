@@ -588,24 +588,50 @@ char* GetModelPrefabArtifactPath(const char* asset_path, uint64_t guid, das::Con
     return nullptr;
 }
 
-// Live-правка материала: текст материала применяется к уже загруженному Material без
-// пересоздания GPU-ресурсов, поэтому изменения видны в том же кадре.
-bool ApplyMaterialConfigText(uint64_t material_guid, const char* text, das::Context* ctx) {
+// Live-правка материала: одно значение пишется в UBO уже загруженного Material, без
+// сборки и разбора ConfigFormat. Тип проверяет C++ по рефлексии шейдера; `config_type`
+// приходит из схемы поля.
+template <typename T>
+bool SetMaterialParamLive(uint64_t material_guid, const char* name, T value, const char* config_type,
+                          das::Context* ctx) {
     auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
-    if (!try_ctx || !material_guid || !text)
+    if (!try_ctx || !material_guid || !name || !config_type)
         return false;
     auto* res_manager = try_ctx->engine.TryGet<tryengine::resources::ResourceManager>();
     if (!res_manager)
         return false;
+    return tryengine::graphics::ApplyMaterialParamLive(*res_manager, material_guid, name, config_type, &value,
+                                                       sizeof(T));
+}
 
-    const auto* bytes = reinterpret_cast<const uint8_t*>(text);
-    const auto config = tryengine::graphics::ParseMaterialConfig(eastl::span<const uint8_t>(bytes, std::strlen(text)));
-    if (!config.has_value()) {
-        LogWarn("ApplyMaterialConfigText: {}", config.error());
-        return false;
+#define TRY_MATERIAL_PARAM_SETTER(NAME, TYPE, CONFIG_TYPE)                                                 \
+    bool SetMaterialParam##NAME(uint64_t material_guid, const char* name, TYPE value, das::Context* ctx) { \
+        return SetMaterialParamLive(material_guid, name, value, CONFIG_TYPE, ctx);                         \
     }
 
-    return tryengine::graphics::ApplyMaterialConfigLive(*res_manager, material_guid, *config);
+TRY_MATERIAL_PARAM_SETTER(F32, float, "f32")
+TRY_MATERIAL_PARAM_SETTER(I32, int32_t, "i32")
+TRY_MATERIAL_PARAM_SETTER(U32, uint32_t, "u32")
+TRY_MATERIAL_PARAM_SETTER(I64, int64_t, "i64")
+TRY_MATERIAL_PARAM_SETTER(U64, uint64_t, "u64")
+TRY_MATERIAL_PARAM_SETTER(F32X2, das::float2, "f32x2")
+TRY_MATERIAL_PARAM_SETTER(F32X3, das::float3, "f32x3")
+TRY_MATERIAL_PARAM_SETTER(F32X4, das::float4, "f32x4")
+TRY_MATERIAL_PARAM_SETTER(I32X2, das::int2, "i32x2")
+TRY_MATERIAL_PARAM_SETTER(I32X3, das::int3, "i32x3")
+TRY_MATERIAL_PARAM_SETTER(I32X4, das::int4, "i32x4")
+
+#undef TRY_MATERIAL_PARAM_SETTER
+
+// Live-правка одной текстуры. id 0 снимает биндинг и возвращает дефолтную белую текстуру.
+bool SetMaterialTextureLive(uint64_t material_guid, const char* name, uint64_t texture_id, das::Context* ctx) {
+    auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    if (!try_ctx || !material_guid || !name)
+        return false;
+    auto* res_manager = try_ctx->engine.TryGet<tryengine::resources::ResourceManager>();
+    if (!res_manager)
+        return false;
+    return tryengine::graphics::ApplyMaterialTextureLive(*res_manager, material_guid, name, texture_id);
 }
 
 void* GetEditorImGuiContext() {
@@ -740,8 +766,26 @@ public:
         das::addExtern<DAS_BIND_FUN(GetModelPrefabArtifactPath)>(
             *this, lib, "GetModelPrefabArtifactPath", das::SideEffects::accessGlobal, "GetModelPrefabArtifactPath");
 
-        das::addExtern<DAS_BIND_FUN(ApplyMaterialConfigText)>(
-            *this, lib, "ApplyMaterialConfigText", das::SideEffects::accessGlobal, "ApplyMaterialConfigText");
+#define TRY_REGISTER_MATERIAL_PARAM_SETTER(NAME)                                                 \
+    das::addExtern<DAS_BIND_FUN(SetMaterialParam##NAME)>(*this, lib, "ApplyMaterialParam" #NAME, \
+                                                         das::SideEffects::accessGlobal, "SetMaterialParam" #NAME)
+
+        TRY_REGISTER_MATERIAL_PARAM_SETTER(F32);
+        TRY_REGISTER_MATERIAL_PARAM_SETTER(I32);
+        TRY_REGISTER_MATERIAL_PARAM_SETTER(U32);
+        TRY_REGISTER_MATERIAL_PARAM_SETTER(I64);
+        TRY_REGISTER_MATERIAL_PARAM_SETTER(U64);
+        TRY_REGISTER_MATERIAL_PARAM_SETTER(F32X2);
+        TRY_REGISTER_MATERIAL_PARAM_SETTER(F32X3);
+        TRY_REGISTER_MATERIAL_PARAM_SETTER(F32X4);
+        TRY_REGISTER_MATERIAL_PARAM_SETTER(I32X2);
+        TRY_REGISTER_MATERIAL_PARAM_SETTER(I32X3);
+        TRY_REGISTER_MATERIAL_PARAM_SETTER(I32X4);
+
+#undef TRY_REGISTER_MATERIAL_PARAM_SETTER
+
+        das::addExtern<DAS_BIND_FUN(SetMaterialTextureLive)>(*this, lib, "ApplyMaterialTexture",
+                                                             das::SideEffects::accessGlobal, "SetMaterialTextureLive");
 
         das::addExtern<DAS_BIND_FUN(GetFolders)>(*this, lib, "get_folders", das::SideEffects::none, "GetFolders");
 

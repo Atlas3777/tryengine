@@ -10,6 +10,7 @@ require tryengine/ecs/Ecs
 require tryengine/ecs/EcsMacros
 require tryengine/core/Log
 require tryengine/world/Prefab
+require tryengine/world/Scene
 require tryengine/ui/Ui
 require tryengine/ecs/Types
 require daslib/async_boost
@@ -164,11 +165,23 @@ def GetGameViewportSize : float2 {
     // return size / float2(6, 6);
 }
 
+//! Window title: the open scene and a star while it has edits that are not on disk. The
+//! `###SceneView` suffix keeps the ImGui ID (and therefore the dock layout) stable while the
+//! visible part changes every time the scene or its dirty state does.
+def private SceneViewportTitle() : string {
+    let name = Scene::GetSceneName()
+    var title = empty(name) ? "Scene - Untitled" : "Scene - {name}"
+    if (UndoRedo::HasUnsavedChanges()) {
+        title += " *"
+    }
+    return "{title}###SceneView"
+}
+
 [profile]
 def DrawSceneViewPort(){
     SetSceneViewportHovered(false)
 
-    window(SCENE_VIEW_WND, (text = "SceneView", closable = false, flags = ImGuiWindowFlags.None)) {
+    window(SCENE_VIEW_WND, (text = SceneViewportTitle(), closable = false, flags = ImGuiWindowFlags.None)) {
         let img = GetEditorCameraViewImage()
         scene_viewport_size = GetContentRegionAvail()
         ResetMouse()

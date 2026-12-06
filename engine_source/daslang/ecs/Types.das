@@ -27,6 +27,9 @@ require tryengine/ecs/EcsMacros
 // components, resolved once at entity creation — the frame loop never loads anything.
 [Component]
 struct ModelRender {
+    // Imported meshes live in the game asset tree; the editor's own tool meshes live in
+    // `editor/assets/meshes` and the picker offers both domains for `.mesh`.
+    @asset = "game:mesh"
     mesh     : uint64 = 0ul
     @asset = "data:mat"
     material : uint64 = 0ul

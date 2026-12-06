@@ -31,6 +31,8 @@ def private SpawnAt(name : string; pos : float3) : EntityId {
 [export]
 def main() : int {
     UndoRedo::ClearHistory()
+    UndoRedo::MarkSaved()
+    Check(!UndoRedo::HasUnsavedChanges(), "a saved scene starts clean")
 
     // --- a component edit is restored in place: the entity keeps its id ---
     let eid = SpawnAt("box", float3(0.0f, 0.0f, 0.0f))
@@ -42,6 +44,9 @@ def main() : int {
     Check(!UndoRedo::SameEntityState(before, after), "an edit changes the snapshot")
     Check(UndoRedo::PushEdit(before, after, false), "the edit is recorded")
     Check(UndoRedo::CanUndo(), "the history can undo")
+    Check(UndoRedo::HasUnsavedChanges(), "an edit marks the scene dirty")
+    UndoRedo::MarkSaved()
+    Check(!UndoRedo::HasUnsavedChanges(), "saving clears the dirty marker")
 
     Check(UndoRedo::Undo() == eid, "undo returns the edited entity")
     Check(EcsGet(eid, type<Transform>).position == float3(0.0f, 0.0f, 0.0f), "undo restores the value")

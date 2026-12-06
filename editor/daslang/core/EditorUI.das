@@ -5,9 +5,11 @@ module EditorUI shared public
 
 require tryengine/world/Scene
 require tryengine/core/AsyncTaskManager
+require tryengine/core/Input
 require tryengine/core/Log
 require strings
 require math
+require daslib/async_boost
 
 require tryeditor/core/Editor
 require tryeditor/core/PlayMode
@@ -50,6 +52,94 @@ require imgui/imgui_file_dialog
 require TryEditor
 require tryengine/core/Profiling
 
+// Exit confirmation state. Both the window close button (through the C++ close hook) and
+// File > Exit land here when the scene has edits that are not on disk.
+var private g_quit_modal : PopupState
+
+//! Writes the scene and only then asks the engine to quit. A failed write keeps the editor
+//! open: the user asked to save, not to lose the scene.
+[async]
+def private SaveSceneThenQuit(path : string) : void {
+    await(Scene::SaveSceneAsync(path))
+    if (Scene::LastSaveSucceeded()) {
+        UndoRedo::MarkSaved()
+        RequestQuit()
+    }
+}
+
+//! The same write for the ordinary Save menu item: the dirty marker is cleared only after
+//! the file actually reached disk.
+[async]
+def private SaveCurrentSceneAndMark() : void {
+    await(Scene::SaveCurrentScene())
+    if (Scene::LastSaveSucceeded()) {
+        UndoRedo::MarkSaved()
+    }
+}
+
+def private RequestEditorExit() {
+    if (!UndoRedo::HasUnsavedChanges()) {
+        RequestQuit()
+        return
+    }
+    open_popup(g_quit_modal)
+}
+
+//! Called by EditorApp after the window close button produced SDL_EVENT_QUIT. A clean scene
+//! leaves the quit request alone (the loop exits); a dirty one withdraws it and asks.
+[export]
+def EditorCloseRequested() {
+    if (!UndoRedo::HasUnsavedChanges()) {
+        return
+    }
+    CancelQuit()
+    open_popup(g_quit_modal)
+}
+
+//! Save / discard / cancel dialog of the exit flow. English strings: the editor UI language.
+def private DrawExitConfirmation() {
+    popup_modal(g_quit_modal, (text = "Unsaved Changes", closable = false,
+                               flags = ImGuiWindowFlags.AlwaysAutoResize)) {
+        text("The scene has unsaved changes. Save them before exiting?")
+        separator()
+        let button_size = float2(GetFontSize() * 9.0f, 0.0f)
+        if (button(EXIT_SAVE, (text = "Save and Exit", size = button_size))) {
+            close_current_popup(g_quit_modal)
+            // While Play runs the open scene is the game's world: stop it first so the write
+            // captures the authored editor scene and not the game state.
+            if (is_playing) {
+                EndPlay()
+            }
+            if (empty(Scene::GetScenePath())) {
+                open_editor_file_dialog(
+                    FileDialogConfig(
+                        title = "Save Scene",
+                        mode = FileDialogMode.save,
+                        default_name = "new_scene.scene",
+                        start_dir = "game/content",
+                        filters <- file_filters("Scene Files|scene|All Files|")
+                    ),
+                    @(path : string; ctx : string) : void {
+                        Scene::SetScenePath(path)
+                        StartTask(SaveSceneThenQuit(path))
+                    }
+                )
+            } else {
+                StartTask(SaveSceneThenQuit(Scene::GetScenePath()))
+            }
+        }
+        same_line()
+        if (button(EXIT_DISCARD, (text = "Exit Without Saving", size = button_size))) {
+            close_current_popup(g_quit_modal)
+            RequestQuit()
+        }
+        same_line()
+        if (button(EXIT_CANCEL, (text = "Cancel", size = button_size))) {
+            close_current_popup(g_quit_modal)
+        }
+    }
+}
+
 [profile]
 def DrawMainMenu() {
     main_menu_bar(MAIN_MENU_BAR) {
@@ -82,12 +172,12 @@ def DrawMainMenu() {
                             filters <- file_filters("Scene Files|scene|All Files|")
                         ),
                         @(path : string; ctx : string) : void {
-                            SetScenePath(path)
-                            StartTask(SaveCurrentScene())
+                            Scene::SetScenePath(path)
+                            StartTask(SaveCurrentSceneAndMark())
                         }
                     )
                 } else {
-                    StartTask(SaveCurrentScene())
+                    StartTask(SaveCurrentSceneAndMark())
                 }
             }
             // if (menu_label(FILE_SAVE_AS, (text = "Save Scene As...", shortcut = "Ctrl+Shift+S"))) {
@@ -110,7 +200,9 @@ def DrawMainMenu() {
             separator(FILE_SEP_1)
             menu_item(FILE_AUTOSAVE, (text = "Auto-Save"))
             separator(FILE_SEP_2)
-            menu_label(FILE_EXIT, (text = "Exit", shortcut = "Alt+F4"))
+            if (menu_label(FILE_EXIT, (text = "Exit", shortcut = "Alt+F4"))) {
+                RequestEditorExit()
+            }
 
         }
 
@@ -318,6 +410,7 @@ def DrawEditor() {
     DrawScopesWindow()
     // DrawQuadTreeDebug()
 
+    DrawExitConfirmation()
     ProcessFileDialog()
 
     end_of_frame()

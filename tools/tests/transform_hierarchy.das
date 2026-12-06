@@ -48,6 +48,8 @@ def main() : int {
     Check(DepthOf(grandchild) == 2, "depth counts the ancestors")
     Check(RootOf(grandchild) == root, "the root is found through the chain")
     Check(length(ChildrenOf(root)) == 1 && ChildrenOf(root)[0] == child, "children are in order")
+    Check(HasChildren(root) && HasChildren(child), "HasChildren finds a parent")
+    Check(!HasChildren(grandchild), "HasChildren reports a leaf")
 
     // Reparent: the grandchild moves under the root and the pass sees it on the next run.
     AddChild(root, grandchild)

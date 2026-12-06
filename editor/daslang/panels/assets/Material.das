@@ -22,6 +22,7 @@ require tryeditor/panels/assets/AssetPicker
 require tryeditor/panels/assets/AssetBrowser
 require tryeditor/core/FileSystemUtils
 require tryeditor/panels/assets/MaterialCompat
+require tryeditor/panels/scene/UndoRedo
 
 require imgui
 require imgui/imgui_widgets_builtin
@@ -341,13 +342,56 @@ def private SetParamIn(var target : table<string; StructField?>; p : MaterialPar
     target[p.name] = new StructField(name = p.name, typeName = p.value_type, value <- value)
 }
 
+// A changed value is written straight into the live material's UBO; the panel's copy of
+// the config is updated afterwards. The previous implementation serialized the whole
+// ConfigFormat document and parsed it back on every widget motion.
+def private ApplyParamLive(p : MaterialParam; var value : ConfigValue) {
+    if (!material_loaded || material_readonly || material_guid == 0ul) {
+        return
+    }
+    var applied = false
+    unsafe {
+        if (p.kind == "texture") {
+            var id = 0ul
+            if (value is _uint64) { id = value as _uint64 }
+            applied = ApplyMaterialTexture(material_guid, p.name, id)
+        } elif (value is _float) {
+            applied = ApplyMaterialParamF32(material_guid, p.name, value as _float)
+        } elif (value is _int) {
+            applied = ApplyMaterialParamI32(material_guid, p.name, value as _int)
+        } elif (value is _uint) {
+            applied = ApplyMaterialParamU32(material_guid, p.name, value as _uint)
+        } elif (value is _int64) {
+            applied = ApplyMaterialParamI64(material_guid, p.name, value as _int64)
+        } elif (value is _uint64) {
+            applied = ApplyMaterialParamU64(material_guid, p.name, value as _uint64)
+        } elif (value is _float2) {
+            applied = ApplyMaterialParamF32X2(material_guid, p.name, value as _float2)
+        } elif (value is _float3) {
+            applied = ApplyMaterialParamF32X3(material_guid, p.name, value as _float3)
+        } elif (value is _float4) {
+            applied = ApplyMaterialParamF32X4(material_guid, p.name, value as _float4)
+        } elif (value is _int2) {
+            applied = ApplyMaterialParamI32X2(material_guid, p.name, value as _int2)
+        } elif (value is _int3) {
+            applied = ApplyMaterialParamI32X3(material_guid, p.name, value as _int3)
+        } elif (value is _int4) {
+            applied = ApplyMaterialParamI32X4(material_guid, p.name, value as _int4)
+        }
+    }
+    if (!applied) {
+        status = "live apply failed for '{p.name}'"
+    }
+}
+
 def private SetParam(p : MaterialParam; var value : ConfigValue) {
+    // Apply before SetParamIn moves the variant into the config field.
+    ApplyParamLive(p, value)
     if (p.kind == "texture") {
         SetParamIn(material.textures, p, value)
     } else {
         SetParamIn(material.params, p, value)
     }
-    LiveApply()
 }
 
 // ---------------------------------------------------------------------------
@@ -633,17 +677,6 @@ def private SyncFromSelected() : bool {
     return true
 }
 
-// Правка применяется в живой Material сразу: SetParamRaw пишет в UBO без пересоздания
-// GPU-ресурсов, поэтому изменения видны в этом же кадре.
-def private LiveApply() {
-    if (!material_loaded || material_readonly || material_guid == 0ul) {
-        return
-    }
-    if (!ApplyMaterialConfigText(material_guid, WriteMaterial(material))) {
-        status = "live apply: material ids not loaded yet"
-    }
-}
-
 // Значения read-only материала показываем текстом, без виджетов.
 def private ValueToString(val : ConfigValue) : string {
     if (val is _float) { return "{val as _float}" }
@@ -692,9 +725,9 @@ def private SaveMaterial() {
         status = "write failed: {material_path}"
         return
     }
-    // Материал уже живой (LiveApply), перезагружать ресурс не нужно: иначе указатель в
-    // компоненте сущности указывал бы на уничтоженный Material.
-    LiveApply()
+    // Значения уже в живом материале: файл — только сохранённая копия. Перезагружать
+    // ресурс нельзя, иначе указатель в компоненте сущности указывал бы на уничтоженный
+    // Material.
     status = "saved {material_path}"
 }
 
@@ -734,8 +767,12 @@ def private ApplyMaterial() {
 
     var model : ModelRender = ModelRender()
     EcsTryGet(selected_eid, type<ModelRender>, model)
+    // The override is a scene edit, not an asset edit: record it as one undoable step so
+    // the scene's dirty marker follows the history instead of a special-case flag.
+    UndoRedo::BeginEdit(selected_eid)
     model.material = material_uid
     EcsSet(selected_eid, model)
+    UndoRedo::EndEdit()
 
     // Указатели ставит резолвер модели: ленивой загрузки в кадре больше нет.
     if (Model::ApplyToEntity(selected_eid)) {

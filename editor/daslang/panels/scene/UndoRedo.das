@@ -71,6 +71,31 @@ var private g_alias : table<uint64; EntityId>
 
 var private g_suspended : bool = false
 
+// Scene dirtiness: every operation that changes the authored world bumps the revision, and
+// saving records the revision it wrote. A coalesced frame edit (a dragged widget) is a change
+// too, which is why the counter is separate from the history cursor.
+var private g_edit_revision : uint64 = 0ul
+var private g_saved_revision : uint64 = 0ul
+
+def private Touch() {
+    g_edit_revision++
+}
+
+//! True when the world differs from the last loaded or saved scene. Play/Stop keeps it: the
+//! history is reset at the Play boundary, but the authored world is restored unchanged.
+def public HasUnsavedChanges() : bool => g_edit_revision != g_saved_revision
+
+//! Called after a scene write (and by scene load/unload): the current world is now the file.
+def public MarkSaved() {
+    g_saved_revision = g_edit_revision
+}
+
+//! Marks a scene edit that deliberately stays out of the undo history (the Material panel's
+//! `Apply to selected`, the ProBuilder size field). Such an edit still belongs to the scene.
+def public MarkSceneChanged() {
+    Touch()
+}
+
 // The panel edit and the gizmo drag hold different slots: the panel overwrites its slot every
 // frame and must not clobber the snapshot a drag is built on.
 var private g_panel_before : UndoEntityState
@@ -279,6 +304,7 @@ def public RedoTitle() : string => CanRedo() ? g_history[g_cursor].title : ""
 def public HistorySize() : int => length(g_history)
 
 def private PushOperation(var op : UndoOperation) {
+    Touch()
     if (g_cursor < length(g_history)) {
         g_history |> resize(g_cursor)
     }
@@ -320,6 +346,8 @@ def public PushEdit(var before : UndoEntityState; var after : UndoEntityState; c
         g_history[g_cursor - 1].kind == UndoKind.KindEdit &&
         g_history[g_cursor - 1].after.eid == before.eid) {
         g_history[g_cursor - 1].after <- after
+        // A coalesced drag is still an edit even though the history cursor did not move.
+        Touch()
         return true
     }
     PushOperation(op)
@@ -499,6 +527,7 @@ def public Undo() : EntityId {
     if (!CanUndo()) {
         return INVALID_ENTITY_ID
     }
+    Touch()
     g_cursor--
     unsafe {
         var op & = g_history[g_cursor]
@@ -518,6 +547,7 @@ def public Redo() : EntityId {
     if (!CanRedo()) {
         return INVALID_ENTITY_ID
     }
+    Touch()
     var focus = INVALID_ENTITY_ID
     unsafe {
         var op & = g_history[g_cursor]

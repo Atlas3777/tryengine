@@ -810,6 +810,7 @@ def DrawProBuilder() {
                 selected_size = float3(max(selected_size.x, MIN_SIZE), max(selected_size.y, MIN_SIZE),
                                        max(selected_size.z, MIN_SIZE))
                 EcsSet(selected_eid, MeshScale(scale = selected_size))
+                UndoRedo::MarkSceneChanged()
             }
         } else {
             text(PB_NO_SELECTION, (text = "Select a PB Box to edit its size here."))

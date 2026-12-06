@@ -91,6 +91,10 @@ public:
                 continue;
 
             if (event.type == SDL_EVENT_QUIT) {
+                // The click on the window's close button is also a quit request. The host
+                // consumes `close_requested_` to give the scripts a chance to veto it (the
+                // editor asks about unsaved changes); `CancelQuit` then clears the request.
+                close_requested_ = true;
                 quit_requested_ = true;
                 continue;
             }
@@ -101,6 +105,22 @@ public:
 
     [[nodiscard]] bool IsQuitRequested() const noexcept {
         return quit_requested_;
+    }
+
+    //! True once since the last `ClearCloseRequest`: the user asked to close the window. A
+    //! host that wants a confirmation workflow checks this right after `PollEvents` and calls
+    //! `CancelQuit` from the script side while the dialog is open.
+    [[nodiscard]] bool IsCloseRequested() const noexcept {
+        return close_requested_;
+    }
+
+    void ClearCloseRequest() noexcept {
+        close_requested_ = false;
+    }
+
+    //! Withdraws a quit request, including the one SDL produced for the window close button.
+    void CancelQuit() noexcept {
+        quit_requested_ = false;
     }
 
     //! Просит цикл приложения завершиться — то же, что закрытие окна. Кнопка выхода в
@@ -136,6 +156,7 @@ private:
     InputState input_state_;
     eastl::vector<std::unique_ptr<ISDLEventFilter>> filters_;
     bool quit_requested_ = false;
+    bool close_requested_ = false;
     bool relative_mouse_mode_ = false;
 };
 

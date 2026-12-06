@@ -2962,6 +2962,20 @@ def public ChildrenInto(parent : Entity; var out : array<Entity>) {
     }
 }
 
+def public HasChildren(parent : Entity) : bool {
+    //! True when at least one entity names `parent` as its `ChildOf`. This is the cheap
+    //! question a tree row asks before deciding whether it is a leaf: it reads the pair
+    //! index and does not build and sort the child array the way `ChildrenOf` does.
+    if (!ecs_is_alive(parent)) return false
+    let pair = PairHash(g_childof, parent)
+    if (!key_exists(g_pair_archs, pair)) return false
+    for (ai in g_pair_archs[pair]) {
+        var arch & = ecs_archetype(ai)
+        if (ecs_column_index(arch, pair) >= 0 && arch.size > 0) return true
+    }
+    return false
+}
+
 def public ChildCount(parent : Entity) : int {
     return length(ChildrenOf(parent))
 }
