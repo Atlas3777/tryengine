@@ -1,13 +1,19 @@
 import engine.common;
+import engine.geometry;
 
 // Picking is an editor pass over a generated object table, not a mesh material.
 public static const uint MESH_ATTRIBUTES = 0xFFFFFFFEu;
 
+// Mirrors `PickingObjectGPU` in PickingPass.cpp. `geometry` is `engine.geometry`'s
+// `GeometryPointers`, so the attribute unpack helpers apply here too.
 struct PickingObjectData
 {
-    float4x4 model;
-    uint64_t entity_id;
-    float3*  positions; // BDA адрес массива позиций
+    float4x4    model;
+    uint64_t    entity_id;
+    GeometryPointers geometry;
+    float4x4*   palette;
+    uint        jointCount;
+    uint        _pad;
 };
 
 struct PushConstants
@@ -30,8 +36,29 @@ VSOutput mainVS(uint vertexID : SV_VertexID, uint drawID : SV_DrawIndex)
     PickingObjectData obj = pc.objects[drawID];
     Camera camera = *pc.camera;
 
-    float3 localPos = obj.positions[vertexID];
-    float4 worldPos = mul(float4(localPos, 1.0), obj.model);
+    float4 p = float4(obj.geometry.positions[vertexID], 1.0);
+
+    // A skinned mesh is picked where it is drawn, not in its bind pose: the palette is the
+    // same one the opaque pass uses, and the model matrix is identity for those draws.
+    if (obj.jointCount > 0u)
+    {
+        uint flags  = obj.geometry.attribute_flags;
+        uint base   = vertexID * (obj.geometry.attribute_stride >> 2u);
+        uint jointWord  = obj.geometry.attributes[base + getAttributeDwordOffset(flags, ATTR_BIT_JOINTS0)];
+        uint weightWord = obj.geometry.attributes[base + getAttributeDwordOffset(flags, ATTR_BIT_WEIGHTS0)];
+
+        uint4 j = uint4(jointWord & 0xFFu, (jointWord >> 8u) & 0xFFu,
+                        (jointWord >> 16u) & 0xFFu, (jointWord >> 24u) & 0xFFu);
+        float4 w = unpackUnorm4x8(weightWord);
+        float  sum = w.x + w.y + w.z + w.w;
+        if (sum > 1e-5) w *= 1.0 / sum;
+
+        float4x4 skin = w.x * obj.palette[j.x] + w.y * obj.palette[j.y]
+                      + w.z * obj.palette[j.z] + w.w * obj.palette[j.w];
+        p = mul(p, skin);
+    }
+
+    float4 worldPos = mul(p, obj.model);
 
     VSOutput output;
     output.position = mul(mul(worldPos, camera.view), camera.proj);

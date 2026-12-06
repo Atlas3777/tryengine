@@ -16,11 +16,24 @@ namespace tryeditor {
 
 namespace {
 
+struct PickingGeometryPointers {
+    VkDeviceAddress positions;
+    VkDeviceAddress attributes;
+    uint32_t attribute_flags;
+    uint32_t attribute_stride;
+};
+
 struct alignas(16) PickingObjectGPU {
     das::float4x4 model;
     uint64_t entity_id;
-    VkDeviceAddress position_buffer_addr;
+    // Geometry and skin, so a skinned mesh is picked where it is drawn (see Picking.slang).
+    PickingGeometryPointers geometry;
+    VkDeviceAddress palette;
+    uint32_t joint_count;
+    uint32_t _pad;
 };
+
+static_assert(sizeof(PickingObjectGPU) == 112);
 
 struct PickingPushConstants {
     VkDeviceAddress objects;  // BDA указатель на PickingObjectGPU[]
@@ -164,6 +177,16 @@ void PickingPass::Execute(tryengine::graphics::RGExecuteContext& ctx) {
         ctx.AllocateTransient(nullptr, sizeof(PickingObjectGPU) * valid_draws.size(), alignof(PickingObjectGPU));
     PickingObjectGPU* mapped_objects = reinterpret_cast<PickingObjectGPU*>(objects_alloc.mapped_ptr);
 
+    // The opaque pass already built the palettes for this frame; picking copies the same
+    // matrices, so a deformed mesh is picked where the player sees it.
+    size_t total_joints = 0;
+    for (const auto& draw : valid_draws)
+        total_joints += draw.joint_count;
+    auto palette_alloc = ctx.AllocateTransient(nullptr, sizeof(das::float4x4) * (total_joints > 0 ? total_joints : 1),
+                                               alignof(das::float4x4));
+    auto* mapped_palette = reinterpret_cast<das::float4x4*>(palette_alloc.mapped_ptr);
+    size_t palette_cursor = 0;
+
     // 3. Attachments
     tryengine::graphics::RGColorAttachment color_att{};
     color_att.handle = picking_;
@@ -233,7 +256,18 @@ void PickingPass::Execute(tryengine::graphics::RGExecuteContext& ctx) {
             PickingObjectGPU& obj = mapped_objects[batch_end];
             obj.model = cmd.model_matrix;
             obj.entity_id = cmd.entity_id;
-            obj.position_buffer_addr = cmd.mesh->position_buffer_addr;
+            obj.geometry = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
+                            static_cast<uint32_t>(cmd.mesh->attribute_flags), cmd.mesh->attribute_stride};
+            obj.palette = 0;
+            obj.joint_count = 0;
+            obj._pad = 0;
+            if (cmd.joint_count > 0 && cmd.palette != nullptr) {
+                das::float4x4* dst = mapped_palette + palette_cursor;
+                memcpy(dst, cmd.palette, sizeof(das::float4x4) * cmd.joint_count);
+                obj.palette = palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
+                obj.joint_count = cmd.joint_count;
+                palette_cursor += cmd.joint_count;
+            }
 
             VkDrawIndexedIndirectCommand indirect{};
             indirect.indexCount = cmd.mesh->num_indices;
