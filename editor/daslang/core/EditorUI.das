@@ -31,6 +31,7 @@ require tryeditor/panels/scene/Gizmo
 require tryeditor/panels/scene/ProBuilder
 require tryeditor/panels/scene/Primitives
 require tryeditor/panels/debug/ColliderDebug
+require tryeditor/panels/debug/SkeletonDebug
 require tryeditor/panels/debug/DebugRender
 require tryeditor/core/EditorActions
 require tryeditor/core/EditorCommands
@@ -286,6 +287,8 @@ def DrawEditor() {
     if (!is_playing) {
         ColliderDebug::DrawSelectedCollider()
     }
+    // The skeleton overlay is useful in Play as well: that is how a clip is inspected.
+    SkeletonDebug::DrawSelectedSkeleton()
     DrawProBuilder()
     DrawSceneViewPort()
     UpdateProBuilderPlacement()
