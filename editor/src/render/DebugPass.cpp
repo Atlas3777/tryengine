@@ -87,10 +87,10 @@ void DebugPass::Execute(RGExecuteContext& ctx) {
     ctx.BeginRendering(eastl::span(&color_att, 1), &depth_att, render_area);
 
     SetViewportScissor(ctx.cmd_buffer, *extent);
-    // Тест глубины включен, запись отключена
-    ApplyRasterState(
-        ctx.cmd_buffer,
-        {.cull_mode = VK_CULL_MODE_NONE, .depth_write = false, .depth_compare = VK_COMPARE_OP_LESS_OR_EQUAL});
+    // Отладочные линии рисуются поверх геометрии: сравнение Always и без записи глубины.
+    // Иначе скелет и коллайдеры прячутся внутри меша, хотя нужны именно как оверлей.
+    ApplyRasterState(ctx.cmd_buffer,
+                     {.cull_mode = VK_CULL_MODE_NONE, .depth_write = false, .depth_compare = VK_COMPARE_OP_ALWAYS});
 
     Shader* shader = shader_.Get();
     VkShaderStageFlagBits stages[] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};

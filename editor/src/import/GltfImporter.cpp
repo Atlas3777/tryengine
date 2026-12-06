@@ -1,6 +1,7 @@
 #include "editor/import/GltfImporter.hpp"
 
 #include <cmath>
+#include <cstring>
 #include <daScript/daScript.h>
 #include <daScript/simulate/aot_builtin_matrix.h>
 
@@ -351,6 +352,155 @@ eastl::vector<eastl::vector<uint64_t>> ProcessMeshes(ImportResult& result, const
     }
 
     return mesh_primitive_guids;
+}
+
+// --- Bind pose -------------------------------------------------------------------------
+//
+// glTF stores the bind pose separately from the scene nodes: `inverseBindMatrices` are the
+// inverse of each joint's transform in the pose the skin was authored in, while the node
+// transforms are whatever the exporter left in the scene. The two differ in real assets — in
+// the Halo model the hands sit half a metre away — and the mesh is authored in the *bind*
+// pose, so a skeleton drawn (or skinned) from the node transforms does not line up with it.
+//
+// The fix is at import: re-pose the joint nodes to the bind pose. Then the runtime keeps its
+// simple `ibm = inverse(world of the joint at spawn)` and both the palette and the editor
+// overlay agree with the mesh. Joints whose inverse bind matrix is the identity are the
+// exporter's placeholder for joints no vertex references; they are left where the file put
+// them.
+
+namespace {
+
+using BindMat4 = das::float4x4;
+
+BindMat4 BindIdentity() {
+    BindMat4 m{};
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            (&m.m[0].x)[i * 4 + j] = (i == j) ? 1.0f : 0.0f;
+    return m;
+}
+
+// Ordinary matrix product: a row-vector point applied as `p * a * b` multiplies by this result.
+BindMat4 BindMul(const BindMat4& a, const BindMat4& b) {
+    const float* pa = &a.m[0].x;
+    const float* pb = &b.m[0].x;
+    BindMat4 r{};
+    float* pr = &r.m[0].x;
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            float sum = 0.0f;
+            for (int k = 0; k < 4; ++k)
+                sum += pa[i * 4 + k] * pb[k * 4 + j];
+            pr[i * 4 + j] = sum;
+        }
+    return r;
+}
+
+BindMat4 BindFromTransform(const tryengine::Transform& t) {
+    return das::float4x4_compose(t.position, t.rotation, t.scale);
+}
+
+bool BindIsIdentity(const BindMat4& m) {
+    const float* p = &m.m[0].x;
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            const float expected = (i == j) ? 1.0f : 0.0f;
+            if (std::abs(p[i * 4 + j] - expected) > 1e-5f)
+                return false;
+        }
+    return true;
+}
+
+}  // namespace
+
+// Rewrites the local transform of every joint so that the node hierarchy equals the bind pose.
+void ApplyBindPose(const tg3_model* m, ModelAssetMap& asset_map) {
+    if (!m || m->skins_count == 0)
+        return;
+
+    const int32_t count = static_cast<int32_t>(asset_map.nodes.size());
+    if (count <= 0)
+        return;
+
+    eastl::vector<int32_t> parent(static_cast<size_t>(count), -1);
+    for (int32_t i = 0; i < count; ++i)
+        for (int32_t child : asset_map.nodes[i].children_indices)
+            if (child >= 0 && child < count)
+                parent[child] = i;
+
+    eastl::vector<BindMat4> world(static_cast<size_t>(count));
+    eastl::vector<bool> has_world(static_cast<size_t>(count), false);
+
+    // World of a node in the current (file) pose, memoized up the parent chain.
+    const auto world_of = [&](int32_t node) -> BindMat4 {
+        if (node < 0 || node >= count)
+            return BindIdentity();
+        if (has_world[node])
+            return world[node];
+        eastl::vector<int32_t> chain;
+        int32_t cur = node;
+        while (cur >= 0 && !has_world[cur]) {
+            chain.push_back(cur);
+            cur = parent[cur];
+        }
+        BindMat4 acc = (cur >= 0) ? world[cur] : BindIdentity();
+        for (int i = static_cast<int>(chain.size()) - 1; i >= 0; --i) {
+            const int32_t n = chain[i];
+            acc = BindMul(BindFromTransform(asset_map.nodes[n].local_transform), acc);
+            world[n] = acc;
+            has_world[n] = true;
+        }
+        return world[node];
+    };
+
+    for (uint32_t s = 0; s < m->skins_count; ++s) {
+        const tg3_skin& skin = m->skins[s];
+        if (skin.joints_count == 0 || skin.inverse_bind_matrices < 0)
+            continue;
+
+        uint32_t stride = 0;
+        uint32_t accessor_count = 0;
+        const uint8_t* data = GetAccessorData(m, skin.inverse_bind_matrices, stride, accessor_count);
+        if (!data || stride < sizeof(float) * 16)
+            continue;
+
+        const BindMat4 root_world =
+            (skin.skeleton >= 0 && skin.skeleton < count) ? world_of(skin.skeleton) : BindIdentity();
+
+        eastl::vector<BindMat4> target(static_cast<size_t>(count));
+        eastl::vector<bool> has_target(static_cast<size_t>(count), false);
+        for (uint32_t k = 0; k < skin.joints_count && k < accessor_count; ++k) {
+            const int32_t node = skin.joints[k];
+            if (node < 0 || node >= count)
+                continue;
+            BindMat4 ibm{};
+            std::memcpy(&ibm.m[0].x, data + static_cast<size_t>(k) * stride, sizeof(float) * 16);
+            if (BindIsIdentity(ibm))
+                continue;  // placeholder for a joint no vertex references
+            // IBM maps mesh space to joint space, so its inverse is the joint in mesh space;
+            // the model placement brings it to world.
+            target[node] = BindMul(das::float4x4_inverse(ibm), root_world);
+            has_target[node] = true;
+        }
+
+        for (uint32_t k = 0; k < skin.joints_count; ++k) {
+            const int32_t node = skin.joints[k];
+            if (node < 0 || node >= count || !has_target[node])
+                continue;
+            const int32_t p = parent[node];
+            const BindMat4 parent_world = (p >= 0 && has_target[p]) ? target[p] : world_of(p);
+            const BindMat4 local = BindMul(target[node], das::float4x4_inverse(parent_world));
+
+            das::float3 position{0.0f, 0.0f, 0.0f};
+            das::float4 rotation{0.0f, 0.0f, 0.0f, 1.0f};
+            das::float3 scale{1.0f, 1.0f, 1.0f};
+            das::float4x4_decompose(local, position, rotation, scale);
+
+            asset_map.nodes[node].local_transform.position = position;
+            asset_map.nodes[node].local_transform.rotation = rotation;
+            asset_map.nodes[node].local_transform.scale = scale;
+        }
+    }
 }
 
 void ProcessNodes(const tg3_model* m, ModelAssetMap& asset_map,
@@ -779,6 +929,8 @@ AssetMeta<GltfImportSettings> GltfImporter::GenerateDefaultMeta() const {
     eastl::vector<eastl::vector<uint64_t>> mesh_primitive_guids =
         ProcessMeshes(result, m, meta.header.guid, asset_map, material_guids);
     ProcessNodes(m, asset_map, mesh_primitive_guids, material_guids);
+    // Before the up-axis conversion: the bind matrices live in the file's own frame.
+    ApplyBindPose(m, asset_map);
 
     // Модель в системе файла, а дальше и префаб, и карта нод строятся уже в Z-up движка.
     // Незнакомое имя оси отсекает кодек при разборе меты, поэтому здесь только значения enum.

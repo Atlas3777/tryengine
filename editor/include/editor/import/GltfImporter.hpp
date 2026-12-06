@@ -57,7 +57,9 @@ public:
         //     него glTF-дефолты 1.0/1.0 делали любой материал полностью шершавым металлом.
         // 16: `Skeleton.joint_count` берётся из скина, который назвал ноду корнем, а не из
         //     собственного `node.skin` (у корня скелета его нет, и счётчик был нулевым).
-        return 16;
+        // 17: кости переставлены в bind-позу из `inverseBindMatrices`: поза нод в файле от неё
+        //     отличается, и скелет/палитра расходились с мешем.
+        return 17;
     }
 
     [[nodiscard]] tryengine::async::Task<ImportResult> Import(ImportContext ctx) const override;
