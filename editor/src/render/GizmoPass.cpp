@@ -82,6 +82,9 @@ constexpr float kRingBackAlpha = 0.30f;
 // должны читаться без конкуренции с двумя соседними плоскостями.
 constexpr float kRingFadeFrontAlpha = 0.06f;
 constexpr float kRingFadeBackAlpha = 0.035f;
+// Заливка прогресса не светит поверх колец, а затемняет то, что под ней: на пересечении с
+// другим кольцом цвет становится темнее, и заметённый угол остаётся виден.
+constexpr Color kSectorFill{0.16f, 0.14f, 0.10f, 0.30f};
 constexpr float kPlaneLow = 0.01f;
 constexpr float kPlaneHigh = 0.5f;
 constexpr float kPlaneBorder = 0.010f;
@@ -517,9 +520,9 @@ void BuildRotate(GizmoMesh& mesh, const GizmoDrawState& state, const das::float3
         const das::float3 ring_axis = AxisUnit(axis);
         const das::float3 start_dir = Normalize(state.drag_start);
 
-        Color fill = kHighlight;
-        fill.a = 0.22f;
-        mesh.Sector(ring_axis, start_dir, state.drag_angle, kRingRadius, fill, 128);
+        mesh.SetUnlit(true);
+        mesh.Sector(ring_axis, start_dir, state.drag_angle, kRingRadius, kSectorFill, 128);
+        mesh.SetUnlit(false);
 
         // Спица на текущем угле: граница сектора и так видна, но тонкая яркая линия
         // показывает точное положение кольца, когда угол мал.
