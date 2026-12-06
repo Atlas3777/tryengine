@@ -116,11 +116,13 @@ struct PointLight {
 }
 
 // The sun. There is one per scene: the renderer takes the first entity that has it and
-// ignores the rest. `direction` points from the surface toward the light, so the shading
-// vector is the field itself and the sky shader draws the sun disc in that direction.
+// ignores the rest. `direction` is the sun's heading in the entity's local space and points
+// from the surface toward the light; the entity's world rotation turns it, so rotating the
+// node (the gizmo or the Inspector) moves the sun and its shadows.
 [Component]
 struct DirectionalLight {
-    // Towards the light, not the direction the light travels. Normalised by the renderer.
+    // Towards the light, not the direction the light travels. Normalised, then rotated by the
+    // entity's world rotation.
     direction : float3 = float3(0.5f, 0.35f, 0.8f)
     color     : float3 = float3(1.0f, 0.97f, 0.92f)
     @min = 0.0

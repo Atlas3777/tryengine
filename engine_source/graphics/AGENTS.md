@@ -483,8 +483,11 @@
 ## Directional light, небо и ray-query тени
 
 - **Directional light один на сцену.** Компонент `DirectionalLight` (`tryengine/ecs/Types`)
-  — обычная авторская сущность; `Render.das::get_directional_light` берёт **первую** и
-  нормализует `direction` (вектор направлен **на** свет, это же L в шейдере). В C++ это
+  — обычная авторская сущность; `Render.das::get_directional_light` берёт **первую**,
+  нормализует `direction` (вектор направлен **на** свет, это же L в шейдере) и
+  **поворачивает его мировым поворотом сущности** (`WorldTransform.rotation`): направление
+  авторское и локальное, поэтому гизмо/Инспектор на Sun-ноде реально меняют угол падения.
+  В C++ это
   `CollectDirectionalLight` (`LightPass.hpp`) и `DirectionalLightGPU` (`RenderCommon.hpp`,
   `[cpp_layout] DirectionalLightC` = 48 байт). Блок лежит **хвостом** `FragmentDataGPU`/
   `FragmentData`: шейдер, собранный до появления поля, его просто не читает.
@@ -499,7 +502,9 @@
 - **Тени — VK_KHR_ray_query, обязательная возможность.** `VulkanDevice` требует
   `VK_KHR_acceleration_structure` + `VK_KHR_ray_query` и фичу `pushDescriptor` (Vulkan 1.4):
   `Standard.slang` содержит `RayQuery` безусловно, поэтому устройство без RT не создаст
-  шейдер. Fallback-варианта шейдера нет.
+  шейдер. Fallback-варианта шейдера нет. Фрагментная точка входа объявляет
+  `[require(spirv, spvRayQueryKHR)]`: без этого Slang сам апгрейдит профиль и пишет
+  предупреждение на каждый импорт шейдера.
 - **BLAS принадлежит мешу и строится в загрузчике.** `MeshLoader` пишет сборку в тот же
   one-shot submit, что и заливку буферов, и ждёт fence; scratch и временный буфер живут до
   этого ожидания (`FreeMeshBlasBuildResources`). Позиции/индексы обязаны иметь

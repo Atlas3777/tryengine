@@ -118,6 +118,10 @@ PBRVSOutput mainVS(uint vertexID : SV_VertexID, uint objectIndex : SV_InstanceID
 }
 
 [shader("fragment")]
+// The shadow ray needs the SPIR-V ray-query capability. Without an explicit requirement Slang
+// upgrades the profile on its own and logs a warning on every import; requiring it makes the
+// target explicit and the import log quiet.
+[require(spirv, spvRayQueryKHR)]
 float4 fsMain(PBRVSOutput input) : SV_Target
 {
     // ---- 1. Material: albedo_color tints the actual texture ----

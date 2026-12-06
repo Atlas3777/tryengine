@@ -84,6 +84,23 @@ def main() : int {
         Check(abs(light.params.x - 1.0f) < 1e-4f, "cast_shadows reaches the block")
     }
 
+    // The authored vector is local: rotating the node turns the light, so the gizmo on a Sun
+    // entity changes the angle of incidence instead of doing nothing.
+    var transform = EcsGet(ids[0], type<Transform>)
+    transform.rotation = float4(0.0f, 0.0f, 0.70710678f, 0.70710678f)  // +90 deg about Z
+    EcsSet(ids[0], transform)
+    UpdateWorldTransforms()
+
+    var rotated_maybe <- get_directional_light()
+    Check(rotated_maybe != null, "the export still returns after a rotation")
+    if (rotated_maybe != null) {
+        let light = unsafe(rotated_maybe)
+        let before = float3(0.6f, 0.8f, 0.0f)
+        let after = float3(light.direction.x, light.direction.y, light.direction.z)
+        Check(abs(length(after) - 1.0f) < 1e-4f, "the rotated direction stays unit length")
+        Check(abs(dot(before, after)) < 1e-3f, "a 90-degree node rotation turns the sun by 90 degrees")
+    }
+
     if (g_failures != 0) {
         print("-- {g_failures} check(s) failed --\n")
         return 1

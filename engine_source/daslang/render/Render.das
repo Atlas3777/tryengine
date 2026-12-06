@@ -59,18 +59,28 @@ def get_directional_light() : DirectionalLightC? {
     )
 
     var found = false
-    query() $(light : DirectionalLight) {
+    query() $(eid : EntityId; light : DirectionalLight) {
         if (found) {
             return
         }
         found = true
 
-        let dir = light.direction
-        let dir_len = length(dir)
+        // The authored vector is the heading in the node's local space: the world rotation turns
+        // it, so rotating the entity with the gizmo moves the sun and its shadows. An entity
+        // without a derived world transform keeps the authored heading.
+        var rotation = float4(0.0f, 0.0f, 0.0f, 1.0f)
+        var world : WorldTransform = WorldTransform()
+        if (EcsTryGet(eid, type<WorldTransform>, world)) {
+            rotation = world.rotation
+        }
+
+        let authored = light.direction
+        let authored_len = length(authored)
         // A zero or near-zero authored direction would make every dot product NaN; fall back
         // to a light straight above the scene.
-        let unit = dir_len > 1.0e-6f ? dir / dir_len : float3(0.0f, 0.0f, 1.0f)
-        directional_lightC.direction = float4(unit.x, unit.y, unit.z, 1.0f)
+        let unit = authored_len > 1.0e-6f ? authored / authored_len : float3(0.0f, 0.0f, 1.0f)
+        let dir = quat_mul_vec(rotation, unit)
+        directional_lightC.direction = float4(dir.x, dir.y, dir.z, 1.0f)
         directional_lightC.color_intensity = float4(light.color.x, light.color.y, light.color.z, light.intensity)
         directional_lightC.params = float4(light.cast_shadows ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f)
     }
