@@ -18,6 +18,10 @@ nodes: Node[] = [
 				hp: f32 = 100
 				hp_max: f32 = 100
 			}
+			ModelRender = {
+				material: u64 = 7080564275100880193
+				mesh: u64 = 7395470579360541593
+			}
 			Tag = {
 				value: string = "Player"
 			}

@@ -289,7 +289,17 @@ def public BuildPrefabTextFromEntity(eid : EntityId; name : string) : string {
         EcsSet(eid, rebased)
     }
 
-    let text = EcsIO::WriteTemplate(eid, EcsIO::EcsTemplateKind.Prefab, name)
+    var tpl <- Ecs::CaptureTemplate(eid)
+    // The root of a prefab document *is* the document. Keeping the instance link of a root that
+    // was itself spawned from this prefab writes `prefab: <own uid>`, and the loader then
+    // refuses every spawn of it as a self-reference. Nested instances keep their links.
+    if (length(tpl.nodes) > 0) {
+        unsafe {
+            (*tpl.nodes[0]).prefab = 0ul
+        }
+    }
+
+    let text = EcsIO::WriteTemplateOf(tpl, EcsIO::EcsTemplateKind.Prefab, name)
 
     if (has_local) {
         EcsSet(eid, local)
