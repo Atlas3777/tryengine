@@ -21,8 +21,8 @@ var @live game_world_clock = GameWorldClock()
 var @live game_ui_clock    = GameUIClock()
 
 //! Fixed gameplay step. Systems in the `fixed` phase run with this dt; `present` runs once
-//! per frame. `GameStart` passes it to `Physics::SetFixedStep`, so the default simulation
-//! step matches gameplay. Physics owns its own step size; there is no second accumulator.
+//! per frame. Physics owns its own step and timer in `tryengine/physics/Physics`, so this
+//! value does not configure the simulation.
 let public kFixedStep : float = 1.0f / 60.0f
 
 //! Upper bound for the fixed loop. A long stall must not turn into an unbounded catch-up

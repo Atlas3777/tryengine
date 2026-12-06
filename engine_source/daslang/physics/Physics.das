@@ -5,13 +5,13 @@ module Physics shared public
 
 //! Physics facade over the native tryPhysics module.
 //!
-//! Jolt owns the simulation in C++; physics also owns the simulation step size, but not a
-//! clock or an accumulator. The game decides the cadence and calls `Step` once per fixed
-//! tick (or several times for substepping); `SetFixedStep` changes the step without touching
-//! pending time. This module owns only the script-side shape of the API and the bridge to
-//! the ECS heap: a body remembers the entity it belongs to, and `PhysicsSync` copies the
-//! resulting pose back into `Transform` before the world transform pass runs. A virtual
-//! character follows the same bridge through `CharacterSync`: a CapsuleCollider +
+//! Jolt owns the simulation in C++; physics also owns its fixed step, its accumulator and
+//! its catch-up limit. The game passes only the frame delta to `Update`, which performs zero
+//! or more fixed steps; there is no physics clock in the game. `Step` remains for a game
+//! that wants to count steps itself. This module owns the script-side shape of the API and
+//! the bridge to the ECS heap: a body remembers the entity it belongs to, and `PhysicsSync`
+//! copies the resulting pose back into `Transform` before the world transform pass runs. A
+//! virtual character follows the same bridge through `CharacterSync`: a CapsuleCollider +
 //! CharacterController pair makes one, and the runtime CharacterBody component carries its
 //! handle.
 
@@ -246,11 +246,29 @@ def Reset() {
     commit()
 }
 
-//! One simulation step of the configured fixed step. The caller owns the cadence and the
-//! accumulator and decides how many steps to run: reconcile ECS components into bodies and
-//! characters, push entity poses into static/kinematic bodies and characters, advance Jolt by
-//! exactly one step, then copy the resulting poses back into Transform. The game fixed loop
-//! calls it after the fixed systems, so the present camera sees this tick's pose.
+//! The usual entry point: physics accumulates `frame_dt` itself and performs zero or more
+//! steps of `FixedStep`, up to `MaxSubsteps` per frame. The game calls it once per frame
+//! after the fixed gameplay phase; it does not keep a physics accumulator of its own.
+[profile]
+def Update(frame_dt : float) {
+    if (frame_dt <= 0.0f) {
+        return
+    }
+    ReconcileComponents()
+    ReconcileCharacters()
+    PhysicsPushPoses()
+    CharacterPushPoses()
+    ApplyConstantForces()
+    PhysicsUpdate(frame_dt)
+    PhysicsSync()
+    CharacterSync()
+}
+
+//! One simulation step of the configured fixed step. The caller owns the cadence and decides
+//! how many steps to run; use `Update` unless the game really wants manual stepping. The pass
+//! reconciles ECS components into bodies and characters, pushes entity poses into
+//! static/kinematic bodies and characters, advances Jolt by exactly one step, then copies the
+//! resulting poses back into Transform.
 [profile]
 def Step() {
     ReconcileComponents()
@@ -263,14 +281,23 @@ def Step() {
     CharacterSync()
 }
 
-//! Simulation step of `Step`. The default is 1/60 s; the game may tune it to match its fixed
-//! gameplay step. A non-positive value is ignored by the native layer.
+//! Simulation step used by both `Update` and `Step`. The default is 1/60 s; a non-positive
+//! value is ignored by the native layer.
 def SetFixedStep(step : float) {
     PhysicsSetFixedStep(step)
 }
 
 def FixedStep() : float {
     return PhysicsGetFixedStep()
+}
+
+//! Upper bound of the catch-up steps one `Update` may perform. The default is 4.
+def SetMaxSubsteps(steps : int) {
+    PhysicsSetMaxSubsteps(steps)
+}
+
+def MaxSubsteps() : int {
+    return PhysicsGetMaxSubsteps()
 }
 
 def private FloatBits(value : float) : uint64 {

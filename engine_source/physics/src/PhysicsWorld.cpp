@@ -463,8 +463,10 @@ struct PhysicsWorld::Impl {
     }
 
     PhysicsWorldConfig config;
-    //! Шаг Step(); настраивается игрой через SetFixedStep, аккумулятора здесь нет.
+    //! Собственный таймер физики: шаг, остаток frame_dt и предел догоняющих шагов.
     float fixed_step = 1.0f / 60.0f;
+    float accumulator = 0.0f;
+    uint32_t max_substeps = 4;
     BPLayerInterfaceImpl bp_layer;
     ObjectVsBroadPhaseLayerFilterImpl object_vs_bp;
     ObjectLayerPairFilterImpl layer_pair;
@@ -696,6 +698,7 @@ void PhysicsWorld::Clear() {
     }
 
     impl_->bodies.clear();
+    impl_->accumulator = 0.0f;
     {
         std::lock_guard lock(impl_->contacts_mutex);
         impl_->contacts.clear();
@@ -718,8 +721,38 @@ float PhysicsWorld::FixedStep() const {
     return impl_ ? impl_->fixed_step : 0.0f;
 }
 
+void PhysicsWorld::SetMaxSubsteps(uint32_t steps) {
+    if (!impl_)
+        return;
+    if (steps == 0) {
+        LogError(LogCategory::Physics, "PhysicsWorld::SetMaxSubsteps: нужно хотя бы один шаг");
+        return;
+    }
+    impl_->max_substeps = steps;
+}
+
+uint32_t PhysicsWorld::MaxSubsteps() const {
+    return impl_ ? impl_->max_substeps : 0;
+}
+
+void PhysicsWorld::Update(float frame_dt) {
+    if (!impl_ || !impl_->system || !(frame_dt > 0.0f) || !(impl_->fixed_step > 0.0f))
+        return;
+
+    impl_->accumulator += std::min(frame_dt, kMaxFrameDt);
+    uint32_t steps = 0;
+    while (impl_->accumulator >= impl_->fixed_step && steps < impl_->max_substeps) {
+        Step();
+        impl_->accumulator -= impl_->fixed_step;
+        ++steps;
+    }
+    // Долгий кадр не должен превращаться в спираль догоняющих шагов: остаток выбрасываем.
+    if (steps == impl_->max_substeps)
+        impl_->accumulator = 0.0f;
+}
+
 void PhysicsWorld::Step() {
-    if (!impl_ || !impl_->system)
+    if (!impl_ || !impl_->system || !(impl_->fixed_step > 0.0f))
         return;
 
     const float step_dt = impl_->fixed_step;
