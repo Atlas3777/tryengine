@@ -26,13 +26,13 @@ def Check(ok : bool; what : string) {
 def BuildPlan() : Ecs::EcsTemplate {
     var tpl <- Ecs::EcsTemplate()
     let idx = Ecs::AddTemplateNode(tpl)
-    var tag : Tag = Tag()
+    var entity_name : Name = Name()
     var payload = "probe_payload_"
     for (ch in range(8)) {
         payload += "7"
     }
-    tag.value = payload
-    AddTagToTemplate(tpl, idx, tag)
+    entity_name.value = payload
+    AddNameToTemplate(tpl, idx, entity_name)
     var transform = Transform()
     AddTransformToTemplate(tpl, idx, transform)
     return <- tpl
@@ -57,9 +57,9 @@ def main() : int {
     var ids <- Ecs::SpawnTemplate(tpl)
     Check(length(ids) == 1, "the plan spawns one entity")
     if (length(ids) == 1) {
-        let tag = EcsGet(ids[0], type<Tag>).value
-        print("tag = '{tag}'\n")
-        Check(tag == kExpected, "the plan keeps the string alive after its author dies")
+        let value = EcsGet(ids[0], type<Name>).value
+        print("name = '{value}'\n")
+        Check(value == kExpected, "the plan keeps the string alive after its author dies")
     }
     print("-- {g_failures} check(s) failed --\n")
     return g_failures == 0 ? 0 : 1

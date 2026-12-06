@@ -4,7 +4,75 @@ name: string = "ebat"
 nodes: Node[] = [
 	{
 		components: Component[] = [
-			Tag = {
+			ModelRender = {
+				material: u64 = 7342196801547385091
+				mesh: u64 = 7395470579360541591
+			}
+			Name = {
+				value: string = "Cube"
+			}
+			Transform = {
+				position: f32x3 = [0.24362785 -0.5024805 0.124013156]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [13.092852 10.056556 0.01]
+			}
+		]
+	}
+	{
+		components: Component[] = [
+			DirectionalLight = {
+				cast_shadows: bool = true
+				color: f32x3 = [1 0.97 0.92]
+				direction: f32x3 = [0.5 0.35 0.8]
+				intensity: f32 = 3
+			}
+			Name = {
+				value: string = "New Entity"
+			}
+			Transform = {
+				position: f32x3 = [0.3060387 0.12024748 2.661195]
+				rotation: f32x4 = [0.38597652 0.043743398 0.16130881 0.907242]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		components: Component[] = [
+			PointLight = {
+				color: f32x3 = [1 0.96 0.9]
+				intensity: f32 = 1.5
+				radius: f32 = 20
+			}
+			Name = {
+				value: string = "Default Light"
+			}
+			Transform = {
+				position: f32x3 = [1.31342 -3.590675 1.8497577]
+				rotation: f32x4 = [0.08541409 -0.20431751 0.37612292 0.89971685]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		components: Component[] = [
+			Camera = {
+				far_plane: f32 = 1000
+				fov: f32 = 70
+				near_plane: f32 = 0.1
+			}
+			Name = {
+				value: string = "GameCamera"
+			}
+			Transform = {
+				position: f32x3 = [0 0 5]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		components: Component[] = [
+			Name = {
 				value: string = "Sketchfab_model"
 			}
 			Transform = {
@@ -15,66 +83,10 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 0
+		parent: i32 = 4
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "root"
-			}
-			Transform = {
-				position: f32x3 = [0 0 0]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 1
-		components: Component[] = [
-			Tag = {
-				value: string = "GLTF_SceneRootNode"
-			}
-			Transform = {
-				position: f32x3 = [0 0 0]
-				rotation: f32x4 = [0.7071068 0 0 0.7071068]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 2
-		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_MurphyBed_2"
-			}
-			Transform = {
-				position: f32x3 = [-5 0 0]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 3
-		components: Component[] = [
-			ModelRender = {
-				material: u64 = 0
-				mesh: u64 = 726077074807720883
-			}
-			Tag = {
-				value: string = "Object_4"
-			}
-			Transform = {
-				position: f32x3 = [0 0 0]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 3
-		components: Component[] = [
-			Tag = {
-				value: string = "s4studio_mesh_0_0"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -86,25 +98,38 @@ nodes: Node[] = [
 	{
 		parent: i32 = 5
 		components: Component[] = [
-			ModelRender = {
-				material: u64 = 0
-				mesh: u64 = 8990122205378089754
-			}
-			Tag = {
-				value: string = "Object_6"
+			Name = {
+				value: string = "GLTF_SceneRootNode"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0.7071068 0 0 0.7071068]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 6
+		components: Component[] = [
+			Name = {
+				value: string = "TinyLiving_MurphyBed_2"
+			}
+			Transform = {
+				position: f32x3 = [-5 0 0]
 				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
 			}
 		]
 	}
 	{
-		parent: i32 = 3
+		parent: i32 = 7
 		components: Component[] = [
-			Tag = {
-				value: string = "s4studio_mesh_4_1"
+			ModelRender = {
+				material: u64 = 0
+				mesh: u64 = 726077074807720883
+			}
+			Name = {
+				value: string = "Object_4"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -116,42 +141,8 @@ nodes: Node[] = [
 	{
 		parent: i32 = 7
 		components: Component[] = [
-			ModelRender = {
-				material: u64 = 0
-				mesh: u64 = 2574393259714014009
-			}
-			Tag = {
-				value: string = "Object_8"
-			}
-			Transform = {
-				position: f32x3 = [0 0 0]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 2
-		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_MurphyLoveSeat_4"
-			}
-			Transform = {
-				position: f32x3 = [-3 0 0]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 9
-		components: Component[] = [
-			ModelRender = {
-				material: u64 = 0
-				mesh: u64 = 3264295888716604816
-			}
-			Tag = {
-				value: string = "Object_10"
+			Name = {
+				value: string = "s4studio_mesh_0_0"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -163,8 +154,25 @@ nodes: Node[] = [
 	{
 		parent: i32 = 9
 		components: Component[] = [
-			Tag = {
-				value: string = "s4studio_mesh_1_3"
+			ModelRender = {
+				material: u64 = 0
+				mesh: u64 = 8990122205378089754
+			}
+			Name = {
+				value: string = "Object_6"
+			}
+			Transform = {
+				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 7
+		components: Component[] = [
+			Name = {
+				value: string = "s4studio_mesh_4_1"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -178,9 +186,69 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
+				mesh: u64 = 2574393259714014009
+			}
+			Name = {
+				value: string = "Object_8"
+			}
+			Transform = {
+				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 6
+		components: Component[] = [
+			Name = {
+				value: string = "TinyLiving_MurphyLoveSeat_4"
+			}
+			Transform = {
+				position: f32x3 = [-3 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 13
+		components: Component[] = [
+			ModelRender = {
+				material: u64 = 0
+				mesh: u64 = 3264295888716604816
+			}
+			Name = {
+				value: string = "Object_10"
+			}
+			Transform = {
+				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 13
+		components: Component[] = [
+			Name = {
+				value: string = "s4studio_mesh_1_3"
+			}
+			Transform = {
+				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 15
+		components: Component[] = [
+			ModelRender = {
+				material: u64 = 0
 				mesh: u64 = 2663657617652471615
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_12"
 			}
 			Transform = {
@@ -191,9 +259,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_BotanicalBookends_5"
 			}
 			Transform = {
@@ -204,13 +272,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 13
+		parent: i32 = 17
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 13451670437182869878
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_14"
 			}
 			Transform = {
@@ -221,9 +289,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_MediaMarathoner_8"
 			}
 			Transform = {
@@ -234,13 +302,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 15
+		parent: i32 = 19
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 6031293327909370997
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_16"
 			}
 			Transform = {
@@ -251,70 +319,10 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 15
+		parent: i32 = 19
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "s4studio_mesh_3_7"
-			}
-			Transform = {
-				position: f32x3 = [0 0 0]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 17
-		components: Component[] = [
-			ModelRender = {
-				material: u64 = 0
-				mesh: u64 = 3974438684548453052
-			}
-			Tag = {
-				value: string = "Object_18"
-			}
-			Transform = {
-				position: f32x3 = [0 0 0]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 2
-		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_MediaMarathoner_AllontheWall_10"
-			}
-			Transform = {
-				position: f32x3 = [0.4 0 0.2999997]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 19
-		components: Component[] = [
-			ModelRender = {
-				material: u64 = 0
-				mesh: u64 = 17929452535425380331
-			}
-			Tag = {
-				value: string = "Object_20"
-			}
-			Transform = {
-				position: f32x3 = [0 0 0]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 19
-		components: Component[] = [
-			Tag = {
-				value: string = "s4studio_mesh_3.001_9"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -328,10 +336,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 14022145420905586130
+				mesh: u64 = 3974438684548453052
 			}
-			Tag = {
-				value: string = "Object_22"
+			Name = {
+				value: string = "Object_18"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -341,13 +349,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_SirCumferenceCoffeeTable_11"
+			Name = {
+				value: string = "TinyLiving_MediaMarathoner_AllontheWall_10"
 			}
 			Transform = {
-				position: f32x3 = [-2.5 0 2.6]
+				position: f32x3 = [0.4 0 0.2999997]
 				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
 			}
@@ -358,10 +366,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 8888616393358494202
+				mesh: u64 = 17929452535425380331
 			}
-			Tag = {
-				value: string = "Object_24"
+			Name = {
+				value: string = "Object_20"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -371,13 +379,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 23
 		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_LovelyLoveseat_12"
+			Name = {
+				value: string = "s4studio_mesh_3.001_9"
 			}
 			Transform = {
-				position: f32x3 = [-3 0 1]
+				position: f32x3 = [0 0 0]
 				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
 			}
@@ -388,10 +396,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 17143569731499808147
+				mesh: u64 = 14022145420905586130
 			}
-			Tag = {
-				value: string = "Object_26"
+			Name = {
+				value: string = "Object_22"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -401,13 +409,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_Space-SavingSingle_13"
+			Name = {
+				value: string = "TinyLiving_SirCumferenceCoffeeTable_11"
 			}
 			Transform = {
-				position: f32x3 = [-5.4 0 2.7]
+				position: f32x3 = [-2.5 0 2.6]
 				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
 			}
@@ -418,10 +426,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 2494466235217284208
+				mesh: u64 = 8888616393358494202
 			}
-			Tag = {
-				value: string = "Object_28"
+			Name = {
+				value: string = "Object_24"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -431,14 +439,14 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_JustALittlePeek_18"
+			Name = {
+				value: string = "TinyLiving_LovelyLoveseat_12"
 			}
 			Transform = {
-				position: f32x3 = [-8 0 1]
-				rotation: f32x4 = [0 -0.7071068 0 0.7071068]
+				position: f32x3 = [-3 0 1]
+				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
 			}
 		]
@@ -448,10 +456,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 12902887294098105753
+				mesh: u64 = 17143569731499808147
 			}
-			Tag = {
-				value: string = "Object_30"
+			Name = {
+				value: string = "Object_26"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -461,13 +469,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 29
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
-				value: string = "s4studio_mesh_0.001_14"
+			Name = {
+				value: string = "TinyLiving_Space-SavingSingle_13"
 			}
 			Transform = {
-				position: f32x3 = [0 0 0]
+				position: f32x3 = [-5.4 0 2.7]
 				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
 			}
@@ -478,10 +486,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 12943321870661767894
+				mesh: u64 = 2494466235217284208
 			}
-			Tag = {
-				value: string = "Object_32"
+			Name = {
+				value: string = "Object_28"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -491,10 +499,27 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 29
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
-				value: string = "s4studio_mesh_1.001_15"
+			Name = {
+				value: string = "TinyLiving_JustALittlePeek_18"
+			}
+			Transform = {
+				position: f32x3 = [-8 0 1]
+				rotation: f32x4 = [0 -0.7071068 0 0.7071068]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 33
+		components: Component[] = [
+			ModelRender = {
+				material: u64 = 0
+				mesh: u64 = 12902887294098105753
+			}
+			Name = {
+				value: string = "Object_30"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -506,25 +531,8 @@ nodes: Node[] = [
 	{
 		parent: i32 = 33
 		components: Component[] = [
-			ModelRender = {
-				material: u64 = 0
-				mesh: u64 = 2423253071036424607
-			}
-			Tag = {
-				value: string = "Object_34"
-			}
-			Transform = {
-				position: f32x3 = [0 0 0]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 29
-		components: Component[] = [
-			Tag = {
-				value: string = "s4studio_mesh_2.001_16"
+			Name = {
+				value: string = "s4studio_mesh_0.001_14"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -538,10 +546,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 9939011442206921372
+				mesh: u64 = 12943321870661767894
 			}
-			Tag = {
-				value: string = "Object_36"
+			Name = {
+				value: string = "Object_32"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -551,10 +559,10 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 29
+		parent: i32 = 33
 		components: Component[] = [
-			Tag = {
-				value: string = "s4studio_mesh_3.002_17"
+			Name = {
+				value: string = "s4studio_mesh_1.001_15"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -568,10 +576,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 5645386376281625173
+				mesh: u64 = 2423253071036424607
 			}
-			Tag = {
-				value: string = "Object_38"
+			Name = {
+				value: string = "Object_34"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -581,13 +589,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 33
 		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_DonTrippLightFixture_19"
+			Name = {
+				value: string = "s4studio_mesh_2.001_16"
 			}
 			Transform = {
-				position: f32x3 = [-2 3 1]
+				position: f32x3 = [0 0 0]
 				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
 			}
@@ -598,10 +606,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 12277960924680109874
+				mesh: u64 = 9939011442206921372
 			}
-			Tag = {
-				value: string = "Object_40"
+			Name = {
+				value: string = "Object_36"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -611,13 +619,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 33
 		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_LampWithoutStorage_20"
+			Name = {
+				value: string = "s4studio_mesh_3.002_17"
 			}
 			Transform = {
-				position: f32x3 = [-6.4 0 -0.6999999]
+				position: f32x3 = [0 0 0]
 				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
 			}
@@ -628,10 +636,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 17159622881926059723
+				mesh: u64 = 5645386376281625173
 			}
-			Tag = {
-				value: string = "Object_42"
+			Name = {
+				value: string = "Object_38"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -641,13 +649,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_MyKindaZen_22"
+			Name = {
+				value: string = "TinyLiving_DonTrippLightFixture_19"
 			}
 			Transform = {
-				position: f32x3 = [-6.2443814 0.7999756 3.2]
+				position: f32x3 = [-2 3 1]
 				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
 			}
@@ -658,10 +666,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 4772613053452011883
+				mesh: u64 = 12277960924680109874
 			}
-			Tag = {
-				value: string = "Object_44"
+			Name = {
+				value: string = "Object_40"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -671,13 +679,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 43
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
-				value: string = "s4studio_mesh_2.002_21"
+			Name = {
+				value: string = "TinyLiving_LampWithoutStorage_20"
 			}
 			Transform = {
-				position: f32x3 = [0 0 0]
+				position: f32x3 = [-6.4 0 -0.6999999]
 				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
 			}
@@ -688,9 +696,69 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
+				mesh: u64 = 17159622881926059723
+			}
+			Name = {
+				value: string = "Object_42"
+			}
+			Transform = {
+				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 6
+		components: Component[] = [
+			Name = {
+				value: string = "TinyLiving_MyKindaZen_22"
+			}
+			Transform = {
+				position: f32x3 = [-6.2443814 0.7999756 3.2]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 47
+		components: Component[] = [
+			ModelRender = {
+				material: u64 = 0
+				mesh: u64 = 4772613053452011883
+			}
+			Name = {
+				value: string = "Object_44"
+			}
+			Transform = {
+				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 47
+		components: Component[] = [
+			Name = {
+				value: string = "s4studio_mesh_2.002_21"
+			}
+			Transform = {
+				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 49
+		components: Component[] = [
+			ModelRender = {
+				material: u64 = 0
 				mesh: u64 = 865305938932217682
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_46"
 			}
 			Transform = {
@@ -701,9 +769,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_TheModernDeskLamp_23"
 			}
 			Transform = {
@@ -714,13 +782,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 47
+		parent: i32 = 51
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 12510219204091759889
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_48"
 			}
 			Transform = {
@@ -731,9 +799,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_PowerTowerDresser_24"
 			}
 			Transform = {
@@ -744,13 +812,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 49
+		parent: i32 = 53
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 13647479687799065192
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_50"
 			}
 			Transform = {
@@ -761,9 +829,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinytLiving_MiracleMirror_26"
 			}
 			Transform = {
@@ -774,13 +842,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 51
+		parent: i32 = 55
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 9556154804787291447
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_52"
 			}
 			Transform = {
@@ -791,9 +859,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 51
+		parent: i32 = 55
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "s4studio_mesh_2.003_25"
 			}
 			Transform = {
@@ -804,13 +872,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 53
+		parent: i32 = 57
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 15225032641802345646
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_54"
 			}
 			Transform = {
@@ -821,9 +889,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_VerticalMiniGarden_27"
 			}
 			Transform = {
@@ -834,13 +902,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 55
+		parent: i32 = 59
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 1383099830046049005
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_56"
 			}
 			Transform = {
@@ -851,9 +919,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_TieredShelf_29"
 			}
 			Transform = {
@@ -864,13 +932,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 57
+		parent: i32 = 61
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 12518670683282547220
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_58"
 			}
 			Transform = {
@@ -881,70 +949,10 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 57
+		parent: i32 = 61
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "s4studio_mesh_1.003_28"
-			}
-			Transform = {
-				position: f32x3 = [0 0 0]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 59
-		components: Component[] = [
-			ModelRender = {
-				material: u64 = 0
-				mesh: u64 = 6015981666543904051
-			}
-			Tag = {
-				value: string = "Object_60"
-			}
-			Transform = {
-				position: f32x3 = [0 0 0]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 2
-		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_OpenShelf_31"
-			}
-			Transform = {
-				position: f32x3 = [-6.6000004 1.6999999 3.2]
-				rotation: f32x4 = [0 0.7071068 0 0.7071068]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 61
-		components: Component[] = [
-			ModelRender = {
-				material: u64 = 0
-				mesh: u64 = 14280026797114272922
-			}
-			Tag = {
-				value: string = "Object_62"
-			}
-			Transform = {
-				position: f32x3 = [0 0 0]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		parent: i32 = 61
-		components: Component[] = [
-			Tag = {
-				value: string = "s4studio_mesh_2.004_30"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -958,10 +966,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 13801240444677860220
+				mesh: u64 = 6015981666543904051
 			}
-			Tag = {
-				value: string = "Object_64"
+			Name = {
+				value: string = "Object_60"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -971,14 +979,14 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_TheSinkzBathroomVanity_32"
+			Name = {
+				value: string = "TinyLiving_OpenShelf_31"
 			}
 			Transform = {
-				position: f32x3 = [-1.4999999 0 0]
-				rotation: f32x4 = [0 0 0 1]
+				position: f32x3 = [-6.6000004 1.6999999 3.2]
+				rotation: f32x4 = [0 0.7071068 0 0.7071068]
 				scale: f32x3 = [1 1 1]
 			}
 		]
@@ -988,10 +996,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 8003310385447707957
+				mesh: u64 = 14280026797114272922
 			}
-			Tag = {
-				value: string = "Object_66"
+			Name = {
+				value: string = "Object_62"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -1001,13 +1009,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 65
 		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_LovelyArmchair_33"
+			Name = {
+				value: string = "s4studio_mesh_2.004_30"
 			}
 			Transform = {
-				position: f32x3 = [-1.5 0 1.2]
+				position: f32x3 = [0 0 0]
 				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
 			}
@@ -1018,10 +1026,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 8805375554757408310
+				mesh: u64 = 13801240444677860220
 			}
-			Tag = {
-				value: string = "Object_68"
+			Name = {
+				value: string = "Object_64"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -1031,14 +1039,14 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
-				value: string = "TinyLiving_OrbitalHighDining_35"
+			Name = {
+				value: string = "TinyLiving_TheSinkzBathroomVanity_32"
 			}
 			Transform = {
-				position: f32x3 = [-6.1000004 0 2.2]
-				rotation: f32x4 = [0 0.7071068 0 0.7071068]
+				position: f32x3 = [-1.4999999 0 0]
+				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
 			}
 		]
@@ -1048,10 +1056,10 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
-				mesh: u64 = 16999883059519201023
+				mesh: u64 = 8003310385447707957
 			}
-			Tag = {
-				value: string = "Object_70"
+			Name = {
+				value: string = "Object_66"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
@@ -1061,13 +1069,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 69
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
-				value: string = "s4studio_mesh_2.005_34"
+			Name = {
+				value: string = "TinyLiving_LovelyArmchair_33"
 			}
 			Transform = {
-				position: f32x3 = [0 0 0]
+				position: f32x3 = [-1.5 0 1.2]
 				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
 			}
@@ -1078,9 +1086,69 @@ nodes: Node[] = [
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
+				mesh: u64 = 8805375554757408310
+			}
+			Name = {
+				value: string = "Object_68"
+			}
+			Transform = {
+				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 6
+		components: Component[] = [
+			Name = {
+				value: string = "TinyLiving_OrbitalHighDining_35"
+			}
+			Transform = {
+				position: f32x3 = [-6.1000004 0 2.2]
+				rotation: f32x4 = [0 0.7071068 0 0.7071068]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 73
+		components: Component[] = [
+			ModelRender = {
+				material: u64 = 0
+				mesh: u64 = 16999883059519201023
+			}
+			Name = {
+				value: string = "Object_70"
+			}
+			Transform = {
+				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 73
+		components: Component[] = [
+			Name = {
+				value: string = "s4studio_mesh_2.005_34"
+			}
+			Transform = {
+				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		parent: i32 = 75
+		components: Component[] = [
+			ModelRender = {
+				material: u64 = 0
 				mesh: u64 = 12317566882587334480
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_72"
 			}
 			Transform = {
@@ -1091,9 +1159,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_ModernPouffe_36"
 			}
 			Transform = {
@@ -1104,13 +1172,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 73
+		parent: i32 = 77
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 4063772571789600505
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_74"
 			}
 			Transform = {
@@ -1121,9 +1189,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_TinyDeskForTinyLiving_37"
 			}
 			Transform = {
@@ -1134,13 +1202,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 75
+		parent: i32 = 79
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 12244621816552913114
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_76"
 			}
 			Transform = {
@@ -1151,9 +1219,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_StubbyCubbyDresser_38"
 			}
 			Transform = {
@@ -1164,13 +1232,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 77
+		parent: i32 = 81
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 2559054660261195379
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_78"
 			}
 			Transform = {
@@ -1181,9 +1249,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_SimpleandCleanArt_39"
 			}
 			Transform = {
@@ -1194,13 +1262,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 79
+		parent: i32 = 83
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 10338540868120797012
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_80"
 			}
 			Transform = {
@@ -1211,9 +1279,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_ContemporaryCarpet_40"
 			}
 			Transform = {
@@ -1224,13 +1292,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 81
+		parent: i32 = 85
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 11519894942357681709
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_82"
 			}
 			Transform = {
@@ -1241,9 +1309,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_NotQuiteOrbitalSitting_41"
 			}
 			Transform = {
@@ -1254,13 +1322,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 83
+		parent: i32 = 87
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 14158238941320212813
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_84"
 			}
 			Transform = {
@@ -1271,9 +1339,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_LovelyDiningChair_42"
 			}
 			Transform = {
@@ -1284,13 +1352,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 85
+		parent: i32 = 89
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 735118097648291828
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_86"
 			}
 			Transform = {
@@ -1301,9 +1369,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_NotATableEnd_43"
 			}
 			Transform = {
@@ -1314,13 +1382,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 87
+		parent: i32 = 91
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 14843693320662042519
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_88"
 			}
 			Transform = {
@@ -1331,9 +1399,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_TinyConsole_44"
 			}
 			Transform = {
@@ -1344,13 +1412,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 89
+		parent: i32 = 93
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 3424245366053686542
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_90"
 			}
 			Transform = {
@@ -1361,9 +1429,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_CompactLavatory_45"
 			}
 			Transform = {
@@ -1374,13 +1442,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 91
+		parent: i32 = 95
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 17575794542809730289
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_92"
 			}
 			Transform = {
@@ -1391,9 +1459,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 2
+		parent: i32 = 6
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "TinyLiving_PowerTowerBookcase_47"
 			}
 			Transform = {
@@ -1404,13 +1472,13 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 93
+		parent: i32 = 97
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 1741344749783042632
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_94"
 			}
 			Transform = {
@@ -1421,9 +1489,9 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 93
+		parent: i32 = 97
 		components: Component[] = [
-			Tag = {
+			Name = {
 				value: string = "s4studio_mesh_1.002_46"
 			}
 			Transform = {
@@ -1434,87 +1502,19 @@ nodes: Node[] = [
 		]
 	}
 	{
-		parent: i32 = 95
+		parent: i32 = 99
 		components: Component[] = [
 			ModelRender = {
 				material: u64 = 0
 				mesh: u64 = 17163688725366189899
 			}
-			Tag = {
+			Name = {
 				value: string = "Object_96"
 			}
 			Transform = {
 				position: f32x3 = [0 0 0]
 				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		components: Component[] = [
-			Camera = {
-				far_plane: f32 = 1000
-				fov: f32 = 70
-				near_plane: f32 = 0.1
-			}
-			Tag = {
-				value: string = "GameCamera"
-			}
-			Transform = {
-				position: f32x3 = [0 0 5]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		components: Component[] = [
-			PointLight = {
-				color: f32x3 = [1 0.96 0.9]
-				intensity: f32 = 1.5
-				radius: f32 = 20
-			}
-			Tag = {
-				value: string = "Default Light"
-			}
-			Transform = {
-				position: f32x3 = [1.31342 -3.590675 1.8497577]
-				rotation: f32x4 = [0.08541409 -0.20431751 0.37612292 0.89971685]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		components: Component[] = [
-			DirectionalLight = {
-				cast_shadows: bool = true
-				color: f32x3 = [1 0.97 0.92]
-				direction: f32x3 = [0.5 0.35 0.8]
-				intensity: f32 = 3
-			}
-			Tag = {
-				value: string = "New Entity"
-			}
-			Transform = {
-				position: f32x3 = [0.3060387 0.12024748 2.661195]
-				rotation: f32x4 = [0.38279653 0.68785506 -0.16871649 0.59317535]
-				scale: f32x3 = [1 1 1]
-			}
-		]
-	}
-	{
-		components: Component[] = [
-			ModelRender = {
-				material: u64 = 7342196801547385091
-				mesh: u64 = 7395470579360541591
-			}
-			Tag = {
-				value: string = "Cube"
-			}
-			Transform = {
-				position: f32x3 = [0.24362785 -0.5024805 0.124013156]
-				rotation: f32x4 = [0 0 0 1]
-				scale: f32x3 = [13.092852 10.056556 0.01]
 			}
 		]
 	}

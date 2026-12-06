@@ -34,9 +34,9 @@ def Check(ok : bool; what : string) {
 def BuildA() : Ecs::EcsTemplate {
     var tpl <- Ecs::EcsTemplate()
     let root = Ecs::AddTemplateNode(tpl)
-    AddTagToTemplate(tpl, root, Tag(value = "A"))
+    AddNameToTemplate(tpl, root, Name(value = "A"))
     let child = Ecs::AddTemplateNode(tpl, root)
-    AddTagToTemplate(tpl, child, Tag(value = "A-child"))
+    AddNameToTemplate(tpl, child, Name(value = "A-child"))
     return <- tpl
 }
 
@@ -48,12 +48,12 @@ def private Heap(var tpl : Ecs::EcsTemplate) : Ecs::EcsTemplate? {
 def BuildB() : Ecs::EcsTemplate {
     var tpl <- Ecs::EcsTemplate()
     let root = Ecs::AddTemplateNode(tpl)
-    AddTagToTemplate(tpl, root, Tag(value = "B"))
+    AddNameToTemplate(tpl, root, Name(value = "B"))
     let inst = Ecs::AddTemplateNode(tpl, root)
     unsafe {
         (*tpl.nodes[inst]).prefab = PREFAB_A
     }
-    AddTagToTemplate(tpl, inst, Tag(value = "B-override"))
+    AddNameToTemplate(tpl, inst, Name(value = "B-override"))
     return <- tpl
 }
 
@@ -97,13 +97,13 @@ def main() : int {
     unsafe {
         (*scene.nodes[root]).prefab = PREFAB_A
     }
-    AddTagToTemplate(scene, root, Tag(value = "scene-override"))
+    AddNameToTemplate(scene, root, Name(value = "scene-override"))
 
     var ids <- Ecs::SpawnTemplate(scene)
     Check(length(ids) == 2, "the instance expands into the prefab's two nodes")
     if (length(ids) == 2) {
-        Check(EcsGet(ids[0], type<Tag>).value == "scene-override", "the node overrides the prefab root")
-        Check(EcsGet(ids[1], type<Tag>).value == "A-child", "the prefab child is spawned")
+        Check(EcsGet(ids[0], type<Name>).value == "scene-override", "the node overrides the prefab root")
+        Check(EcsGet(ids[1], type<Name>).value == "A-child", "the prefab child is spawned")
         Check(ParentOf(ids[1]) == ids[0], "the prefab child keeps its parent")
         Check(EcsGet(ids[0], type<Instance>).id == PREFAB_A, "the root remembers the prefab id")
     }
@@ -119,8 +119,8 @@ def main() : int {
     var againIds <- Ecs::SpawnTemplate(again)
     Check(length(againIds) == 2, "the reference respawns the expanded prefab")
     if (length(againIds) == 2) {
-        Check(EcsGet(againIds[0], type<Tag>).value == "scene-override", "the override survives the round-trip")
-        Check(EcsGet(againIds[1], type<Tag>).value == "A-child", "the prefab child survives the round-trip")
+        Check(EcsGet(againIds[0], type<Name>).value == "scene-override", "the override survives the round-trip")
+        Check(EcsGet(againIds[1], type<Name>).value == "A-child", "the prefab child survives the round-trip")
     }
 
     // A prefab that instances another prefab: expansion is recursive.
@@ -132,9 +132,9 @@ def main() : int {
     var nested <- Ecs::SpawnTemplate(sceneB)
     Check(length(nested) == 3, "nesting expands B, A and A's child")
     if (length(nested) == 3) {
-        Check(EcsGet(nested[0], type<Tag>).value == "B", "B's root is the instance root")
-        Check(EcsGet(nested[1], type<Tag>).value == "B-override", "B overrides A's root")
-        Check(EcsGet(nested[2], type<Tag>).value == "A-child", "A's child is expanded under the nested instance")
+        Check(EcsGet(nested[0], type<Name>).value == "B", "B's root is the instance root")
+        Check(EcsGet(nested[1], type<Name>).value == "B-override", "B overrides A's root")
+        Check(EcsGet(nested[2], type<Name>).value == "A-child", "A's child is expanded under the nested instance")
         Check(ParentOf(nested[1]) == nested[0], "the nested instance hangs from B's root")
     }
 

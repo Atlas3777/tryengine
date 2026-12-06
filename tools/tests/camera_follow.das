@@ -28,20 +28,20 @@ def private PositionOf(eid : EntityId) : float3 {
 [export]
 def main() : int {
     let game_camera = Spawn()
-    EcsSet(game_camera, Tag(value = "GameCamera"))
+    EcsSet(game_camera, Name(value = "GameCamera"))
     ApplyEntityTransform(game_camera, float3(0.0f, 0.0f, 1.0f),
                          float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
     EcsSet(game_camera, Camera())
 
     let editor_camera = Spawn()
-    EcsSet(editor_camera, Tag(value = "EditorCamera"))
+    EcsSet(editor_camera, Name(value = "EditorCamera"))
     ApplyEntityTransform(editor_camera, float3(0.0f, 0.0f, 5.0f),
                          float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
     EcsSet(editor_camera, EditorCameraTag())
     EcsSet(editor_camera, Camera())
 
     let plain = Spawn()
-    EcsSet(plain, Tag(value = "Plain"))
+    EcsSet(plain, Name(value = "Plain"))
     ApplyEntityTransform(plain, float3(9.0f, 9.0f, 9.0f),
                          float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
 

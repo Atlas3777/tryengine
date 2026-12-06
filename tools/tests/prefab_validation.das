@@ -30,11 +30,11 @@ def Check(ok : bool; what : string) {
 //! against the real output rather than a hand-written copy.
 def BaseText() : string {
     let root = Spawn()
-    EcsSet(root, Tag(value = "root"))
+    EcsSet(root, Name(value = "root"))
     ApplyEntityTransform(root, float3(1.0f, 2.0f, 3.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
                          float3(1.0f, 1.0f, 1.0f))
     let child = Spawn()
-    EcsSet(child, Tag(value = "child"))
+    EcsSet(child, Name(value = "child"))
     ApplyEntityTransform(child, float3(0.0f, 0.0f, 5.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
                          float3(1.0f, 1.0f, 1.0f))
     AddChild(root, child)
@@ -61,10 +61,10 @@ def main() : int {
     Check(length(ids) == 2, "the valid plan spawns both nodes")
     if (length(ids) == 2) {
         Check(ParentOf(ids[1]) == ids[0], "the valid plan links the child to the root")
-        Check(EcsGet(ids[0], type<Tag>).value == "root", "the root keeps its tag")
+        Check(EcsGet(ids[0], type<Name>).value == "root", "the root keeps its tag")
     }
 
-    Rejected(replace(base, "Tag = \{", "NoSuchComponent = \{"), "an unknown component")
+    Rejected(replace(base, "Name = \{", "NoSuchComponent = \{"), "an unknown component")
     Rejected(replace(base, "Transform = \{", "NoSuchComponent = \{"),
              "an unknown component inside a value")
     Rejected(replace(base, "parent: i32 = 0\n", "parent: i32 = 1\n"), "a self parent")

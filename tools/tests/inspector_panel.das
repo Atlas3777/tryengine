@@ -53,7 +53,7 @@ def main() : int {
     // Three non-hidden components (plus the transient ones the catalog skips) is the state
     // that draws several component headers in one frame.
     let eid = Spawn()
-    EcsSet(eid, Tag(value = "inspector probe"))
+    EcsSet(eid, Name(value = "inspector probe"))
     EcsSet(eid, Transform())
     EcsSet(eid, ModelRender())
     EcsSet(eid, PointLight())

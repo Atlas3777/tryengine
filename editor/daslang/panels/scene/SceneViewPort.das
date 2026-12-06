@@ -101,18 +101,24 @@ def public GetViewportDropPoint() : float3 {
     return DropPointAt(scene_viewport_mouse.pos, scene_viewport_size)
 }
 
-//! Ground point at the centre of the scene viewport. Tools that create an object from a
-//! panel button have no meaningful cursor position in the image, so they place it in front
-//! of the editor camera instead of at its last hover point.
-def public GetViewportCenterDropPoint() : float3 {
-    return DropPointAt(scene_viewport_size * 0.5f, scene_viewport_size)
-}
+//! How far in front of the editor camera a menu-created object lands.
+let private kSpawnDistance : float = 5.0f
 
-//! Same centre point, clamped to the Z=0 floor. The primitive kit always builds on the
-//! ground: with a horizontal view the centre ray has no floor hit and `DropPointAt` returns
-//! a point at camera height, which would leave a new cube floating in the air.
-def public GetViewportCenterGroundPoint() : float3 {
-    let point = GetViewportCenterDropPoint()
+//! Where an object created from a panel or menu button is placed. Such an action has no cursor
+//! position in the image, and a ground ray through the viewport centre lands far from the
+//! camera: with a horizontal view it misses the floor and `DropPointAt` falls back to a point
+//! ten units ahead. Placement therefore takes a fixed short step along the view direction and
+//! drops the result to the Z=0 floor, so a new object appears right in front of the camera.
+def public GetViewportSpawnPoint() : float3 {
+    var origin = float3(0.0f, 0.0f, 0.0f)
+    var direction = float3(0.0f, 1.0f, 0.0f)
+
+    query() $(world : WorldTransform; camera : Camera; editorCameraTag : EditorCameraTag) {
+        origin = world.position
+        direction = normalize(quat_mul_vec(world.rotation, float3(0.0f, 1.0f, 0.0f)))
+    }
+
+    let point = origin + direction * kSpawnDistance
     return float3(point.x, point.y, 0.0f)
 }
 

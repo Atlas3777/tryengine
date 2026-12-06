@@ -31,7 +31,7 @@ def main() : int {
         scale = float3(2.0f, 2.0f, 0.5f)
     )
     ApplyEntityTransform(eid, authored)
-    EcsSet(eid, Tag(value = "door with spaces"))
+    EcsSet(eid, Name(value = "door with spaces"))
     EcsSet(eid, MeshScale(scale = float3(2.0f, 3.0f, 4.0f)))
 
     let text = EcsIO::WriteTemplate(eid, EcsIO::EcsTemplateKind.Scene, "roundtrip")
@@ -50,7 +50,7 @@ def main() : int {
     Check(length(restored.position - authored.position) < 1e-4f, "the position survives")
     Check(abs(dot(restored.rotation, authored.rotation)) > 1.0f - 1e-4f, "the rotation survives")
     Check(length(restored.scale - authored.scale) < 1e-4f, "the scale survives")
-    Check(EcsGet(ids[0], type<Tag>).value == "door with spaces", "a string component survives")
+    Check(EcsGet(ids[0], type<Name>).value == "door with spaces", "a string component survives")
     Check(length(EcsGet(ids[0], type<MeshScale>).scale - float3(2.0f, 3.0f, 4.0f)) < 1e-4f,
           "a second component survives")
 

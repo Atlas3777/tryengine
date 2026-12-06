@@ -1,5 +1,6 @@
 #include "editor/EditorApp.hpp"
 
+#include <SDL3/SDL.h>
 #include <cstdlib>
 #include <string_view>
 
@@ -49,6 +50,19 @@ void EditorApp::Init() {
     // Vulkan. Кольцо окна Log регистрируется само при первом LogInfo; окно читает его.
     InstallLogFileSink();
     startup_begin_ = std::chrono::steady_clock::now();
+
+    // ImGui multi-viewport (a panel dragged outside the main window, e.g. onto another monitor)
+    // needs the SDL3 backend to read the global mouse position, which it supports on X11 and not
+    // on Wayland: Wayland gives no global pointer and lets clients position only their own
+    // surfaces. A Wayland session that also has XWayland (DISPLAY set) therefore starts the
+    // editor under X11. An explicit SDL_VIDEODRIVER always wins, and a Wayland-only box keeps
+    // its driver — ImGuiPass then reports multi-viewport unavailable.
+    const char* requested_driver = SDL_GetHint(SDL_HINT_VIDEO_DRIVER);
+    if ((requested_driver == nullptr || *requested_driver == '\0') && std::getenv("WAYLAND_DISPLAY") != nullptr &&
+        std::getenv("DISPLAY") != nullptr) {
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
+        LogInfo("Wayland session with XWayland: starting under X11 so ImGui panels can leave the main window");
+    }
 
     vulkan_device_ = std::make_unique<VulkanDevice>(1280, 720, "tryengine");
     frame_sync_ = std::make_unique<FrameSync>(*vulkan_device_);

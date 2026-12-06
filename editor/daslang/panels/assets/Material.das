@@ -79,6 +79,14 @@ var private last_asset_generation : uint64 = 0ul
 // повторный выбор того же .mat снова его открывает.
 var private last_browser_serial : uint64 = 0ul
 
+// A live material edit is one undo step per gesture. The first widget that actually changes a
+// value takes the document snapshot (ConfigFormat text), and the frame with no active widget
+// commits it; the same text is what Undo writes back through the restore hook.
+var private edit_active : bool = false
+var private edit_before : string = ""
+var private edit_path : string = ""
+var private edit_guid : uint64 = 0ul
+
 // Диалог создания материала.
 var private create_popup = PopupState(open = false)
 var private create_name <- InputTextState()
@@ -384,7 +392,45 @@ def private ApplyParamLive(p : MaterialParam; var value : ConfigValue) {
     }
 }
 
+def private BeginMaterialEdit() {
+    if (edit_active || !material_loaded || material_readonly || material_guid == 0ul) {
+        return
+    }
+    edit_before = WriteMaterial(material)
+    edit_path = material_path
+    edit_guid = material_guid
+    edit_active = true
+}
+
+def private CancelMaterialEdit() {
+    edit_active = false
+    edit_before = ""
+    edit_path = ""
+    edit_guid = 0ul
+}
+
+def private FinishMaterialEdit() {
+    if (!edit_active) {
+        return
+    }
+    edit_active = false
+    let before = edit_before
+    let path = edit_path
+    let guid = edit_guid
+    edit_before = ""
+    edit_path = ""
+    edit_guid = 0ul
+    if (guid == 0ul || empty(path)) {
+        return
+    }
+    // Coalesced: a dragged slider and a couple of clicked buttons of the same material are one
+    // step, exactly like a dragged Inspector field.
+    UndoRedo::PushAssetEdit(guid, path, before, WriteMaterial(material), true)
+}
+
 def private SetParam(p : MaterialParam; var value : ConfigValue) {
+    // The snapshot has to be taken before the change; `material` still holds the old value here.
+    BeginMaterialEdit()
     // Apply before SetParamIn moves the variant into the config field.
     ApplyParamLive(p, value)
     if (p.kind == "texture") {
@@ -596,6 +642,9 @@ def private RequestSchema() {
 // авторитетного файла это uid из sidecar-файла, и именно он уходит в `model.material` при
 // Apply.
 def private LoadMaterialAt(path : string; guid : uint64) {
+    // Switching documents ends the current gesture: the pending snapshot belongs to the
+    // material that is open right now.
+    FinishMaterialEdit()
     material_path = path
 
     let text = fio::fread(path)
@@ -924,6 +973,39 @@ def private DrawCreateDialog() {
 }
 
 // ---------------------------------------------------------------------------
+// Undo/Redo
+// ---------------------------------------------------------------------------
+
+//! Writes a stored document back into the live material. UndoRedo owns the history and the
+//! Material panel owns the format, so this is the hook it registers at startup. The panel's
+//! copy follows when the same document is open, otherwise the next widget frame would write
+//! the stale values back into the material.
+def private RestoreMaterialText(guid : uint64; path : string; text : string) : bool {
+    if (guid == 0ul) {
+        return false
+    }
+    // Undo can arrive in the middle of a gesture; the stored snapshot wins, and the pending
+    // one must not be committed afterwards as if it still described the material.
+    CancelMaterialEdit()
+    if (!ApplyMaterialConfigText(guid, text)) {
+        status = "undo: could not apply '{path}'"
+        return false
+    }
+    if (guid == material_guid && path == material_path) {
+        var error = ""
+        if (!ParseMaterial(text, material, error)) {
+            status = "undo: '{path}' did not parse: {error}"
+        }
+    }
+    return true
+}
+
+[init]
+def private InitMaterialUndo() {
+    UndoRedo::SetAssetRestoreHook(@@RestoreMaterialText)
+}
+
+// ---------------------------------------------------------------------------
 // Панель
 // ---------------------------------------------------------------------------
 
@@ -1054,5 +1136,11 @@ def DrawMaterialEditor() {
         }
 
         DrawCreateDialog()
+    }
+
+    // One gesture is one undo step: the first changed widget opened the snapshot, and the
+    // frame that no longer holds any widget closes it.
+    if (edit_active && !IsAnyItemActive()) {
+        FinishMaterialEdit()
     }
 }

@@ -24,13 +24,13 @@ require tryeditor/panels/scene/Hierarchy
 
 var private g_save_selection_eid : EntityId = INVALID_ENTITY_ID
 
-def private SelectedEntityTag() : string {
+def private SelectedEntityName() : string {
     if (!EcsIsAlive(selected_eid)) {
         return ""
     }
-    var tag : Tag = Tag()
-    EcsTryGet(selected_eid, type<Tag>, tag)
-    return tag.value
+    var entity_name : Name = Name()
+    EcsTryGet(selected_eid, type<Name>, entity_name)
+    return entity_name.value
 }
 
 def private SanitizePrefabName(name : string) : string {
@@ -63,7 +63,7 @@ def public SaveSelectionAsPrefab() {
     }
 
     g_save_selection_eid = selected_eid
-    let default_name = "{SanitizePrefabName(SelectedEntityTag())}.prefab"
+    let default_name = "{SanitizePrefabName(SelectedEntityName())}.prefab"
     open_editor_file_dialog(
         FileDialogConfig(
             title = "Save Selection as Prefab",

@@ -278,6 +278,26 @@ uint64_t ReloadMaterialFile(const char* path, das::Context* ctx) {
     return id;
 }
 
+// Undo/Redo материала хранит ConfigFormat-текст снимка: применяет его к живому материалу
+// разом (UBO и привязки текстур), без пересоздания GPU-ресурсов и без записи файла.
+bool ApplyMaterialConfigText(uint64_t material_guid, const char* text, das::Context* ctx) {
+    auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    if (!try_ctx || !material_guid || !text)
+        return false;
+    auto* res_manager = try_ctx->engine.TryGet<tryengine::resources::ResourceManager>();
+    if (!res_manager)
+        return false;
+
+    const auto* bytes = reinterpret_cast<const uint8_t*>(text);
+    const auto config = tryengine::graphics::ParseMaterialConfig(eastl::span<const uint8_t>(bytes, std::strlen(text)));
+    if (!config.has_value()) {
+        LogWarn("ApplyMaterialConfigText: {}", config.error());
+        return false;
+    }
+
+    return tryengine::graphics::ApplyMaterialConfigLive(*res_manager, material_guid, *config);
+}
+
 // Атрибуты меша, которые требует материал: читает .mat, находит шейдер и отдаёт маску из
 // его рефлексии. UINT32_MAX — шейдер ещё не загружен (запрос поставлен), решать «совместим
 // ли» пока нельзя; редактор такие материалы не прячет.
@@ -738,6 +758,9 @@ public:
 
         das::addExtern<DAS_BIND_FUN(ReloadMaterialFile)>(*this, lib, "ReloadMaterialFile",
                                                          das::SideEffects::accessGlobal, "ReloadMaterialFile");
+
+        das::addExtern<DAS_BIND_FUN(ApplyMaterialConfigText)>(
+            *this, lib, "ApplyMaterialConfigText", das::SideEffects::accessGlobal, "ApplyMaterialConfigText");
 
         das::addExtern<DAS_BIND_FUN(GetAssetFilePath)>(*this, lib, "GetAssetFilePath", das::SideEffects::accessGlobal,
                                                        "GetAssetFilePath");

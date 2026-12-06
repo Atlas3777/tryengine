@@ -354,7 +354,7 @@ transform pass, префабы, сцены, undo). Гейт компиляции
     Сырые указатели (`MeshRef`/`MaterialRef`) после восстановления сбрасываются и резолвятся
     заново (`Model::ClearRefs` + `Model::ReapplyPointers`).
   - Компоненты движка — `engine_source/daslang/ecs/Types.das`: `Transform` (авторский),
-    `WorldTransform` (**отдельный тип**, производный, hidden+transient), `Tag`,
+    `WorldTransform` (**отдельный тип**, производный, hidden+transient), `Name`,
     `ModelRender`, `MeshScale`, `Camera`, `PointLight`, `EditorCameraTag`; физика — в
     `Physics.das` (`RigidBody`, коллайдеры, `CharacterController`, `ConstantForce`,
     runtime `PhysicsBody`/`CharacterBody`). Компоненты игры — `game/scripts/gameplay`:

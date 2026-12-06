@@ -9,13 +9,13 @@ module Primitives shared public
 //! MeshBinary artifacts (`tools/agent/make-primitives.py`), not imported models and not game
 //! content. Each primitive is a unit shape centred at the origin, so one scale is one metre:
 //! a cube is 1 m, a sphere has a 1 m diameter, a capsule is 1 m wide and 2 m tall. Creating
-//! one makes an ordinary entity — `Tag`, `Transform`, `ModelRender` with the default
+//! one makes an ordinary entity — `Name`, `Transform`, `ModelRender` with the default
 //! material, and a matching collider — so it is saved, undone and simulated like any other
 //! level object.
 //!
-//! The kit is driven from the top `Create` menu, not from its own window. Placement is the
-//! centre of the scene viewport projected onto the Z=0 ground plane, lifted by the shape's
-//! half height so the primitive stands on the floor.
+//! The kit is driven from the top `Create` menu, not from its own window. Placement is a short
+//! step in front of the editor camera, dropped to the Z=0 ground plane and lifted by the
+//! shape's half height so the primitive stands on the floor.
 
 require math
 require tryengine/content/Assets
@@ -163,7 +163,7 @@ def private CreatePrimitive(index : int; position : float3) : bool {
     let eid = Spawn()
     ApplyEntityTransform(eid, position + float3(0.0f, 0.0f, entry.rest), IdentityRotation(),
                          float3(1.0f, 1.0f, 1.0f))
-    EcsSet(eid, Tag(value = entry.name))
+    EcsSet(eid, Name(value = entry.name))
     EcsSet(eid, ModelRender(mesh = mesh_id, material = material_id))
     Model::WriteRefs(eid, refs)
     AddShapeCollider(eid, entry.shape)
@@ -178,7 +178,7 @@ def private CreatePrimitive(index : int; position : float3) : bool {
 def private SpawnDirectionalLight() {
     let eid = Spawn()
     ApplyEntityTransform(eid, float3(0.0f, 0.0f, 5.0f), IdentityRotation(), float3(1.0f, 1.0f, 1.0f))
-    EcsSet(eid, Tag(value = "Directional Light"))
+    EcsSet(eid, Name(value = "Directional Light"))
     EcsSet(eid, DirectionalLight())
     selected_eid = eid
     UndoRedo::RecordCreated(eid, "Create directional light")
@@ -188,14 +188,14 @@ def private SpawnPointLight(position : float3) {
     let eid = Spawn()
     ApplyEntityTransform(eid, position + float3(0.0f, 0.0f, 3.0f), IdentityRotation(),
                          float3(1.0f, 1.0f, 1.0f))
-    EcsSet(eid, Tag(value = "Point Light"))
+    EcsSet(eid, Name(value = "Point Light"))
     EcsSet(eid, PointLight())
     selected_eid = eid
     UndoRedo::RecordCreated(eid, "Create point light")
 }
 
 def private Request(index : int) {
-    if (!CreatePrimitive(index, GetViewportCenterGroundPoint())) {
+    if (!CreatePrimitive(index, GetViewportSpawnPoint())) {
         g_pending = PendingPrimitive(active = true, index = index)
     }
 }
@@ -211,7 +211,7 @@ def public UpdatePrimitives() {
         g_pending.active = false
         return
     }
-    if (CreatePrimitive(index, GetViewportCenterGroundPoint())) {
+    if (CreatePrimitive(index, GetViewportSpawnPoint())) {
         g_pending.active = false
     }
 }
@@ -244,7 +244,7 @@ def public CreatePlane() {
 }
 
 def public CreatePointLight() {
-    SpawnPointLight(GetViewportCenterGroundPoint())
+    SpawnPointLight(GetViewportSpawnPoint())
 }
 
 def public CreateDirectionalLight() {

@@ -295,7 +295,7 @@ def private parse_value_by_type(var reader : ConfigReader; typeName : string; va
                 get_char(reader)
                 break
             }
-            // A named entry carries its own type: `Tag = { ... }` in a component list. Its name
+            // A named entry carries its own type: `Name = { ... }` in a component list. Its name
             // is the registry key the format layer reads, so the element is kept as a field.
             var element : StructField?
             if (LooksLikeField(reader)) {

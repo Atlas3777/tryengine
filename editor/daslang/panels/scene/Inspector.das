@@ -172,8 +172,12 @@ def DrawInspector() {
                 // The removal control belongs on the component header line, not in a row of
                 // its own: a tree node (not `collapsing_header`) leaves the cursor on the
                 // header so the button can be placed at the right edge of that same line.
+                // `FramePadding` makes an unframed node as tall as a widget row; without it the
+                // collapsed header is just the text height and the Remove button stands taller
+                // than the component it belongs to.
                 let opened = tree_node_ex(g_component_nodes[key],
-                                          (text = info.name, flags = ImGuiTreeNodeFlags.DefaultOpen))
+                                          (text = info.name,
+                                           flags = ImGuiTreeNodeFlags.DefaultOpen | ImGuiTreeNodeFlags.FramePadding))
                 same_line(g_component_same_line[key])
                 assume style = GetStyle()
                 let remove_w = CalcTextSize("Remove").x + style.FramePadding.x * 2.0f

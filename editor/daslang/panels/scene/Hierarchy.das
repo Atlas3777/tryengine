@@ -37,6 +37,16 @@ let private kPrefabColor : float4 = float4(0.45f, 0.68f, 1.0f, 1.0f)
 var private g_context_action : string = ""
 var private g_context_eid : EntityId = INVALID_ENTITY_ID
 
+// Drag&drop reparent. The payload is the raw entity id; the drop is deferred to the end of the
+// tree walk for the same reason as the context menu (`AddChild` moves the archetype a query is
+// still reading). Row state is per entity because the rows are a loop: one call site per frame
+// is the ImGui widget rule.
+let private kEntityPayload : string = "tryengine/entity"
+var private g_row_source : table<string; DragDropSourceState>
+var private g_row_target : table<string; DragDropTargetState>
+var private g_reparent_from : EntityId = INVALID_ENTITY_ID
+var private g_reparent_to : EntityId = INVALID_ENTITY_ID
+
 //! The selection is editor state, not world state: `@live` keeps it on the restored world
 //! (the id is stable there because the world is the same snapshot).
 var @live selected_eid : EntityId = INVALID_ENTITY_ID
@@ -92,6 +102,77 @@ def SetSelectedEntity(eid : uint64) {
 
 def private IsEntityEditable(eid : EntityId) : bool {
     return EcsIsAlive(eid) && !EcsHas(eid, type<EditorCameraTag>) && !UndoRedo::IsSuspended()
+}
+
+//! A drop makes `to_eid` the new parent of `from_eid`. The editor camera is editor state and
+//! is neither dragged nor a target; reparenting a node under its own descendant would be a
+//! cycle, which `AddChild` panics on.
+def private CanReparent(from_eid : EntityId; to_eid : EntityId) : bool {
+    if (from_eid == to_eid || !IsEntityEditable(from_eid) || !IsEntityEditable(to_eid)) {
+        return false
+    }
+    return !IsDescendantOf(to_eid, from_eid)
+}
+
+//! Records the drop for `ApplyReparent`, which runs after the tree walk.
+def private RequestReparent(from_eid : EntityId; to_eid : EntityId) {
+    if (!CanReparent(from_eid, to_eid)) {
+        return
+    }
+    g_reparent_from = from_eid
+    g_reparent_to = to_eid
+}
+
+//! Moves the dragged subtree under the row it was dropped on. Called after the hierarchy walk,
+//! when changing the `ChildOf` pair is safe. The world pass rebuilds the poses, and the move is
+//! one undo step.
+def private ApplyReparent() {
+    if (g_reparent_from == INVALID_ENTITY_ID || g_reparent_to == INVALID_ENTITY_ID) {
+        return
+    }
+    let from_eid = g_reparent_from
+    let to_eid = g_reparent_to
+    g_reparent_from = INVALID_ENTITY_ID
+    g_reparent_to = INVALID_ENTITY_ID
+    if (!CanReparent(from_eid, to_eid)) {
+        return
+    }
+    let old_parent = ParentOf(from_eid)
+    if (old_parent == to_eid) {
+        return
+    }
+    let old_sibling = old_parent != ECS_NULL_ENTITY ? ChildIndexIn(old_parent, from_eid) : 0
+    AddChild(to_eid, from_eid)
+    UpdateWorldTransformsFor(from_eid)
+    UndoRedo::RecordReparent(from_eid, old_parent, old_sibling, to_eid, ChildIndexIn(to_eid, from_eid))
+    selected_eid = from_eid
+}
+
+//! Drag source and drop target of one hierarchy row. Both must follow the row item so ImGui
+//! binds them to the row's own id and rect; `with_id` around the row makes the widget paths
+//! and the state tables unique per entity.
+def private DrawEntityDragDrop(eid : EntityId; row_name : string) {
+    if (!IsEntityEditable(eid)) {
+        return
+    }
+    let key = "{Ecs::EcsRaw(eid)}"
+    drag_drop_source(g_row_source[key], (flags = ImGuiDragDropFlags.None)) {
+        var raw : uint64 = Ecs::EcsRaw(eid)
+        unsafe {
+            SetDragDropPayload(kEntityPayload, addr(raw), uint64(typeinfo sizeof(raw)), ImGuiCond.Once)
+        }
+        text("Move {row_name}")
+    }
+    drag_drop_target(g_row_target[key]) {
+        let payload = AcceptDragDropPayload(kEntityPayload, ImGuiDragDropFlags.None)
+        if (payload != null) {
+            var raw : uint64 = 0ul
+            unsafe {
+                raw = (reinterpret<uint64? const>(payload.Data))[0]
+            }
+            RequestReparent(Ecs::EcsFromRaw(raw), eid)
+        }
+    }
 }
 
 def private BeginContextAction(action : string; eid : EntityId) {
@@ -178,7 +259,7 @@ def DrawHierarchy() {
     window(BASICS_WIN, (text = "HierarchyDas", closable = false, flags = ImGuiWindowFlags.None)) {
         if (button(BT_GO, (text = "+ New Entity"))) {
             let new_eid = Spawn()
-            EcsSet(new_eid, Tag(value = "New Entity"))
+            EcsSet(new_eid, Name(value = "New Entity"))
             ApplyEntityTransform(new_eid, float3(0.0f, 0.0f, 0.0f),
                                  float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
             selected_eid = new_eid
@@ -207,6 +288,7 @@ def DrawHierarchy() {
         g_scroll_to_selection = false
 
         ApplyContextAction()
+        ApplyReparent()
     }
 }
 
@@ -216,9 +298,9 @@ def DrawEntityNode(eid : EntityId; depth : int) {
     }
 
     var node_label = "Entity [{Ecs::EcsRaw(eid)}]"
-    var tag : Tag = Tag()
-    if (EcsTryGet(eid, type<Tag>, tag) && !empty(tag.value)) {
-        node_label = tag.value
+    var entity_name : Name = Name()
+    if (EcsTryGet(eid, type<Name>, entity_name) && !empty(entity_name.value)) {
+        node_label = entity_name.value
     }
 
     // Only the cheap leaf question is asked while the row is collapsed: `ChildrenOf` builds
@@ -255,6 +337,7 @@ def DrawEntityNode(eid : EntityId; depth : int) {
         if (IsItemClicked()) {
             selected_eid = eid
         }
+        DrawEntityDragDrop(eid, node_label)
         DrawEntityContextMenu(eid)
 
         if (g_scroll_to_selection && is_selected) {

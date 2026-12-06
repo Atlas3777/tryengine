@@ -24,16 +24,16 @@ def Check(ok : bool; what : string) {
 
 def BuildText() : string {
     let root = Spawn()
-    EcsSet(root, Tag(value = "root"))
+    EcsSet(root, Name(value = "root"))
     ApplyEntityTransform(root, float3(1.0f, 2.0f, 3.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
                          float3(1.0f, 1.0f, 1.0f))
     let child = Spawn()
-    EcsSet(child, Tag(value = "child"))
+    EcsSet(child, Name(value = "child"))
     ApplyEntityTransform(child, float3(0.0f, 0.0f, 5.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
                          float3(1.0f, 1.0f, 1.0f))
     AddChild(root, child)
     let grandchild = Spawn()
-    EcsSet(grandchild, Tag(value = "grandchild"))
+    EcsSet(grandchild, Name(value = "grandchild"))
     ApplyEntityTransform(grandchild, float3(0.0f, 0.0f, 2.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
                          float3(1.0f, 1.0f, 1.0f))
     AddChild(child, grandchild)
@@ -56,7 +56,7 @@ def main() : int {
     }
     Check(ParentOf(ids[1]) == ids[0], "the child hangs from the root")
     Check(ParentOf(ids[2]) == ids[1], "the grandchild hangs from the child")
-    Check(EcsGet(ids[1], type<Tag>).value == "child", "the ids are in node order")
+    Check(EcsGet(ids[1], type<Name>).value == "child", "the ids are in node order")
 
     // The plan stores the authored local transform; a spawn at an origin shifts the roots.
     var spawned <- EcsIO::ReadTemplate(text)

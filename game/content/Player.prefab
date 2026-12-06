@@ -22,7 +22,7 @@ nodes: Node[] = [
 				material: u64 = 7080564275100880193
 				mesh: u64 = 7395470579360541593
 			}
-			Tag = {
+			Name = {
 				value: string = "Player"
 			}
 			Transform = {

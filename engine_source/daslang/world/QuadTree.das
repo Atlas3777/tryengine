@@ -66,7 +66,7 @@ def public load_node_entity(var tree : QuadTree&; nodeIdx : int) {
     let halfSize = tree.nodes[nodeIdx].halfSize
 
     let eid = Spawn()
-    EcsSet(eid, Tag(value = "QuadChunk_D{depth}_{nodeIdx}"))
+    EcsSet(eid, Name(value = "QuadChunk_D{depth}_{nodeIdx}"))
     ApplyEntityTransform(
         eid,
         float3(center.x, center.y, 0.0f),

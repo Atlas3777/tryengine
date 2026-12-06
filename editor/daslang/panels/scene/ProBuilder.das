@@ -64,9 +64,9 @@ def private GridMaterialId() : uint64 {
     return ResolveAssetPath(GRID_MATERIAL_PATH)
 }
 
-// The tag also marks the entity as a ProBuilder box. It is a saved component, so the
+// The name also marks the entity as a ProBuilder box. It is a saved component, so the
 // collider sync keeps working after the scene is written and loaded again.
-let private BOX_TAG : string = "PB Box"
+let private BOX_NAME : string = "PB Box"
 let private DRAG_PIXELS : float = 4.0f
 let private MIN_SIZE : float = 0.01f
 
@@ -454,7 +454,7 @@ def private CreateBox(spec : BoxSpec) : bool {
     // Transform is the pose only: the authored dimensions live in `MeshScale`, so the
     // object can be moved, rotated or scaled without losing the box size.
     ApplyEntityTransform(new_eid, center, rotation, float3(1.0f, 1.0f, 1.0f))
-    EcsSet(new_eid, Tag(value = BOX_TAG))
+    EcsSet(new_eid, Name(value = BOX_NAME))
     EcsSet(new_eid, MeshScale(scale = size))
     EcsSet(new_eid, ModelRender(mesh = mesh_id, material = grid_material_id))
     Model::WriteRefs(new_eid, refs)
@@ -495,12 +495,12 @@ struct private LegacyBox {
 [profile]
 def private SyncBoxColliders() {
     var changed = false
-    // Reused between rows and between the two passes: `EcsGet` would allocate a `Tag` copy
+    // Reused between rows and between the two passes: `EcsGet` would allocate a `Name` copy
     // per row, and this runs every frame.
-    var tag : Tag = Tag()
+    var entity_name : Name = Name()
 
     query() $(eid : EntityId; transform : Transform; boxCollider : BoxCollider; mesh_scale : MeshScale) {
-        if (!EcsTryGet(eid, type<Tag>, tag) || tag.value != BOX_TAG) {
+        if (!EcsTryGet(eid, type<Name>, entity_name) || entity_name.value != BOX_NAME) {
             return
         }
         if (SyncCollider(eid, transform, boxCollider, mesh_scale.scale)) {
@@ -516,7 +516,7 @@ def private SyncBoxColliders() {
         if (EcsHas(eid, type<MeshScale>)) {
             return
         }
-        if (!EcsTryGet(eid, type<Tag>, tag) || tag.value != BOX_TAG) {
+        if (!EcsTryGet(eid, type<Name>, entity_name) || entity_name.value != BOX_NAME) {
             return
         }
         if (SyncCollider(eid, transform, boxCollider, float3(1.0f, 1.0f, 1.0f))) {
@@ -738,7 +738,7 @@ def private SelectedBoxSize(var size : float3&) : bool {
     if (!EcsHas(selected_eid, type<Transform>)) {
         return false
     }
-    if (EcsGet(selected_eid, type<Tag>).value != BOX_TAG) {
+    if (EcsGet(selected_eid, type<Name>).value != BOX_NAME) {
         return false
     }
     var mesh_scale : MeshScale = MeshScale()

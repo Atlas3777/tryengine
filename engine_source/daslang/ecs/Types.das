@@ -91,10 +91,10 @@ struct WorldTransform {
     scale    : float3 = float3(1.0f, 1.0f, 1.0f)
 }
 
-// Free-form label of an entity. Not a gameplay component: the editor and the tools use it to
-// name a node, and it survives a scene save because it is authored data.
+// Free-form name of an entity. Not a gameplay component: the editor and the tools show it in
+// the Hierarchy and the Inspector, and it survives a scene save because it is authored data.
 [Component]
-struct Tag {
+struct Name {
     value : string = ""
 }
 

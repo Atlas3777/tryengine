@@ -9,7 +9,7 @@ nodes: Node[] = [
 				fov: f32 = 70
 				near_plane: f32 = 0.1
 			}
-			Tag = {
+			Name = {
 				value: string = "New Entity"
 			}
 			Transform = {
@@ -31,7 +31,7 @@ nodes: Node[] = [
 				material: u64 = 4398068869309258943
 				mesh: u64 = 9004562766053165195
 			}
-			Tag = {
+			Name = {
 				value: string = "PB Box"
 			}
 			Transform = {
@@ -53,7 +53,7 @@ nodes: Node[] = [
 				material: u64 = 4398068869309258943
 				mesh: u64 = 9004562766053165195
 			}
-			Tag = {
+			Name = {
 				value: string = "PB Box"
 			}
 			Transform = {
@@ -75,7 +75,7 @@ nodes: Node[] = [
 				material: u64 = 4398068869309258943
 				mesh: u64 = 9004562766053165195
 			}
-			Tag = {
+			Name = {
 				value: string = "PB Box"
 			}
 			Transform = {
@@ -97,7 +97,7 @@ nodes: Node[] = [
 				material: u64 = 4398068869309258943
 				mesh: u64 = 9004562766053165195
 			}
-			Tag = {
+			Name = {
 				value: string = "PB Box"
 			}
 			Transform = {
@@ -120,7 +120,7 @@ nodes: Node[] = [
 				max_slope_angle: f32 = 45
 				max_strength: f32 = 100
 			}
-			Tag = {
+			Name = {
 				value: string = "Player"
 			}
 			Transform = {
@@ -138,7 +138,7 @@ nodes: Node[] = [
 				intensity: f32 = 3
 				cast_shadows: bool = true
 			}
-			Tag = {
+			Name = {
 				value: string = "Sun"
 			}
 			Transform = {

@@ -39,7 +39,7 @@ require tryeditor/panels/scene/UndoRedo
 //
 // The snapshot is self-describing (archetype keys, types, strides and bytes), so it rebuilds
 // the world even though Play replaced it. A GC-owning component lives in a typed side table
-// and travels beside the snapshot: the same chunks a hot reload archives, so a `Tag` string
+// and travels beside the snapshot: the same chunks a hot reload archives, so a `Name` string
 // survives Stop as well.
 var private @live g_saved_world : Ecs::EcsSnapshot
 var private @live g_saved_chunks : array<string>

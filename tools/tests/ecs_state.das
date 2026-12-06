@@ -23,11 +23,11 @@ def Check(ok : bool; what : string) {
 [export]
 def main() : int {
     let root = Spawn()
-    EcsSet(root, Tag(value = "authored root"))
+    EcsSet(root, Name(value = "authored root"))
     ApplyEntityTransform(root, float3(1.0f, 2.0f, 3.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
                          float3(1.0f, 1.0f, 1.0f))
     let child = Spawn()
-    EcsSet(child, Tag(value = "authored child"))
+    EcsSet(child, Name(value = "authored child"))
     ApplyEntityTransform(child, float3(0.0f, 0.0f, 4.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
                          float3(1.0f, 1.0f, 1.0f))
     AddChild(root, child)
@@ -41,15 +41,15 @@ def main() : int {
     // The play world replaces the editor world completely.
     Ecs::ecs_reset()
     let play = Spawn()
-    EcsSet(play, Tag(value = "play world"))
+    EcsSet(play, Name(value = "play world"))
 
     Ecs::ecs_restore(snapshot)
     Ecs::LoadStateChunks(chunk_names, chunk_data)
     UpdateWorldTransforms()
 
     Check(EcsIsAlive(root) && EcsIsAlive(child), "the entities come back")
-    Check(EcsGet(root, type<Tag>).value == "authored root", "a POD-owned string comes back")
-    Check(EcsGet(child, type<Tag>).value == "authored child", "the child keeps its own string")
+    Check(EcsGet(root, type<Name>).value == "authored root", "a POD-owned string comes back")
+    Check(EcsGet(child, type<Name>).value == "authored child", "the child keeps its own string")
     Check(EcsGet(root, type<Transform>).position == float3(1.0f, 2.0f, 3.0f),
           "the authored transform comes back")
     Check(ParentOf(child) == root, "the hierarchy comes back")

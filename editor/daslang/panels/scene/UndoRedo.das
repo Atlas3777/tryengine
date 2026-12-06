@@ -35,10 +35,17 @@ struct public UndoEntityState {
     text : string
 }
 
+//! Applies a stored snapshot of a text asset (the Material panel's document) back to the live
+//! resource. UndoRedo owns the history, but an asset is not part of the ECS world: the module
+//! that owns the format registers this hook and performs the actual restore.
+typedef public AssetRestoreHook = function<(guid : uint64; path : string; text : string) : bool>
+
 enum private UndoKind {
     KindEdit
     KindCreate
     KindDelete
+    KindReparent
+    KindAsset
 }
 
 struct private UndoOperation {
@@ -55,6 +62,15 @@ struct private UndoOperation {
     parent  : EntityId
     sibling : int
     local   : Transform = Transform()
+    // KindReparent: `root` is the moved subtree, `parent`/`sibling` the old slot and
+    // `new_parent`/`new_sibling` the new one. `ECS_NULL_ENTITY` means a root of the scene.
+    new_parent  : EntityId = ECS_NULL_ENTITY
+    new_sibling : int = 0
+    // KindAsset: the snapshot of the document named by `asset_path`/`asset_guid`.
+    asset_path  : string
+    asset_guid  : uint64 = 0ul
+    asset_before : string
+    asset_after  : string
 }
 
 //! Entries kept before the oldest is dropped.
@@ -70,6 +86,14 @@ var private g_cursor : int = 0
 var private g_alias : table<uint64; EntityId>
 
 var private g_suspended : bool = false
+
+//! The module that owns the text asset format sets this once; see `PushAssetEdit`. A plain
+//! function pointer with a no-op default, like `Loader`'s callback: comparing a function
+//! pointer is how the history knows whether anybody can restore a document.
+def private AssetRestoreNoop(guid : uint64; path : string; text : string) : bool {
+    return false
+}
+var private g_asset_restore_hook : AssetRestoreHook = @@AssetRestoreNoop
 
 // Scene dirtiness: every operation that changes the authored world bumps the revision, and
 // saving records the revision it wrote. A coalesced frame edit (a dragged widget) is a change
@@ -151,10 +175,10 @@ def private WorldPosition(eid : EntityId) : float3 {
     return ReadTransform(eid).position
 }
 
-def private EntityTag(eid : EntityId) : string {
-    var tag : Tag = Tag()
-    if (EcsTryGet(eid, type<Tag>, tag)) {
-        return tag.value
+def private EntityName(eid : EntityId) : string {
+    var entity_name : Name = Name()
+    if (EcsTryGet(eid, type<Name>, entity_name)) {
+        return entity_name.value
     }
     return ""
 }
@@ -303,8 +327,11 @@ def public RedoTitle() : string => CanRedo() ? g_history[g_cursor].title : ""
 
 def public HistorySize() : int => length(g_history)
 
-def private PushOperation(var op : UndoOperation) {
-    Touch()
+def private PushOperation(var op : UndoOperation; touch : bool = true) {
+    // An asset edit changes a document, not the scene: it must not mark the scene dirty.
+    if (touch) {
+        Touch()
+    }
     if (g_cursor < length(g_history)) {
         g_history |> resize(g_cursor)
     }
@@ -322,6 +349,12 @@ def private PushOperation(var op : UndoOperation) {
     g_history[idx].parent = op.parent
     g_history[idx].sibling = op.sibling
     g_history[idx].local = op.local
+    g_history[idx].new_parent = op.new_parent
+    g_history[idx].new_sibling = op.new_sibling
+    g_history[idx].asset_path = op.asset_path
+    g_history[idx].asset_guid = op.asset_guid
+    g_history[idx].asset_before = op.asset_before
+    g_history[idx].asset_after = op.asset_after
     g_cursor = length(g_history)
     if (length(g_history) > MAX_HISTORY) {
         while (length(g_history) > MAX_HISTORY) {
@@ -404,6 +437,100 @@ def public EndPanelEdit() {
 }
 
 // ---------------------------------------------------------------------------
+// Asset documents
+// ---------------------------------------------------------------------------
+
+//! Registers the module that can put a stored text document back into the live resource. The
+//! Material panel owns the `.mat` format, so it sets this hook once at startup; the history
+//! below only stores text.
+def public SetAssetRestoreHook(hook : AssetRestoreHook) {
+    g_asset_restore_hook = hook
+}
+
+//! Records one edit of a text asset. `coalesce` merges it with the previous edit of the same
+//! document, the way a dragged Inspector field is one step; an asset edit does not touch the
+//! scene's dirty marker because it changes a file, not the world.
+def public PushAssetEdit(guid : uint64; path : string; before : string; after : string; coalesce : bool) : bool {
+    if (!CanRecord() || empty(path) || before == after) {
+        return false
+    }
+    if (coalesce && g_cursor > 0 && g_cursor == length(g_history) &&
+        g_history[g_cursor - 1].kind == UndoKind.KindAsset &&
+        g_history[g_cursor - 1].asset_guid == guid && g_history[g_cursor - 1].asset_path == path) {
+        g_history[g_cursor - 1].asset_after = after
+        return true
+    }
+    var op <- UndoOperation()
+    op.kind = UndoKind.KindAsset
+    op.title = "Edit material"
+    op.asset_guid = guid
+    op.asset_path = path
+    op.asset_before = before
+    op.asset_after = after
+    PushOperation(op, touch = false)
+    return true
+}
+
+def private RestoreAsset(var op : UndoOperation; text : string) : bool {
+    if (g_asset_restore_hook == @@AssetRestoreNoop) {
+        LogError("undo: no restore hook is registered for asset '{op.asset_path}'")
+        return false
+    }
+    return invoke(g_asset_restore_hook, op.asset_guid, op.asset_path, text)
+}
+
+// ---------------------------------------------------------------------------
+// Hierarchy moves
+// ---------------------------------------------------------------------------
+
+//! Puts `child` (with its subtree) into the recorded slot. `ECS_NULL_ENTITY` detaches it to
+//! the scene root, which is also where a `ChildrenOf`-less entity belongs. Ids are resolved
+//! through the alias chain: a later undo of a delete re-spawns the parent with a new id.
+def private PlaceUnder(child : EntityId; parent : EntityId; sibling : int) {
+    let target = ResolveEid(child)
+    if (!EcsIsAlive(target)) {
+        return
+    }
+    let parent_now = parent == ECS_NULL_ENTITY ? ECS_NULL_ENTITY : ResolveEid(parent)
+    if (parent_now != ECS_NULL_ENTITY && EcsIsAlive(parent_now)) {
+        AddChild(parent_now, target)
+        if (sibling > 0) {
+            MoveChild(parent_now, target, sibling)
+        }
+    } else {
+        let current = ParentOf(target)
+        if (current != ECS_NULL_ENTITY) {
+            RemoveChild(current, target)
+        }
+    }
+    UpdateWorldTransformsFor(target)
+}
+
+//! Records one hierarchy move: the child, the slot it came from and the slot it went to. The
+//! transform pass rebuilds the world poses, so undoing a move puts the subtree back in place.
+def public RecordReparent(child : EntityId; old_parent : EntityId; old_sibling : int; new_parent : EntityId;
+                          new_sibling : int) : bool {
+    if (!CanRecord()) {
+        return false
+    }
+    let target = ResolveEid(child)
+    if (!EcsIsAlive(target) || (old_parent == new_parent && old_sibling == new_sibling)) {
+        return false
+    }
+    let name = EntityName(target)
+    var op <- UndoOperation()
+    op.kind = UndoKind.KindReparent
+    op.title = empty(name) ? "Reparent entity" : "Reparent '{name}'"
+    op.root = target
+    op.parent = old_parent
+    op.sibling = old_sibling
+    op.new_parent = new_parent
+    op.new_sibling = new_sibling
+    PushOperation(op)
+    return true
+}
+
+// ---------------------------------------------------------------------------
 // Created / deleted subtrees
 // ---------------------------------------------------------------------------
 
@@ -452,8 +579,8 @@ def public DeleteSubtree(eid : EntityId) : bool {
         return false
     }
 
-    let tag = EntityTag(target)
-    let title = empty(tag) ? "Delete entity" : "Delete '{tag}'"
+    let name = EntityName(target)
+    let title = empty(name) ? "Delete entity" : "Delete '{name}'"
     var text = Prefab::BuildPrefabTextFromEntity(target, title)
     if (empty(text)) {
         LogError("undo: entity {Ecs::EcsRaw(target):d} has no state to restore; not deleted")
@@ -527,12 +654,20 @@ def public Undo() : EntityId {
     if (!CanUndo()) {
         return INVALID_ENTITY_ID
     }
-    Touch()
     g_cursor--
     unsafe {
         var op & = g_history[g_cursor]
+        if (op.kind == UndoKind.KindAsset) {
+            RestoreAsset(op, op.asset_before)
+            return INVALID_ENTITY_ID
+        }
+        Touch()
         if (op.kind == UndoKind.KindEdit) {
             return RestoreEntityState(op.before)
+        }
+        if (op.kind == UndoKind.KindReparent) {
+            PlaceUnder(op.root, op.parent, op.sibling)
+            return ResolveEid(op.root)
         }
         if (op.kind == UndoKind.KindCreate) {
             RemoveSubtree(op.root)
@@ -547,12 +682,20 @@ def public Redo() : EntityId {
     if (!CanRedo()) {
         return INVALID_ENTITY_ID
     }
-    Touch()
     var focus = INVALID_ENTITY_ID
     unsafe {
         var op & = g_history[g_cursor]
+        if (op.kind == UndoKind.KindAsset) {
+            RestoreAsset(op, op.asset_after)
+            g_cursor++
+            return INVALID_ENTITY_ID
+        }
+        Touch()
         if (op.kind == UndoKind.KindEdit) {
             focus = RestoreEntityState(op.after)
+        } elif (op.kind == UndoKind.KindReparent) {
+            PlaceUnder(op.root, op.new_parent, op.new_sibling)
+            focus = ResolveEid(op.root)
         } elif (op.kind == UndoKind.KindCreate) {
             focus = SpawnOperationSubtree(op)
         } else {
@@ -575,7 +718,7 @@ def public CopyEntity(eid : EntityId) : bool {
     if (!EcsIsAlive(target)) {
         return false
     }
-    var text = Prefab::BuildPrefabTextFromEntity(target, EntityTag(target))
+    var text = Prefab::BuildPrefabTextFromEntity(target, EntityName(target))
     if (empty(text)) {
         return false
     }

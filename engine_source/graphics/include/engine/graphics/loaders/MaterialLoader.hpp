@@ -203,6 +203,43 @@ inline bool ApplyMaterialTextureLive(resources::ResourceManager& rm, uint64_t ma
     return true;
 }
 
+// Одна live-правка целым документом. Undo/Redo материала хранит ConfigFormat-текст снимка,
+// а не типизированные значения, поэтому текст применяется к живому материалу разом: параметры
+// пишутся в замапленный UBO, текстуры перепривязываются, GPU-ресурсы не пересоздаются.
+// Файл при этом не пишется — это правка живого ресурса, как и отдельные live-сеттеры выше.
+inline bool ApplyMaterialConfigLive(resources::ResourceManager& rm, uint64_t material_guid,
+                                    const MaterialConfig& config) {
+    Material* material = rm.GetPointerExplicit<Material>(material_guid);
+    if (!material || !material->shader)
+        return false;
+
+    ApplyMaterialParams(config, *material);
+
+    for (const resources::ConfigField& field : config.textures.fields) {
+        if (!material_detail::HasTextureBinding(material->shader->reflection, field.name))
+            continue;
+
+        uint64_t texture_id = 0;
+        if (!material_detail::GetTextureId(field.value, texture_id))
+            continue;
+        // Ноль в поле текстуры — «не назначена»: снимаем биндинг, и UpdateDescriptors
+        // подставит дефолтную белую текстуру.
+        if (texture_id == 0) {
+            material->ClearTexture(field.name);
+            continue;
+        }
+
+        auto texture = rm.Get<TextureSampler>(texture_id);
+        if (!texture.has_value() || !texture->IsReady()) {
+            LogWarn("Material '{}': texture '{}' is not loaded yet, live rebind skipped", config.name.c_str(),
+                    field.name.c_str());
+            continue;
+        }
+        material->SetTexture(field.name, *texture);
+    }
+    return true;
+}
+
 // Единственный формат материала — ConfigFormat (`MaterialConfig`). Отдельной ветки для
 // JSON нет: и материал из data/, и суб-ассет glTF описываются одним документом.
 class MaterialLoader {

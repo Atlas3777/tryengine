@@ -993,25 +993,25 @@ eastl::string BuildPrefabText(const ModelAssetMap& map, eastl::string_view asset
                 MakePrefabField("parent", "i32", ConfigValue(static_cast<int32_t>(node.parent_local_id))));
 
         tryengine::Transform local_transform;
-        eastl::string tag;
+        eastl::string node_name;
         uint64_t mesh_id = 0;
         if (node.node_index >= 0) {
             const ModelNodeData& source = map.nodes[static_cast<size_t>(node.node_index)];
-            tag = source.name.empty() ? tryengine::fmt::format("Node_{}", node.node_index) : source.name;
+            node_name = source.name.empty() ? tryengine::fmt::format("Node_{}", node.node_index) : source.name;
             local_transform = source.local_transform;
             mesh_id = source.mesh_id;
         } else {
-            tag = stem_string;
+            node_name = stem_string;
         }
 
         ConfigArray components;
 
         // A node name is authored data: the editor shows it in the Hierarchy and the scene
-        // keeps it, so the model drop produces a tagged tree instead of anonymous nodes.
-        ConfigObject tag_obj;
-        tag_obj.fields.push_back(MakeStringField("value", eastl::move(tag)));
+        // keeps it, so the model drop produces a named tree instead of anonymous nodes.
+        ConfigObject name_obj;
+        name_obj.fields.push_back(MakeStringField("value", eastl::move(node_name)));
         components.elements.push_back(
-            MakePrefabField("Tag", "Tag", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(tag_obj)))));
+            MakePrefabField("Name", "Name", ConfigValue(eastl::make_unique<ConfigObject>(eastl::move(name_obj)))));
 
         ConfigObject transform;
         transform.fields.push_back(

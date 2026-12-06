@@ -538,7 +538,7 @@ def private ParseValues(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplat
     var arr := cf.value as _array
     var seen : table<string; bool>
     for (i in range(length(arr))) {
-        // An entry is a field whose name is the type: `Tag = { ... }`. The registered reader
+        // An entry is a field whose name is the type: `Name = { ... }`. The registered reader
         // knows the struct type, so the value does not repeat it.
         var e = arr[i]
         if (e == null || empty(e.name)) {

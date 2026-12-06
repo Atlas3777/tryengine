@@ -52,7 +52,7 @@ public:
         // 12: `model.material` — строка, а не обёртка `MaterialRef`; версия префаба 7.
         // 13: корни модели поворачиваются в Z-up движка по `settings.up_axis`.
         // 14: префаб-артефакт пишется в формате ECS-шаблона (`EcsIO::TEMPLATE_VERSION` = 2):
-        //     `components[]` с `Tag`/`Transform`/`ModelRender`, а не старый `localId/tag/model`.
+        //     `components[]` с `Name`/`Transform`/`ModelRender`, а не старый `localId/tag/model`.
         // 15: материал несёт `metallic_roughness_map` (G — roughness, B — metallic), без
         //     него glTF-дефолты 1.0/1.0 делали любой материал полностью шершавым металлом.
         // 16: `Skeleton.joint_count` берётся из скина, который назвал ноду корнем, а не из
@@ -73,7 +73,9 @@ public:
         // 23: id клип-артефакта пишется в `sub_assets` меты. В 22 он попадал только в штамп,
         //     а реестр на холодном старте читает мету, поэтому после перезапуска
         //     `Skeleton.clips` был неизвестен и клипы не грузились.
-        return 23;
+        // 24: компонент имени сущности переименован из `Tag` в `Name`; старые префаб-артефакты
+        //     не прочитались бы (в них записан `Tag`), поэтому модели переимпортируются.
+        return 24;
     }
 
     [[nodiscard]] tryengine::async::Task<ImportResult> Import(ImportContext ctx) const override;

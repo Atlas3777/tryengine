@@ -1,5 +1,7 @@
 #include "editor/render/EditorRender.hpp"
 
+#include <imgui.h>
+
 #include "editor/render/DebugPass.hpp"
 #include "editor/render/GizmoPass.hpp"
 #include "editor/render/GridPass.hpp"
@@ -173,6 +175,19 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
 
     if (!frame_sync_.EndFrameAndPresent(device, swapchain_, image_index))
         RecreateSwapchain(w, h, device);
+
+    // ImGui platform windows are separate top-level OS windows with their own swapchains, and
+    // the Vulkan backend owns their submission. They must be rendered after the main frame has
+    // been presented and before ImGui::NewFrame, so they use this frame's draw data.
+    RenderPlatformWindows();
+}
+
+void EditorRender::RenderPlatformWindows() const {
+    ImGuiIO& io = ImGui::GetIO();
+    if ((io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) == 0)
+        return;
+    ImGui::UpdatePlatformWindows();
+    ImGui::RenderPlatformWindowsDefault();
 }
 
 void EditorRender::ImportSwapchain(uint32_t image_index) const {
