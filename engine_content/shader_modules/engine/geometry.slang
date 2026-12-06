@@ -30,7 +30,11 @@ public struct ObjectData
     public float4x4 model;
     public float4x4 normalMatrix;
     public GeometryPointers geometry;
-    public uint2 _pad;
+    // Skin palette in world space, one matrix per joint, and its size. A rigid mesh carries
+    // no palette, and its vertices go through `model` alone.
+    public float4x4* palette;
+    public uint      jointCount;
+    public uint      _pad;
 };
 
 // --- Unpack helpers (Slang/HLSL compatible) ---
@@ -93,7 +97,45 @@ public struct VertexContext
         return ctx;
     }
 
-    public float3 getLocalPosition() { return object->geometry.positions[vertexID]; }
+    // Joins the packed attributes: the joint indices are four bytes, the weights four UNorm8.
+    public uint getAttributeWord(uint bitIndex)
+    {
+        uint dwordOffset = getAttributeDwordOffset(flags, bitIndex);
+        return object->geometry.attributes[baseDwordOffset + dwordOffset];
+    }
+
+    public bool isSkinned()
+    {
+        if (object->jointCount == 0u) return false;
+        let jointsBit  = 1u << ATTR_BIT_JOINTS0;
+        let weightsBit = 1u << ATTR_BIT_WEIGHTS0;
+        return (flags & jointsBit) != 0u && (flags & weightsBit) != 0u;
+    }
+
+    // Weighted blend of the four bone matrices a vertex names. Linear blend skinning: the
+    // weights are normalised because exporters store them as UNorm8 and the four need not sum
+    // to exactly one.
+    public float4x4 getSkinMatrix()
+    {
+        uint jointWord  = getAttributeWord(ATTR_BIT_JOINTS0);
+        uint weightWord = getAttributeWord(ATTR_BIT_WEIGHTS0);
+
+        uint4 j = uint4(jointWord & 0xFFu, (jointWord >> 8u) & 0xFFu,
+                        (jointWord >> 16u) & 0xFFu, (jointWord >> 24u) & 0xFFu);
+        float4 w = unpackUnorm4x8(weightWord);
+        float  sum = w.x + w.y + w.z + w.w;
+        if (sum > 1e-5) w *= 1.0 / sum;
+
+        return w.x * object->palette[j.x] + w.y * object->palette[j.y]
+             + w.z * object->palette[j.z] + w.w * object->palette[j.w];
+    }
+
+    public float3 getLocalPosition()
+    {
+        float3 p = object->geometry.positions[vertexID];
+        if (!isSkinned()) return p;
+        return mul(float4(p, 1.0), getSkinMatrix()).xyz;
+    }
 
     public float4 getWorldPosition() { return mul(float4(getLocalPosition(), 1.0), object->model); }
 
@@ -118,6 +160,11 @@ public struct VertexContext
     public float3 getNormal(float3 defaultVal = float3(0.0, 1.0, 0.0))
     {
         float3 localNormal = getLocalNormal(defaultVal);
+        // A skinned normal rides the same bone blend with w = 0: rotation and scale, no
+        // translation.
+        if (isSkinned()) {
+            return normalize(mul(float4(localNormal, 0.0), getSkinMatrix()).xyz);
+        }
         return normalize(mul(localNormal, (float3x3)object->normalMatrix));
     }
 

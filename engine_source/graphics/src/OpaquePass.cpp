@@ -19,10 +19,12 @@ struct DaslangDrawCall {
     uint64_t mesh;
     uint64_t material;
     uint64_t entity_id;
-    uint64_t _pad;  // совпадает с [cpp_layout] struct DrawCall в Render.das
+    const das::float4x4* palette;  // совпадает с [cpp_layout] struct DrawCall в Render.das
+    uint32_t joint_count;
+    uint32_t _pad;
 };
 
-static_assert(sizeof(DaslangDrawCall) == 96);
+static_assert(sizeof(DaslangDrawCall) == 104);
 
 struct GeometryPointers {
     VkDeviceAddress positions;   // BDA: Массив позиций (12 байт / вершина)
@@ -35,9 +37,12 @@ struct alignas(16) GPUObjectData {
     das::float4x4 model;
     das::float4x4 normalMatrix;
     GeometryPointers pointers;
+    VkDeviceAddress palette;  // BDA: палитра скелета, 0 у жёсткого меша
+    uint32_t joint_count;
+    uint32_t _pad;
 };
 
-static_assert(sizeof(GPUObjectData) == 160, "GPUObjectData size must match Standard.slang layout");
+static_assert(sizeof(GPUObjectData) == 176, "GPUObjectData size must match Standard.slang layout");
 
 struct alignas(16) FragmentDataGPU {
     VkDeviceAddress camera;  // BDA на CameraGPU
@@ -84,6 +89,8 @@ eastl::vector<MeshDrawCall> CollectDrawable(core::Engine& engine) {
         cmd.material = material;
         cmd.model_matrix = draw_call.world_matrix;
         cmd.entity_id = draw_call.entity_id;
+        cmd.palette = draw_call.palette;
+        cmd.joint_count = draw_call.joint_count;
 
         const uint16_t shader_id = static_cast<uint16_t>(reinterpret_cast<uintptr_t>(&material->shader) & 0xFFFF);
         const uint16_t material_id = static_cast<uint16_t>(reinterpret_cast<uintptr_t>(material) & 0xFFFF);
@@ -200,6 +207,16 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
         ctx.AllocateTransient(nullptr, sizeof(GPUObjectData) * draw_queue.size(), alignof(GPUObjectData));
     GPUObjectData* mapped_objects = reinterpret_cast<GPUObjectData*>(objects_alloc.mapped_ptr);
 
+    // Skin palettes live for one frame: they are copied from the script's matrices into this
+    // transient buffer, and every skinned draw points at its own slice through the BDA.
+    size_t total_joints = 0;
+    for (const MeshDrawCall& queued : draw_queue)
+        total_joints += queued.joint_count;
+    TransientAllocation palette_alloc = ctx.AllocateTransient(
+        nullptr, sizeof(das::float4x4) * (total_joints > 0 ? total_joints : 1), alignof(das::float4x4));
+    auto* mapped_palette = reinterpret_cast<das::float4x4*>(palette_alloc.mapped_ptr);
+    size_t palette_cursor = 0;
+
     Shader* current_shader = nullptr;
     const Material* current_material = nullptr;
 
@@ -253,8 +270,18 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
             GPUObjectData& obj = mapped_objects[batch_end];
             obj.model = cmd.model_matrix;
             obj.normalMatrix = das::float4x4_transpose(das::float4x4_inverse(cmd.model_matrix));
-            obj.pointers = {mesh.position_buffer_addr, mesh.attribute_buffer_addr, (uint32_t) mesh.attribute_flags,
-                            mesh.attribute_stride};
+            obj.pointers = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
+                            (uint32_t) cmd.mesh->attribute_flags, cmd.mesh->attribute_stride};
+            obj.palette = 0;
+            obj.joint_count = 0;
+            obj._pad = 0;
+            if (cmd.joint_count > 0 && cmd.palette != nullptr) {
+                das::float4x4* dst = mapped_palette + palette_cursor;
+                memcpy(dst, cmd.palette, sizeof(das::float4x4) * cmd.joint_count);
+                obj.palette = palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
+                obj.joint_count = cmd.joint_count;
+                palette_cursor += cmd.joint_count;
+            }
 
             VkDrawIndexedIndirectCommand indirect{};
             indirect.indexCount = mesh.num_indices;

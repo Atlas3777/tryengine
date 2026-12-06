@@ -7,6 +7,7 @@ require tryengine/ecs/Ecs
 require tryengine/ecs/Types
 require tryengine/ecs/TransformSystem
 require tryengine/render/Model
+require tryengine/render/Skinning
 require tryRenderer
 require tryResources
 require daslib/math_boost
@@ -39,20 +40,31 @@ struct DrawCall{
     mesh_id : TryMesh const?
     material_id : TryMat const?
     entity_id : uint64
-    _pad : uint64
+    // Skin palette in the skeleton root's frame (null for a rigid mesh). It already carries
+    // the model's placement, so a skinned draw uses an identity model matrix.
+    palette : float4x4 const?
+    joint_count : uint
+    _pad : uint
+}
+
+def private IdentityMatrix() : float4x4 {
+    return compose(float3(0.0f, 0.0f, 0.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
 }
 
 var dcs : array<DrawCall>
 
-def private PushDraw(eid : EntityId; world : WorldTransform; mesh : TryMesh?; material : TryMat?; mesh_scale : float3) {
+def private PushDraw(eid : EntityId; world : WorldTransform; mesh : TryMesh?; material : TryMat?; mesh_scale : float3;
+                     palette : float4x4 const?; joint_count : uint) {
     if (mesh == null || material == null) {
         return
     }
     dcs.push(DrawCall(
         mesh_id = mesh,
         material_id = material,
-        matrix = compose(world.position, world.rotation, world.scale * mesh_scale),
-        entity_id = Ecs::EcsRaw(eid)
+        matrix = joint_count > 0u ? IdentityMatrix() : compose(world.position, world.rotation, world.scale * mesh_scale),
+        entity_id = Ecs::EcsRaw(eid),
+        palette = palette,
+        joint_count = joint_count
     ))
 }
 
@@ -68,13 +80,27 @@ def get_render_obj() : array<DrawCall>? {
     // `MeshScale` is optional and read per entity. A second query that excluded it by name
     // would mean two scans of the same archetypes; one archetype-column lookup per drawn
     // entity is cheaper than that split.
+    // Skinning runs right here: the joints' world transforms are already composed by the
+    // transform pass, and the palette lives for exactly one frame.
+    EnsureSkins()
+    BuildPalettes()
+
     query() $(eid : EntityId; world : WorldTransform; model : ModelRender; mesh : MeshRef; material : MaterialRef) {
         var mesh_scale := float3(1.0f, 1.0f, 1.0f)
         var scale_cmp : MeshScale = MeshScale()
         if (EcsTryGet(eid, type<MeshScale>, scale_cmp)) {
             mesh_scale = scale_cmp.scale
         }
-        PushDraw(eid, world, mesh.mesh, material.material, mesh_scale)
+
+        var binding := SkinBinding()
+        if (EcsTryGet(eid, type<SkinBinding>, binding) && binding.joint_count > 0u) {
+            let palette = PaletteOf(binding.pose)
+            if (palette != null) {
+                PushDraw(eid, world, mesh.mesh, material.material, mesh_scale, palette, binding.joint_count)
+                return
+            }
+        }
+        PushDraw(eid, world, mesh.mesh, material.material, mesh_scale, null, 0u)
     }
 
     return unsafe(addr(dcs))
