@@ -66,9 +66,15 @@ constexpr float kScaleCube = 0.90f;
 constexpr float kScaleCubeHalf = 0.062f;
 constexpr float kRingRadius = 0.85f;
 // Тонкое кольцо: три плоскости пересекаются в шести точках, и толстая труба в этих местах
-// читается как комок. Толщина на экране постоянна вместе с гизмо, поэтому 0.014 — это
-// примерно два с половиной пикселя при обычном размере гизмо.
-constexpr float kRingTube = 0.014f;
+// читается как комок. Толщина на экране постоянна вместе с гизмо, поэтому 0.0065 — это
+// примерно пиксель с небольшим при обычном размере гизмо.
+constexpr float kRingTube = 0.0065f;
+// Светлая обводка чуть больше трубы: она даёт тонкий контур вокруг цветной линии, как у
+// гизмо Unity, и заодно отделяет кольца друг от друга в точках пересечения.
+constexpr float kRingOutlineTube = 0.011f;
+constexpr Color kRingOutline{0.94f, 0.95f, 0.98f, 1.0f};
+constexpr float kRingOutlineFrontAlpha = 0.90f;
+constexpr float kRingOutlineBackAlpha = 0.28f;
 // Дальняя половина кольца полупрозрачна: гизмо рисуется без depth-теста, и так объект
 // просвечивает сквозь заднюю дугу, а передняя остаётся чёткой.
 constexpr float kRingBackAlpha = 0.30f;
@@ -474,15 +480,24 @@ void BuildRotate(GizmoMesh& mesh, const GizmoDrawState& state, const das::float3
         for (int i = 0; i < 3; ++i) {
             const int axis = axes[i];
             Color color = HandleColor(axis, state);
+            Color outline = kRingOutline;
             if (dragging && axis != highlighted) {
                 color.a = front ? kRingFadeFrontAlpha : kRingFadeBackAlpha;
+                outline.a = color.a;
             } else if (!front) {
                 // Задняя дуга подсвеченного кольца ярче остальных: иначе hover теряется
                 // на дальней стороне.
                 color.a = axis == highlighted ? 0.55f : kRingBackAlpha;
+                outline.a = axis == highlighted ? 0.55f : kRingOutlineBackAlpha;
+            } else {
+                outline.a = kRingOutlineFrontAlpha;
             }
+            // Сначала обводка, потом цветная труба поверх её середины: остаётся ровный
+            // светлый контур, который не зависит от фона.
+            mesh.TorusHalf(Make3(0.0f, 0.0f, 0.0f), AxisUnit(axis), kRingRadius, kRingOutlineTube, outline, camera_dir,
+                           front, 128, 8);
             mesh.TorusHalf(Make3(0.0f, 0.0f, 0.0f), AxisUnit(axis), kRingRadius, kRingTube, color, camera_dir, front,
-                           128, 10);
+                           128, 8);
         }
     }
 
