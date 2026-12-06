@@ -35,7 +35,7 @@ def private Cross(p : float3; color : Color) {
 
 //! The nearest `Skeleton` ancestor; a selected mesh node is a sibling of the rig root, so the
 //! search then falls back to the model root's subtree.
-def private SkeletonOf(eid : EntityId) : EntityId {
+def public SkeletonOf(eid : EntityId) : EntityId {
     var cur := eid
     var depth := 0
     while (cur != INVALID_ENTITY_ID && depth < MAX_DEPTH) {

@@ -32,6 +32,7 @@ require tryeditor/panels/scene/ProBuilder
 require tryeditor/panels/scene/Primitives
 require tryeditor/panels/debug/ColliderDebug
 require tryeditor/panels/debug/SkeletonDebug
+require tryeditor/panels/scene/AnimationPreview
 require tryeditor/panels/debug/DebugRender
 require tryeditor/core/EditorActions
 require tryeditor/core/EditorCommands
@@ -178,6 +179,7 @@ def DrawMainMenu() {
             menu_label(WIN_PROBUILDER, (text = "ProBuilder", selected = true))
             menu_label(WIN_PAK_MGR, (text = "Pak Manager", selected = true))
             menu_label(WIN_LOG, (text = "Log", selected = true))
+            menu_label(WIN_ANIMATION, (text = "Animation", selected = true))
         }
 
         menu(GIZMO_MENU, (text = "Gizmo", enabled = true)) {
@@ -297,6 +299,7 @@ def DrawEditor() {
     DrawBuildManager()
     DrawBundleWindow()
     DrawMaterialEditor()
+    AnimationPreview::Draw()
     DrawProfilerWindow()
     DrawLogWindow()
     DrawPlotWindow()

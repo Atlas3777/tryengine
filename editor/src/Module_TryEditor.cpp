@@ -564,10 +564,11 @@ char* ReadAssetTextHead(const char* path, int32_t max_bytes, das::Context* ctx, 
     return ctx->allocateString(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32_t>(size), at);
 }
 
-// Путь editor-артефакта с плоской композицией модели. Импортёр пишет его в формате
-// .prefab рядом с исходным glTF-ассетом; игра этот артефакт не видит.
-char* GetModelPrefabArtifactPath(const char* asset_path, uint64_t guid, das::Context* ctx, das::LineInfoArg* at) {
-    if (!ctx || !asset_path || !*asset_path || guid == 0)
+// Путь любого editor-артефакта модели: `sub` — его sub-guid (10 — карта модели, 11 — префаб,
+// хеш `"animations"` — клипы). Импортёр адресует артефакт id, а читаются они как файлы, поэтому
+// путь строится от корня того домена, где лежит исходный ассет.
+char* GetSubArtifactPath(const char* asset_path, uint64_t guid, uint64_t sub, das::Context* ctx, das::LineInfoArg* at) {
+    if (!ctx || !asset_path || !*asset_path || guid == 0 || sub == 0)
         return nullptr;
 
     const eastl::string_view path(asset_path);
@@ -581,11 +582,16 @@ char* GetModelPrefabArtifactPath(const char* asset_path, uint64_t guid, das::Con
         if (path.substr(0, dir.size()) != dir || path[dir.size()] != '/')
             continue;
 
-        const eastl::string artifact_path = tryengine::fmt::format(
-            "{}/editor/{}/{}", root.artifacts_dir, guid, static_cast<uint32_t>(tryengine::EditorArtifactGuid::Prefab));
+        const eastl::string artifact_path = tryengine::fmt::format("{}/editor/{}/{}", root.artifacts_dir, guid, sub);
         return ctx->allocateString(artifact_path.c_str(), static_cast<uint32_t>(artifact_path.size()), at);
     }
     return nullptr;
+}
+
+// Путь editor-артефакта с плоской композицией модели. Импортёр пишет его в формате
+// .prefab рядом с исходным glTF-ассетом; игра этот артефакт не видит.
+char* GetModelPrefabArtifactPath(const char* asset_path, uint64_t guid, das::Context* ctx, das::LineInfoArg* at) {
+    return GetSubArtifactPath(asset_path, guid, static_cast<uint32_t>(tryengine::EditorArtifactGuid::Prefab), ctx, at);
 }
 
 // Live-правка материала: текст материала применяется к уже загруженному Material без
@@ -739,6 +745,9 @@ public:
 
         das::addExtern<DAS_BIND_FUN(GetModelPrefabArtifactPath)>(
             *this, lib, "GetModelPrefabArtifactPath", das::SideEffects::accessGlobal, "GetModelPrefabArtifactPath");
+
+        das::addExtern<DAS_BIND_FUN(GetSubArtifactPath)>(*this, lib, "GetSubArtifactPath",
+                                                         das::SideEffects::accessGlobal, "GetSubArtifactPath");
 
         das::addExtern<DAS_BIND_FUN(ApplyMaterialConfigText)>(
             *this, lib, "ApplyMaterialConfigText", das::SideEffects::accessGlobal, "ApplyMaterialConfigText");

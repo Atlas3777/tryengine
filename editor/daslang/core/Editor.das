@@ -33,6 +33,7 @@ require ?live_host live/live_vars
 require tryengine/core/AsyncTaskManager
 require tryeditor/panels/debug/QuadTreeDebugWindow
 require tryeditor/panels/scene/UndoRedo
+require tryeditor/panels/scene/AnimationPreview
 
 require tryResources
 require TryEditor
@@ -52,6 +53,8 @@ var @live editor_clock = EditorClock()
 
 def private OnSceneLoaded(name : string; path : string; empty : bool) {
     LogInfo("scene loaded")
+    // The preview holds joint ids of the previous world; they are dead or recycled now.
+    AnimationPreview::Reset()
     selected_eid = INVALID_ENTITY_ID
     UndoRedo::ClearHistory()
 
@@ -76,6 +79,7 @@ def private OnSceneLoaded(name : string; path : string; empty : bool) {
 
 def private OnSceneUnloaded() {
     LogInfo("scene unloaded")
+    AnimationPreview::Reset()
     UndoRedo::ClearHistory()
     selected_eid = INVALID_ENTITY_ID
 
@@ -121,6 +125,11 @@ def EditorUpdate(){
     }
 
     Move(TimeDelta(editor_clock))
+    // Before the world pass: the preview writes joint transforms, and the pass at the end of
+    // this loop composes them into the frame that is about to be rendered.
+    AnimationPreview::Update(TimeDelta(editor_clock))
+    // The gizmo state is built before the frame is rendered; interaction happens later in
+    // DrawSceneViewPort, so the next frame draws the handle the user is already dragging.
     UpdateGizmoDrawState()
 
     if (is_playing) {

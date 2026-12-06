@@ -1057,6 +1057,7 @@ eastl::string BuildPrefabText(const ModelAssetMap& map, eastl::string_view asset
             if (source.skeleton_root) {
                 ConfigObject root;
                 root.fields.push_back(MakePrefabField("joint_count", "u32", ConfigValue(source.joint_count)));
+                root.fields.push_back(MakePrefabField("model", "u64", ConfigValue(map.main_guid)));
                 // The animation artifact of the whole model rides on its rig root: one id for
                 // every clip, so a scene needs no per-clip references.
                 if (map.animation_count > 0) {

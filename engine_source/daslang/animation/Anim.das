@@ -37,12 +37,17 @@ let public ANIM_PATH_ROTATION : uint8 = 1
 let public ANIM_PATH_SCALE : uint8 = 2
 
 //! What a rig is playing right now. One per skeleton root.
+//!
+//! `paused` holds the pose still without losing `time`: the editor preview scrubs and pauses
+//! through it, and a game that pauses a cutscene does the same instead of adding a speed-zero
+//! convention that every caller would have to remember.
 [Component(hidden, transient)]
 struct AnimPlayer {
-    clip  : uint = 0
-    time  : float = 0.0f
-    speed : float = 1.0f
-    loop  : bool = true
+    clip   : uint = 0
+    time   : float = 0.0f
+    speed  : float = 1.0f
+    loop   : bool = true
+    paused : bool = false
 }
 
 //! Clips of one skeleton, decoded once. Runtime only: the encoded form is the artifact.
@@ -155,26 +160,31 @@ def public ApplyClip(clip : AnimClip&; joints : array<EntityId>; t : float) {
     }
 }
 
-//! Advances every player and writes its pose. Returns the roots whose pose changed, so the
-//! caller can recompose those subtrees instead of the whole scene.
-def public AdvancePlayers(dt : float; var out_changed : array<EntityId>) {
-    out_changed.clear()
-    query() $(eid : EntityId; player : AnimPlayer; skel : Skeleton) {
-        var pose := SkeletonPose()
-        if (!EcsTryGet(eid, type<SkeletonPose>, pose)) {
-            return
-        }
-        var clips := AnimSet()
-        if (!EcsTryGet(eid, type<AnimSet>, clips)) {
-            return
-        }
-        let index = int(player.clip)
-        if (index < 0 || index >= length(clips.clips)) {
-            return
-        }
-        let duration = clips.clips[index].duration
+//! Advances one skeleton and writes its pose. A paused player keeps its `time` and re-applies
+//! the same pose, which is what the editor preview needs while scrubbing. False means the
+//! entity has no player, no clips or no built binding, so there was nothing to write.
+def public AdvancePlayer(eid : EntityId; dt : float) : bool {
+    var player := AnimPlayer()
+    if (!EcsTryGet(eid, type<AnimPlayer>, player)) {
+        return false
+    }
+    var clips := AnimSet()
+    if (!EcsTryGet(eid, type<AnimSet>, clips)) {
+        return false
+    }
+    var pose := SkeletonPose()
+    if (!EcsTryGet(eid, type<SkeletonPose>, pose)) {
+        return false
+    }
+    let index = int(player.clip)
+    if (index < 0 || index >= length(clips.clips)) {
+        return false
+    }
 
-        var time := player.time + dt * player.speed
+    let duration = clips.clips[index].duration
+    var time := player.time
+    if (!player.paused) {
+        time += dt * player.speed
         if (player.loop) {
             if (duration > 0.0f) {
                 time = time - floor(time / duration) * duration
@@ -182,12 +192,26 @@ def public AdvancePlayers(dt : float; var out_changed : array<EntityId>) {
         } else {
             time = clamp(time, 0.0f, duration)
         }
+    }
+    time = clamp(time, 0.0f, max(duration, 0.0f))
 
-        ApplyClip(clips.clips[index], pose.joints, time)
+    ApplyClip(clips.clips[index], pose.joints, time)
 
+    if (time != player.time) {
         var updated := player
         updated.time = time
         EcsSet(eid, updated)
-        out_changed |> push(eid)
+    }
+    return true
+}
+
+//! Advances every player and writes its pose. Returns the roots whose pose changed, so the
+//! caller can recompose those subtrees instead of the whole scene.
+def public AdvancePlayers(dt : float; var out_changed : array<EntityId>) {
+    out_changed.clear()
+    query() $(eid : EntityId; player : AnimPlayer; skel : Skeleton) {
+        if (AdvancePlayer(eid, dt)) {
+            out_changed |> push(eid)
+        }
     }
 }
