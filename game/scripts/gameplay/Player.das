@@ -5,7 +5,8 @@ module Player shared public
 
 //! The player script: state, gameplay methods and systems. Systems query `PlayerScript`
 //! directly, so nothing searches for the player entity. The camera is rebuilt in `present`
-//! from the current body pose and view pitch; there is no dirty flag to maintain.
+//! from the current body pose, the pending turn and the view pitch; there is no dirty flag
+//! to maintain.
 
 require math
 require tryengine/core/Input
@@ -107,6 +108,15 @@ def public ReleaseMouse() {
     SetMouseCaptured(false)
 }
 
+//! Drops command edges that have not reached a fixed tick yet. Pause and a screen above the
+//! HUD call it, so a jump latched before the stop does not fire on resume.
+def public ClearPendingInput() {
+    query() $(var input : BodyInput) {
+        input.jump = false
+        input.turn = 0.0f
+    }
+}
+
 [system(phase = "input")]
 def ReadPlayerInput(p : PlayerScript; var input : BodyInput; var look : CameraInput) {
     g_mouse_captured = SetMouseCaptured(true)
@@ -127,8 +137,11 @@ def ReadPlayerInput(p : PlayerScript; var input : BodyInput; var look : CameraIn
     }
     input.move = move
     input.speed = p.entity.move_speed
-    input.jump = pressed(Key.Space)
-    input.turn = turn
+    // A press is an edge, but the fixed phase runs zero or more times per frame: keep the
+    // request until a fixed tick consumes it. The same goes for the mouse delta, which would
+    // otherwise be lost on a frame without a fixed tick and make the view stutter.
+    input.jump = input.jump || pressed(Key.Space)
+    input.turn += turn
     look.pitch = pitch
 }
 
@@ -137,7 +150,10 @@ def UpdatePlayerCamera(p : PlayerScript; look : CameraInput; body : CharacterBod
     if (body.handle == 0ul || !Physics::IsCharacterAlive(body.handle)) {
         return
     }
-    let q_yaw = quat_from_unit_vec_ang(WORLD_UP, YawFromRotation(transform.rotation))
+    // The body yaw advances only on a fixed tick, but the view must follow the mouse every
+    // frame: add the turn the fixed phase has not consumed yet.
+    let pending_turn = p.entity.input.turn
+    let q_yaw = quat_from_unit_vec_ang(WORLD_UP, YawFromRotation(transform.rotation) + pending_turn)
     let q_pitch = quat_from_unit_vec_ang(RIGHT, look.pitch)
     let view = normalize(quat_mul(q_yaw, q_pitch))
     let eye = Physics::GetCharacterPosition(body.handle) + float3(0.0f, 0.0f, p.entity.eye_height)

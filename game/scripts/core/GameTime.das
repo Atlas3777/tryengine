@@ -21,9 +21,57 @@ var @live game_world_clock = GameWorldClock()
 var @live game_ui_clock    = GameUIClock()
 
 //! Fixed gameplay step. Systems in the `fixed` phase run with this dt; `present` runs once
-//! per frame. Physics has its own step constant in `Game.das`; the two are independent.
+//! per frame. `GameStart` passes it to `Physics::SetFixedStep`, so the default simulation
+//! step matches gameplay. Physics owns its own step size; there is no second accumulator.
 let public kFixedStep : float = 1.0f / 60.0f
 
+//! Upper bound for the fixed loop. A long stall must not turn into an unbounded catch-up
+//! spiral: after this many steps the backlog is dropped instead of being simulated later.
+let private kMaxFixedSteps : int = 8
+
+//! Fixed-step accumulator for the player loop. The game owns the loop and the calls; this
+//! struct only keeps the arithmetic out of `GameUpdate`. `alpha` is the fraction of a step
+//! left after the last tick: 0 right after a step, approaching 1 before the next one.
+struct FixedClock {
+    accumulator : float = 0.0f
+    alpha : float = 0.0f
+    steps : int = 0
+}
+
+def public ResetFixedClock(var clock : FixedClock&) {
+    clock.accumulator = 0.0f
+    clock.alpha = 0.0f
+    clock.steps = 0
+}
+
+//! Adds this frame's gameplay delta. Call once per frame, before the fixed loop.
+def public BeginFixedFrame(var clock : FixedClock&; dt : float) {
+    if (dt > 0.0f) {
+        clock.accumulator += dt
+    }
+    clock.steps = 0
+    clock.alpha = clock.accumulator / kFixedStep
+}
+
+//! Yields one fixed tick, or false when the accumulator is empty or the catch-up limit is
+//! reached. The loop body is the game's: this function only moves the clock.
+def public NextFixedStep(var clock : FixedClock&) : bool {
+    if (clock.accumulator < kFixedStep || clock.steps >= kMaxFixedSteps) {
+        return false
+    }
+    clock.accumulator -= kFixedStep
+    clock.steps++
+    clock.alpha = clock.accumulator / kFixedStep
+    return true
+}
+
+//! Drops the backlog after the catch-up limit. Call once per frame after the fixed loop.
+def public EndFixedFrame(var clock : FixedClock&) {
+    if (clock.steps >= kMaxFixedSteps) {
+        clock.accumulator = 0.0f
+        clock.alpha = 0.0f
+    }
+}
 
 def RegisterGameTime() {
     TimeAttach(game_clock)

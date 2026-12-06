@@ -7,24 +7,24 @@ options intern_strings
 module Engine shared public
 
 require tryengine/core/AsyncTaskManager
-require tryengine/ecs/Ecs
 require tryengine/core/Input
 require tryengine/core/Profiling
 require daslib/just_in_time
 require tryengine/core/Time
-require tryengine/ecs/TransformSystem
 
+// Engine services, not the player loop: wall time and async work must run even when no game
+// loop does (editor Edit). This function never touches the ECS world; the loop that owns the
+// world calls `UpdateWorldTransforms` once at the end of its frame.
+//
 // A zone around the tick: tick_async_tasks finishes hot-reload work for scripts, and one
 // frame in a long run can cost hundreds of milliseconds. Without a name that time hangs on
 // the frame root and reads as "no idea where it went".
 [export, profile]
 def EngineUpdate() {
     // The frame's dt is read here and nowhere else; every clock derives from it, so all
-    // systems see the same frame and no caller passes dt around. Physics is stepped by the
-    // game's fixed loop, not here.
+    // systems see the same frame and no caller passes dt around.
     TimeTick()
     tick_async_tasks()
-    UpdateWorldTransforms()
 }
 
 //! Garbage-collection boundary for a host whose program declares `options gc`.

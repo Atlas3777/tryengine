@@ -140,9 +140,16 @@ public:
     //! Удаляет все тела и персонажей, не пересоздавая сам PhysicsSystem.
     void Clear();
 
-    //! One fixed simulation step of `dt`. The caller owns the fixed accumulator; characters
-    //! update before the Jolt step, so the character and the bodies see the same world.
-    void StepFixed(float dt);
+    //! Шаг симуляции, который использует Step(). У физики нет аккумулятора и часов кадра:
+    //! вызывающий сам задаёт каденцию и число шагов. По умолчанию 1/60 с; неположительное
+    //! значение отклоняется.
+    void SetFixedStep(float step);
+    float FixedStep() const;
+
+    //! Ровно один шаг симуляции длиной FixedStep(). Персонажи обновляются до шага Jolt,
+    //! поэтому персонаж и тела видят один и тот же мир. Вызывай раз на фиксированный тик
+    //! игры или несколько раз, если нужно субшагать.
+    void Step();
 
     void SetGravity(const das::float3& gravity);
     das::float3 GetGravity() const;

@@ -6,7 +6,7 @@ module ColliderDebug shared public
 //! Editor overlay for the collider components of the selected entity.
 //!
 //! Physics bodies exist only in Play: the game fixed loop reconciles components through
-//! `Physics::StepFixed`. Outside Play the editor therefore draws the authored shapes
+//! `Physics::Step`. Outside Play the editor therefore draws the authored shapes
 //! itself, straight from the ECS components and the entity's world pose. In Play the physics
 //! debug pass already draws the real bodies, so this overlay stays off.
 

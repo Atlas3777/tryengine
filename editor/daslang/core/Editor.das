@@ -37,10 +37,6 @@ require tryeditor/panels/scene/UndoRedo
 require tryResources
 require TryEditor
 
-require imgui
-
-//! Play/pause flags are editor state a reload must not flip: the world and the game UI come
-//! back, so the editor has to keep rendering the same mode.
 var @live is_playing : bool = false
 var @live is_paused  : bool = false
 
@@ -50,40 +46,30 @@ var @live is_paused  : bool = false
 // drawing, so the entity never disappears.
 var private last_asset_generation : uint64 = 0ul
 
-// The editor owns its clock and hangs it off the engine root: editor tools (camera, gizmos)
-// keep running while the game is paused, and play mode never slows them down. The tag is
-// `@live` so a reload does not reset the camera movement delta to zero.
 struct EditorClock : ClockTag {}
 
 var @live editor_clock = EditorClock()
 
 def private OnSceneLoaded(name : string; path : string; empty : bool) {
     LogInfo("scene loaded")
-    // A scene load replaces the whole ECS world, so an id from the previous scene is not
-    // alive any more. Panels that read `selected_eid` would touch a dead or recycled slot;
-    // clear the selection at the one place every load goes through.
     selected_eid = INVALID_ENTITY_ID
-    // The history refers to entities of the world that has just been thrown away.
     UndoRedo::ClearHistory()
 
-    // Play runs GameStart unchanged; the editor camera is editor state layered on top.
-    // It carries `EditorCameraTag`, so the game camera query and GameUpdate ignore it,
-    // while Mover and the Scene viewport keep working during Play.
     let eid = Spawn()
     EcsSet(eid, Tag(value = "EditorCamera"))
-    ApplyEntityTransform(eid, float3(0.0f, 0.0f, 5.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
-                         float3(1.0f, 1.0f, 1.0f))
+    ApplyEntityTransform(eid, float3(0.0f, 0.0f, 5.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
     EcsSet(eid, EditorCameraTag())
     EcsSet(eid, Camera())
 
-    // A new level starts with light: an empty scene has no authored light, so every surface
-    // would render unlit until the author adds one. The light is ordinary scene content and
-    // is saved with the scene like any other entity.
     if (empty) {
+        let game_camera = Spawn()
+        EcsSet(game_camera, Tag(value = "GameCamera"))
+        ApplyEntityTransform(game_camera, float3(0.0f, 0.0f, 5.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
+        EcsSet(game_camera, Camera())
+
         let light = Spawn()
         EcsSet(light, Tag(value = "Default Light"))
-        ApplyEntityTransform(light, float3(3.0f, -4.0f, 4.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
-                             float3(1.0f, 1.0f, 1.0f))
+        ApplyEntityTransform(light, float3(3.0f, -4.0f, 4.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
         EcsSet(light, PointLight(color = float3(1.0f, 0.96f, 0.9f), intensity = 1.5f, radius = 20.0f))
     }
 }
@@ -91,13 +77,8 @@ def private OnSceneLoaded(name : string; path : string; empty : bool) {
 def private OnSceneUnloaded() {
     LogInfo("scene unloaded")
     UndoRedo::ClearHistory()
-    // A scene load replaces the whole ECS world, so an id from the previous scene is not
-    // alive any more. Clear the selection at the one place every load goes through.
     selected_eid = INVALID_ENTITY_ID
 
-    // The editor camera is editor state, not scene content: it must not survive the unload
-    // of the scene it was created for. Structural changes are not allowed inside a query,
-    // so the ids are collected first and destroyed after it.
     var ids : array<EntityId>
     query() $(eid : EntityId; tag : EditorCameraTag) {
         ids |> push(eid)
@@ -128,30 +109,28 @@ def EditorUpdate(){
         Model::ReapplyPointers()
     }
 
-    // Play runs with a game world and its changes are thrown away on Stop, and the hotkeys are
-    // gone with it: undo only records and replays edits of the scene being authored.
     UndoRedo::SetSuspended(is_playing)
     ProcessHotkeys()
     ProcessGizmoHotkeys()
     ProcessProBuilderHotkeys()
     UpdatePrimitives()
+
     if (is_playing) {
         StopProBuilder()
         StopPrimitives()
     }
+
     Move(TimeDelta(editor_clock))
-    // The gizmo state is built before the frame is rendered; interaction happens later in
-    // DrawSceneViewPort, so the next frame draws the handle the user is already dragging.
     UpdateGizmoDrawState()
 
-    // Play has one game entry point: GameUpdate declares the UI first and then advances
-    // gameplay. The editor pause freezes gameplay but not the UI, so the pause menu stays
-    // alive. Edit mode has no gameplay at all: an empty frame below clears the command list,
-    // so no HUD from a previous Play session survives.
     if (is_playing) {
+        // GameUpdate owns the player loop and its single world transform pass.
         GameUpdate()
     } else {
         Ui::Begin()
         Ui::End()
+        // Edit mode has no player loop, but the editor camera and gizmos still move the world:
+        // this loop owns the one pass before render, not EngineUpdate.
+        UpdateWorldTransforms()
     }
 }

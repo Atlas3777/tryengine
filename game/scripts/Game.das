@@ -4,10 +4,11 @@ options rtti = true
 
 module Game shared public
 
-//! The game: one bundle, one boot load and a fixed gameplay loop. `GameUpdate` declares the
-//! UI first, reads `input` once per frame, then runs `fixed` + `Physics::StepFixed` at
-//! `GameTime::kFixedStep`; `present` runs once per frame. Both accumulators live here, not in
-//! C++: the physics step has its own constant and can differ from the gameplay step.
+//! The game: one bundle, one boot load and the player loop. `GameUpdate` declares the UI
+//! first, reads `input` once per frame, runs `fixed` and exactly one `Physics::Step` per
+//! fixed tick, then `present` once per frame and one world transform pass. The fixed
+//! accumulator lives in `GameTime`; physics owns its step size and has no accumulator of
+//! its own.
 
 require tryengine/core/AsyncTaskManager
 require tryengine/content/Loader
@@ -33,19 +34,10 @@ require trygame/ui/UiTheme
 let private kGameBundleName : string = "game"
 let private kSceneKey : string = "new_scene.scene"
 
-// Gameplay and physics are independent fixed steps. The gameplay step is
-// `GameTime::kFixedStep`; physics can be tuned separately. The loop owns both accumulators,
-// so `PhysicsWorld` only ever performs exactly one step per call.
-let private kPhysicsStep : float = 1.0f / 60.0f
-let private kMaxFixedSteps : int = 8
-let private kMaxPhysicsSteps : int = 4
-
-var private g_fixed_accumulator : float
-var private g_physics_accumulator : float
+var private g_fixed_clock : GameTime::FixedClock = GameTime::FixedClock()
 
 def private ResetFixedTime() {
-    g_fixed_accumulator = 0.0f
-    g_physics_accumulator = 0.0f
+    GameTime::ResetFixedClock(g_fixed_clock)
 }
 
 def private StartLoad(on_loaded : LoaderCallback) {
@@ -76,6 +68,9 @@ def private OnUiRestored() {
 def GameStart() {
     RegisterGameTime()
     ResetFixedTime()
+    // Physics owns the step size and has no clock: match it to the gameplay step here. A game
+    // that wants a different physics rate changes this and calls Physics::Step N times per tick.
+    Physics::SetFixedStep(GameTime::kFixedStep)
     Ui::SetTheme(UiTheme::kTheme)
     StartLoad(@@OnWorldLoaded)
 }
@@ -98,6 +93,13 @@ def private GameUiFrame() {
     Ecs::ecs_barrier()
 }
 
+//! Gameplay runs only when the game clock is live, no screen covers the HUD and the game is
+//! not paused. The UI and the transform pass are outside this gate.
+def private CanAdvanceGameplay() : bool {
+    let hud_on_top = GameScreens::Top().build == @@ScreenHud::Draw
+    return !GameTime::IsGamePaused() && hud_on_top && TimeIsAdvancing(game_world_clock)
+}
+
 [export, profile]
 def GameUpdate() {
     // UI first: it must keep running on pause, and its events must reach the fixed loop.
@@ -106,51 +108,30 @@ def GameUpdate() {
     if (Loader::IsFailed()) {
         LogError(LogCategory.Gameplay, "load failed: {Loader::Error()}")
         Loader::Abort()
-    }
-    if (Loader::IsActive()) {
-        return
-    }
-    // Escape is the game's pause key. Do not react while the editor clock is frozen: only a
-    // real game pause may be toggled from here.
-    if (pressed(Key.Escape) && (TimeIsAdvancing(game_world_clock) || GameTime::IsGamePaused())) {
-        GameTime::ToggleGamePaused()
-    }
-    if (GameTime::IsGamePaused() || GameScreens::Top().build != @@ScreenHud::Draw ||
-        !TimeIsAdvancing(game_world_clock)) {
-        Player::ReleaseMouse()
-        return
-    }
-
-    Ecs::RunSystems("input")
-    g_fixed_accumulator += TimeDelta(game_world_clock)
-
-    var fixed_steps = 0
-    while (g_fixed_accumulator >= GameTime::kFixedStep && fixed_steps < kMaxFixedSteps) {
-        Ecs::RunSystems("fixed")
-
-        g_physics_accumulator += GameTime::kFixedStep
-        var physics_steps = 0
-        while (g_physics_accumulator >= kPhysicsStep && physics_steps < kMaxPhysicsSteps) {
-            Physics::StepFixed(kPhysicsStep)
-            UpdateWorldTransforms()
-            g_physics_accumulator -= kPhysicsStep
-            physics_steps++
+    } elif (!Loader::IsActive()) {
+        // Escape is the game's pause key. Do not react while the editor clock is frozen: only
+        // a real game pause may be toggled from here.
+        if (pressed(Key.Escape) && (TimeIsAdvancing(game_world_clock) || GameTime::IsGamePaused())) {
+            GameTime::ToggleGamePaused()
         }
-        if (physics_steps == kMaxPhysicsSteps) {
-            g_physics_accumulator = 0.0f
+        if (!CanAdvanceGameplay()) {
+            Player::ReleaseMouse()
+            Player::ClearPendingInput()
+        } else {
+            Ecs::RunSystems("input")
+            GameTime::BeginFixedFrame(g_fixed_clock, TimeDelta(game_world_clock))
+            while (GameTime::NextFixedStep(g_fixed_clock)) {
+                Ecs::RunSystems("fixed")
+                // Physics owns the step size; one call is one fixed tick. Substepping is
+                // explicit: call it more than once here and set a smaller Physics::FixedStep.
+                Physics::Step()
+            }
+            GameTime::EndFixedFrame(g_fixed_clock)
+            Ecs::RunSystems("present")
         }
-
-        g_fixed_accumulator -= GameTime::kFixedStep
-        fixed_steps++
-    }
-    if (fixed_steps == kMaxFixedSteps) {
-        // A long stall must not turn into an unbounded catch-up spiral.
-        g_fixed_accumulator = 0.0f
-        g_physics_accumulator = 0.0f
     }
 
-    Ecs::RunSystems("present")
-    // The camera writes its Transform after the last physics sync; compose the world pose
-    // before the render pass reads it.
+    // One pass per frame, after the fixed loop and the present camera, before render. Engine
+    // services do not own this: the loop that owns the world does.
     UpdateWorldTransforms()
 }

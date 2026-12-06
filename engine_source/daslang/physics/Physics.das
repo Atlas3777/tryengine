@@ -5,13 +5,15 @@ module Physics shared public
 
 //! Physics facade over the native tryPhysics module.
 //!
-//! Jolt owns the simulation in C++; the game owns the fixed accumulator and calls
-//! `StepFixed` once per tick. This module owns only the script-side shape of the API and
-//! the bridge to the ECS heap: a body remembers the entity it belongs to, and
-//! `PhysicsSync` copies the resulting pose back into `Transform` before the world
-//! transform pass runs. A virtual character follows the same bridge through
-//! `CharacterSync`: a CapsuleCollider + CharacterController pair makes one, and the runtime
-//! CharacterBody component carries its handle.
+//! Jolt owns the simulation in C++; physics also owns the simulation step size, but not a
+//! clock or an accumulator. The game decides the cadence and calls `Step` once per fixed
+//! tick (or several times for substepping); `SetFixedStep` changes the step without touching
+//! pending time. This module owns only the script-side shape of the API and the bridge to
+//! the ECS heap: a body remembers the entity it belongs to, and `PhysicsSync` copies the
+//! resulting pose back into `Transform` before the world transform pass runs. A virtual
+//! character follows the same bridge through `CharacterSync`: a CapsuleCollider +
+//! CharacterController pair makes one, and the runtime CharacterBody component carries its
+//! handle.
 
 require math
 require tryengine/content/ConfigFormatBoost
@@ -62,7 +64,7 @@ struct PhysicsBodyDesc {
 //! the point under the capsule (the feet), not its center, so a character stands on a floor
 //! without a manual offset. The controller owns vertical motion: SetCharacterInput takes
 //! horizontal velocity only, while gravity, jumping and step/slope handling are applied by
-//! Physics::StepFixed on the fixed physics step.
+//! Physics::Step on the fixed physics step.
 struct CharacterDesc {
     position : float3 = float3(0.0f, 0.0f, 0.0f)
     rotation : float4 = float4(0.0f, 0.0f, 0.0f, 1.0f)
@@ -232,7 +234,7 @@ let private SIGNATURE_PRIME : uint64 = 1099511628211ul
 
 //! Drops every body and character. Physics belongs to the scene, so a new scene or a new Play
 //! session calls this before creating its own. The runtime components are dropped too, so the
-//! next `StepFixed` rebuilds both from the authored components.
+//! next `Step` rebuilds both from the authored components.
 def Reset() {
     PhysicsClear()
     query() $(eid : EntityId; physicsBody : PhysicsBody) {
@@ -244,24 +246,31 @@ def Reset() {
     commit()
 }
 
-//! One fixed simulation step. The caller owns the accumulator and calls this once per fixed
-//! tick: reconcile ECS components into bodies and characters, push entity poses into
-//! static/kinematic bodies and characters, advance Jolt by exactly `dt`, then copy the
-//! resulting poses back into Transform. The game fixed loop calls it before the world
-//! transform pass, so the next fixed system and the present camera see this tick's pose.
+//! One simulation step of the configured fixed step. The caller owns the cadence and the
+//! accumulator and decides how many steps to run: reconcile ECS components into bodies and
+//! characters, push entity poses into static/kinematic bodies and characters, advance Jolt by
+//! exactly one step, then copy the resulting poses back into Transform. The game fixed loop
+//! calls it after the fixed systems, so the present camera sees this tick's pose.
 [profile]
-def StepFixed(dt : float) {
-    if (dt <= 0.0f) {
-        return
-    }
+def Step() {
     ReconcileComponents()
     ReconcileCharacters()
     PhysicsPushPoses()
     CharacterPushPoses()
     ApplyConstantForces()
-    PhysicsStepFixed(dt)
+    PhysicsStep()
     PhysicsSync()
     CharacterSync()
+}
+
+//! Simulation step of `Step`. The default is 1/60 s; the game may tune it to match its fixed
+//! gameplay step. A non-positive value is ignored by the native layer.
+def SetFixedStep(step : float) {
+    PhysicsSetFixedStep(step)
+}
+
+def FixedStep() : float {
+    return PhysicsGetFixedStep()
 }
 
 def private FloatBits(value : float) : uint64 {
@@ -835,7 +844,7 @@ def DestroyBodyForEntity(eid : EntityId) {
 //! character is not a rigid body: other bodies do not see it, but it collides with the
 //! world, climbs steps, slides on slopes and pushes dynamic bodies aside. Characters do not
 //! collide with each other, and there is one character per entity. It moves by
-//! `Physics::StepFixed`; pausing the game simply stops calling that. Physics::Reset drops
+//! `Physics::Step`; pausing the game simply stops calling that. Physics::Reset drops
 //! every body and character at once.
 def CreateCharacter(desc : CharacterDesc) : uint64 {
     var entity = 0ul
@@ -857,7 +866,7 @@ def IsCharacterAlive(character : uint64) : bool {
 
 //! Horizontal intent in world m/s (Z is ignored) plus a latched jump request. The fixed
 //! loop calls it once per fixed tick: the velocity stays in effect until the next call, and
-//! `Physics::StepFixed` applies gravity, jumping, step climbing and slope sliding.
+//! `Physics::Step` applies gravity, jumping, step climbing and slope sliding.
 def SetCharacterInput(character : uint64; velocity : float3; jump : bool = false) {
     PhysicsSetCharacterInput(character, velocity, jump)
 }
@@ -898,7 +907,7 @@ def SetCharacterRotation(character : uint64; rotation : float4) {
 
 // --- Component helpers ------------------------------------------------------------
 //
-// They only edit the ECS; the body appears on the next Physics::StepFixed. A collider
+// They only edit the ECS; the body appears on the next Physics::Step. A collider
 // alone is static, so the common pair is AddBoxCollider followed by AddRigidBody.
 
 def AddRigidBody(eid : EntityId; motion : PhysicsMotion = PhysicsMotion.Dynamic; mass : float = 1.0f;

@@ -463,6 +463,8 @@ struct PhysicsWorld::Impl {
     }
 
     PhysicsWorldConfig config;
+    //! Шаг Step(); настраивается игрой через SetFixedStep, аккумулятора здесь нет.
+    float fixed_step = 1.0f / 60.0f;
     BPLayerInterfaceImpl bp_layer;
     ObjectVsBroadPhaseLayerFilterImpl object_vs_bp;
     ObjectLayerPairFilterImpl layer_pair;
@@ -700,11 +702,27 @@ void PhysicsWorld::Clear() {
     }
 }
 
-void PhysicsWorld::StepFixed(float dt) {
-    if (!impl_ || !impl_->system || dt <= 0.0f)
+void PhysicsWorld::SetFixedStep(float step) {
+    if (!impl_ || !impl_->system)
+        return;
+    if (!(step > 0.0f)) {
+        LogError(LogCategory::Physics, "PhysicsWorld::SetFixedStep: шаг должен быть положительным");
+        return;
+    }
+    // Шаг длиннее кадра всё равно режется до kMaxFrameDt: иначе один вызов Step() может
+    // проглотить целую секунду и разрушить симуляцию.
+    impl_->fixed_step = std::min(step, kMaxFrameDt);
+}
+
+float PhysicsWorld::FixedStep() const {
+    return impl_ ? impl_->fixed_step : 0.0f;
+}
+
+void PhysicsWorld::Step() {
+    if (!impl_ || !impl_->system)
         return;
 
-    const float step_dt = std::min(dt, kMaxFrameDt);
+    const float step_dt = impl_->fixed_step;
     impl_->ApplyPendingForces(step_dt);
     {
         std::lock_guard lock(impl_->contacts_mutex);
@@ -717,7 +735,7 @@ void PhysicsWorld::StepFixed(float dt) {
     const JPH::EPhysicsUpdateError error =
         impl_->system->Update(step_dt, 1, impl_->temp_allocator.get(), impl_->job_system.get());
     if (error != JPH::EPhysicsUpdateError::None)
-        LogError(LogCategory::Physics, "PhysicsWorld::StepFixed: Jolt update error {}", static_cast<uint32_t>(error));
+        LogError(LogCategory::Physics, "PhysicsWorld::Step: Jolt update error {}", static_cast<uint32_t>(error));
 }
 
 void PhysicsWorld::SetGravity(const das::float3& gravity) {
