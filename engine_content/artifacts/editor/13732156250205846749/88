@@ -27,6 +27,17 @@ Resource: "metallic_roughness_map" (Hash: 0xB257F28)
   - Scope: Material (Set 1) | Kind: SampledTexture
   - Set: 1, Binding: 2, Size: 0 bytes
 --------------------------------------------------------
+Resource: "tlas" (Hash: 0x84756585)
+  - Scope: Pass (Set 0) | Kind: AccelerationStructure
+  - Set: 0, Binding: 0, Size: 0 bytes
+--------------------------------------------------------
+Resource: "pc" (Hash: 0x4E4E5564)
+  - Scope: Pass (Set 0) | Kind: UniformBuffer
+  - Set: 0, Binding: 0, Size: 16 bytes
+  - Members:
+      * "objects" | Offset: 0 | Size: 8 | Type: Float
+      * "fragment" | Offset: 8 | Size: 8 | Type: Float
+--------------------------------------------------------
 
 ========================================================
   FULL PROGRAM COMBINED BINDINGS
@@ -47,6 +58,10 @@ Resource: "albedo_map" (Hash: 0x756D3891)
 Resource: "metallic_roughness_map" (Hash: 0xB257F28)
   - Scope: Material (Set 1) | Kind: SampledTexture
   - Set: 1, Binding: 2, Size: 0 bytes
+--------------------------------------------------------
+Resource: "tlas" (Hash: 0x84756585)
+  - Scope: Pass (Set 0) | Kind: AccelerationStructure
+  - Set: 0, Binding: 0, Size: 0 bytes
 --------------------------------------------------------
 Resource: "pc" (Hash: 0x4E4E5564)
   - Scope: Pass (Set 0) | Kind: UniformBuffer

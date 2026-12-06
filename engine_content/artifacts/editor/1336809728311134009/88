@@ -1,0 +1,27 @@
+================ SHADER REFLECTION DUMP ================
+
+Required mesh attributes: not a mesh material
+
+========================================================
+  VERTEX SHADER BINDINGS
+========================================================
+  <No resources bound for this stage>
+
+========================================================
+  FRAGMENT SHADER BINDINGS
+========================================================
+  <No resources bound for this stage>
+
+========================================================
+  FULL PROGRAM COMBINED BINDINGS
+========================================================
+Resource: "pc" (Hash: 0x4E4E5564)
+  - Scope: Pass (Set 0) | Kind: UniformBuffer
+  - Set: 0, Binding: 0, Size: 32 bytes
+  - Members:
+      * "camera" | Offset: 0 | Size: 8 | Type: Float
+      * "sun" | Offset: 8 | Size: 8 | Type: Float
+      * "screenSize" | Offset: 16 | Size: 8 | Type: Vec2
+      * "_pad" | Offset: 24 | Size: 8 | Type: Vec2
+--------------------------------------------------------
+
