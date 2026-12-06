@@ -237,8 +237,8 @@ def DrawGameSceneViewPort(){
                               tint_col = float4(1.0f, 1.0f, 1.0f, 1.0f),
                               border_col = float4(0.0f, 0.0f, 0.0f, 0.0f)))
 
-            // The game UI is declared in GameUiFrame, before this panel is laid out, so its
-            // input viewport is one frame behind — the same compromise the gizmo accepts.
+            // The game UI is declared inside GameUpdate, before this panel is laid out, so
+            // its input viewport is one frame behind — the same compromise the gizmo accepts.
             // The pointer is forwarded in both modes: in Play the game reacts, in Edit the
             // Screens preview runs in Ui::SetPreviewMode, where a click animates but changes
             // nothing. Reserved by the panel, so a click here never reaches the editor camera.

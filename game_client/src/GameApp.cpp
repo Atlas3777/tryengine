@@ -163,10 +163,8 @@ void GameApp::Run() {
 
         if (scripts_started_ && script_system.IsReady()) {
             script_system.InvokeFunctionSafe<"EngineUpdate">();
-            // UI объявляется каждый кадр на своём клоке и не зависит от gameplay: пауза игрового
-            // мира не должна замораживать экраны. Поэтому это отдельная точка входа, а не часть
-            // GameUpdate.
-            script_system.InvokeFunctionSafe<"GameUiFrame">();
+            // Один игровой вход: GameUpdate объявляет UI и запускает fixed-цикл; C++ не знает
+            // про GameUiFrame и не решает, когда UI кадр.
             script_system.InvokeFunctionSafe<"GameUpdate">();
         }
 

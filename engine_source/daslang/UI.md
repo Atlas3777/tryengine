@@ -17,7 +17,7 @@ Retained UI на daslang: узлы (виджеты) живут между кад
 | Экраны игры | `game/scripts/screens/Screen*.das` | по файлу на экран (`hud`, `pause`, `shop`): `Draw()`, «что и где стоит» |
 | Навигация | `game/scripts/core/GameScreens.das` | стек `ScreenRef` и политика поверх него (никогда не пустой) |
 | Состояние игрока | `game/scripts/gameplay/Player.das` | поля `[Script] PlayerScript`, `Health`, `BodyInput`, `CameraInput`; экраны берут handle обычным `query()` |
-| Поток игры и boot | `game/scripts/Game.das` | один boot-запрос, `Scene::Load`, последовательность систем в `GameUpdate` |
+| Поток игры и boot | `game/scripts/Game.das` | один boot-запрос, `Scene::Load`, UI, fixed-цикл и `present` в `GameUpdate` |
 | Биндинги | `engine_source/graphics/src/Module_Ui.cpp` | измерение текста, размер окна, таблица строк кадра |
 | Проход | `engine_source/graphics/src/UiPass.cpp` | вершины, батчи, scissor, блендинг, SDF-текст |
 
@@ -370,14 +370,14 @@ HUD, а `ScreenHud` — на pause/shop, поэтому набор экрано�
 
 | Режим | Кто объявляет кадр | Ввод | Побочные эффекты |
 | --- | --- | --- | --- |
-| Игра (`game_client`) | `GameUiFrame` каждый кадр | есть | есть |
-| Play | `GameUiFrame` каждый кадр | есть | есть |
-| Pause в редакторе | никто: кадр не объявляется | нет | нет |
+| Игра (`game_client`) | `GameUpdate` каждый кадр | есть | есть |
+| Play | `GameUpdate` каждый кадр | есть | есть |
+| Pause в редакторе | `GameUpdate`: UI есть, fixed-цикл стоит | нет | нет |
 | Edit | редактор, пустой кадр | нет | нет |
 
-- **Pause** — пауза всей игры, UI включён. Редактор не объявляет UI-кадр, проход
-  перерисовывает последний список команд: картинка замирает, указатель ничего не задевает.
-  `Step frame` объявляет один кадр и шагает мир/UI на 1/60 с.
+- **Pause** — пауза gameplay, UI включён. `EditorUpdate` всё равно зовёт `GameUpdate`;
+  он объявляет кадр UI, видит остановленный `game_world_clock` и не запускает fixed-цикл.
+  `Step frame` делает один `TimeStepOnce` и зовёт `GameUpdate`.
 - **Edit** — игры нет и панели **Screens** больше нет: редактор объявляет пустой кадр
   (`Ui::Begin/End`), чтобы на вьюпорте не остался HUD от прошлого Play. `Ui::SetPreviewMode`
   остаётся для собственных проверок (hover/press работают, действия/звуки/записи в `var`
@@ -385,22 +385,22 @@ HUD, а `ScreenHud` — на pause/shop, поэтому набор экрано�
 
 ## Интеграция в игру
 
-Точка входа — `[export] GameUiFrame()` в `game/scripts/Game.das` (её вызывает и `game_client`,
-и редактор). Она объявляет UI каждый кадр на своём клоке и **не входит в `GameUpdate`**:
+Точка входа — `[export] GameUpdate()` в `game/scripts/Game.das`; `GameUiFrame` — приватная
+функция того же модуля, её вызывает только `GameUpdate`. C++ не знает про UI-кадр:
 
-- `game_client` вызывает `EngineUpdate` → `GameUiFrame` → `GameUpdate` каждый кадр;
-- редактор вызывает `GameUiFrame` в Play, в том числе **на паузе** (`Pause` замораживает
-  `game_clock` и пропускает `GameUpdate`, но не UI): меню паузы остаётся живым и кликабельным
-  над замороженной сценой;
+- `game_client` вызывает `EngineUpdate` → `GameUpdate` каждый кадр; UI объявляется первым
+  делом, до проверок загрузчика и до fixed-цикла;
+- редактор вызывает `GameUpdate` в Play каждый кадр, **в том числе на паузе**: `Pause`
+  замораживает `game_world_clock`, но UI продолжает жить;
 - в Edit игра не запущена: пустой кадр, без экранов.
 
-`GameStart` ставит тему и привязку физики и запускает один boot-запрос бандла `game`;
-по callback игра применяет `Scene::Load("new_scene.scene")` и показывает HUD. Сцен не
-переключаем, отдельного
-`GameUi.das` нет: `GameUiFrame` синхронизирует слой паузы с флагом клока и рисует стек.
+`GameStart` ставит тему и запускает один boot-запрос бандла `game`; по callback игра
+применяет `Scene::Load("new_scene.scene")` и показывает HUD. Сцен не переключаем,
+отдельного `GameUi.das` нет: `GameUiFrame` синхронизирует слой паузы с флагом клока и
+рисует стек.
 
-`GameUiFrame`/`Ui::Frame` не должны зависеть от состояния загрузчика или мира: их зовут и до
-`GameStart`. Экраны не держат своих копий состояния: они получают один handle из
+`GameUiFrame`/`Ui::Frame` не зависят от состояния загрузчика или мира: `GameUpdate`
+объявляет UI до того, как проверит загрузчик. Экраны не держат своих копий состояния: они получают один handle из
 `query() $(p : PlayerScript)` и читают/пишут через `p.entity`; действия уходят событиями.
 
 ## Ввод

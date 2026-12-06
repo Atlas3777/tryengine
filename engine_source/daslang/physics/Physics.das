@@ -5,8 +5,9 @@ module Physics shared public
 
 //! Physics facade over the native tryPhysics module.
 //!
-//! Jolt owns the simulation in C++; this module owns only the script-side shape of the
-//! API and the bridge to the ECS heap: a body remembers the entity it belongs to, and
+//! Jolt owns the simulation in C++; the game owns the fixed accumulator and calls
+//! `StepFixed` once per tick. This module owns only the script-side shape of the API and
+//! the bridge to the ECS heap: a body remembers the entity it belongs to, and
 //! `PhysicsSync` copies the resulting pose back into `Transform` before the world
 //! transform pass runs. A virtual character follows the same bridge through
 //! `CharacterSync`: a CapsuleCollider + CharacterController pair makes one, and the runtime
@@ -16,13 +17,7 @@ require math
 require tryengine/content/ConfigFormatBoost
 require tryengine/ecs/Ecs
 require tryengine/ecs/EcsMacros
-// The live host only exists in the development hosts (the editor, the CLI gate and
-// the probes). The game pak is compiled without it, so these modules stay clean of
-// live: the guarded require is skipped and @live is just an unused annotation.
-require ?live_host live_host
-require ?live_host live/live_vars
 require tryengine/core/Profiling
-require tryengine/core/Time
 require tryengine/ecs/TransformSystem
 require tryengine/ecs/Types
 require tryPhysics
@@ -67,7 +62,7 @@ struct PhysicsBodyDesc {
 //! the point under the capsule (the feet), not its center, so a character stands on a floor
 //! without a manual offset. The controller owns vertical motion: SetCharacterInput takes
 //! horizontal velocity only, while gravity, jumping and step/slope handling are applied by
-//! Physics::Update on the fixed physics step.
+//! Physics::StepFixed on the fixed physics step.
 struct CharacterDesc {
     position : float3 = float3(0.0f, 0.0f, 0.0f)
     rotation : float4 = float4(0.0f, 0.0f, 0.0f, 1.0f)
@@ -216,7 +211,7 @@ struct CharacterBody {
     signature : uint64 = 0ul
 }
 
-//! Applies a continuous force and torque to the dynamic body of the entity every frame.
+//! Applies a continuous force and torque to the dynamic body of the entity every fixed step.
 //! Meaningful only with a collider and a dynamic RigidBody: a static or kinematic body ignores
 //! it, and a character entity has no body to push. The force is frame-rate independent, so
 //! leaving the component on accelerates the body until it is removed or set to zero.
@@ -232,34 +227,12 @@ struct ConstantForce {
 //! one-value structs, so they are [DecsSerializable] and written as one ConfigFormat object;
 //! PhysicsBody and CharacterBody are runtime bridges and are transient.
 
-//! Physics gets its own clock under the game clock: pausing the game freezes the
-//! simulation, and a slowed game clock slows the physics without touching the engine.
-struct PhysicsClock : ClockTag {}
-
-//! The clock and the attachment flag are `@live`: the Jolt world itself lives in C++ and
-//! survives a hot reload, and a live session must not stop stepping just because the script
-//! generation that attached it is gone.
-var private @live g_physics_clock = PhysicsClock()
-var private @live g_physics_attached : bool
-
 let private SIGNATURE_OFFSET : uint64 = 14695981039346656037ul
 let private SIGNATURE_PRIME : uint64 = 1099511628211ul
 
-//! Attaches physics to a game-owned clock. Idempotent: GameStart may run again on Play.
-def Attach(var parent : auto) {
-    if (parent.slot_ == -1) {
-        return
-    }
-    if (g_physics_clock.slot_ == -1) {
-        TimeRegister(g_physics_clock, parent)
-    }
-    g_physics_attached = g_physics_clock.slot_ != -1
-}
-
-//! Drops every body and character and stops stepping until Attach is called again. Physics
-//! belongs to the scene, so a new scene or a new Play session calls this before creating its
-//! own; the clock registration survives. The runtime components are dropped too, so the next
-//! Update rebuilds both from the authored components.
+//! Drops every body and character. Physics belongs to the scene, so a new scene or a new Play
+//! session calls this before creating its own. The runtime components are dropped too, so the
+//! next `StepFixed` rebuilds both from the authored components.
 def Reset() {
     PhysicsClear()
     query() $(eid : EntityId; physicsBody : PhysicsBody) {
@@ -269,29 +242,24 @@ def Reset() {
         RemoveCharacterBodyComponent(eid)
     }
     commit()
-    g_physics_attached = false
 }
 
-//! One engine tick: reconcile ECS components into bodies and characters, push entity poses
-//! into static/kinematic bodies and characters, advance Jolt by the game clock delta, then
-//! copy the resulting poses back into Transform. EngineUpdate calls this before
-//! UpdateWorldTransforms, so the world pass sees this frame's physics pose.
+//! One fixed simulation step. The caller owns the accumulator and calls this once per fixed
+//! tick: reconcile ECS components into bodies and characters, push entity poses into
+//! static/kinematic bodies and characters, advance Jolt by exactly `dt`, then copy the
+//! resulting poses back into Transform. The game fixed loop calls it before the world
+//! transform pass, so the next fixed system and the present camera see this tick's pose.
 [profile]
-def Update() {
-    if (!g_physics_attached) {
+def StepFixed(dt : float) {
+    if (dt <= 0.0f) {
         return
     }
     ReconcileComponents()
     ReconcileCharacters()
-    // Poses are pushed even while the game is paused: the Inspector can then move a static
-    // collider or a character and the debug view follows without stepping the simulation.
     PhysicsPushPoses()
     CharacterPushPoses()
-    if (!TimeIsAdvancing(g_physics_clock)) {
-        return
-    }
     ApplyConstantForces()
-    PhysicsStep(TimeDelta(g_physics_clock))
+    PhysicsStepFixed(dt)
     PhysicsSync()
     CharacterSync()
 }
@@ -866,9 +834,9 @@ def DestroyBodyForEntity(eid : EntityId) {
 //! Creates a virtual character and returns a stable handle (0 when Jolt rejected it). A
 //! character is not a rigid body: other bodies do not see it, but it collides with the
 //! world, climbs steps, slides on slopes and pushes dynamic bodies aside. Characters do not
-//! collide with each other, and there is one character per entity. It moves on the physics
-//! clock, so pausing the game freezes it. Physics::Reset drops every body and character at
-//! once.
+//! collide with each other, and there is one character per entity. It moves by
+//! `Physics::StepFixed`; pausing the game simply stops calling that. Physics::Reset drops
+//! every body and character at once.
 def CreateCharacter(desc : CharacterDesc) : uint64 {
     var entity = 0ul
     if (desc.entity != INVALID_ENTITY_ID) {
@@ -887,9 +855,9 @@ def IsCharacterAlive(character : uint64) : bool {
     return PhysicsIsCharacterAlive(character)
 }
 
-//! Horizontal intent in world m/s (Z is ignored) plus a latched jump request. Call it every
-//! frame: the velocity stays in effect until the next call, and Physics::Update applies
-//! gravity, jumping, step climbing and slope sliding on its fixed step.
+//! Horizontal intent in world m/s (Z is ignored) plus a latched jump request. The fixed
+//! loop calls it once per fixed tick: the velocity stays in effect until the next call, and
+//! `Physics::StepFixed` applies gravity, jumping, step climbing and slope sliding.
 def SetCharacterInput(character : uint64; velocity : float3; jump : bool = false) {
     PhysicsSetCharacterInput(character, velocity, jump)
 }
@@ -930,7 +898,7 @@ def SetCharacterRotation(character : uint64; rotation : float4) {
 
 // --- Component helpers ------------------------------------------------------------
 //
-// They only edit the ECS; the body appears on the next Physics::Update. A collider
+// They only edit the ECS; the body appears on the next Physics::StepFixed. A collider
 // alone is static, so the common pair is AddBoxCollider followed by AddRigidBody.
 
 def AddRigidBody(eid : EntityId; motion : PhysicsMotion = PhysicsMotion.Dynamic; mass : float = 1.0f;
@@ -1039,10 +1007,10 @@ def ApplyImpulseAt(body : uint64; impulse : float3; point : float3) {
     PhysicsApplyImpulseAt(body, impulse, point)
 }
 
-//! Applies a force (N) to the body's center of mass for one frame: the next physics step
-//! turns it into an impulse F * dt, so acceleration does not depend on the frame rate and
-//! calls made in the same frame add up. Call it every frame while the force acts; a
-//! one-shot push is ApplyImpulse. Only dynamic bodies accept force.
+//! Applies a force (N) to the body's center of mass for one fixed step: the next physics
+//! step turns it into an impulse F * dt, so acceleration does not depend on the frame rate
+//! and calls made in the same fixed tick add up. Call it every fixed step while the force
+//! acts; a one-shot push is ApplyImpulse. Only dynamic bodies accept force.
 def ApplyForce(body : uint64; force : float3) {
     PhysicsApplyForce(body, force)
 }
@@ -1052,8 +1020,8 @@ def ApplyForceAt(body : uint64; force : float3; point : float3) {
     PhysicsApplyForceAt(body, force, point)
 }
 
-//! Applies torque (N*m) for one frame, the same way ApplyForce does; call it every frame
-//! while the torque acts.
+//! Applies torque (N*m) for one fixed step, the same way ApplyForce does; call it every
+//! fixed step while the torque acts.
 def ApplyTorque(body : uint64; torque : float3) {
     PhysicsApplyTorque(body, torque)
 }
@@ -1079,14 +1047,6 @@ def SetGravity(gravity : float3) {
 
 def GetGravity() : float3 {
     return PhysicsGetGravity()
-}
-
-def SetFixedStep(step : float) {
-    PhysicsSetFixedStep(step)
-}
-
-def SetMaxSubsteps(steps : int) {
-    PhysicsSetMaxSubsteps(steps)
 }
 
 def SetDebugDraw(enabled : bool) {

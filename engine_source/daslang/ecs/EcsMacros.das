@@ -1869,7 +1869,11 @@ class SystemMacro : AstFunctionAnnotation {
             }
         }
         let phaseArg = find_arg(args, "phase")
-        let phase = phaseArg is tString ? string(phaseArg as tString) : "update"
+        if (!(phaseArg is tString)) {
+            errors := "ecs: [system] '{func.name}' needs an explicit phase (string)"
+            return false
+        }
+        let phase = string(phaseArg as tString)
         let afterArg = find_arg(args, "after")
         let after = afterArg is tString ? string(afterArg as tString) : ""
         let beforeArg = find_arg(args, "before")

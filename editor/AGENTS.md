@@ -654,14 +654,15 @@
 ## Экраны игрового UI
 
 - Панели **Screens** и Edit-превью больше нет: `editor/daslang/UiScreens.das` удалён.
-  Экраны — обычные функции `Draw()` из `game/scripts/Screen*.das`, их
-  показывает `GameUiFrame()` в Play (тот же экспорт, что и `game_client`).
+  Экраны — обычные функции `Draw()` из `game/scripts/Screen*.das`, их показывает
+  `GameUpdate()` в Play (тот же вход, что у `game_client`; UI объявляется внутри).
 - В Edit игра не запущена: `EditorUpdate` объявляет пустой UI-кадр (`Ui::Begin`+`Ui::End`),
   чтобы на `SceneGameView` не остался HUD от прошлого Play (список команд очищается только
   при открытии кадра). Игровые бандлы в Edit не грузятся, `GameStart` их не просит.
-- `Pause` замораживает всю игру, UI включённо: при неидущем `game_clock` редактор UI-кадр
-  не объявляет, проход перерисовывает последний список команд, указатель ничего не задевает.
-  `StepPlay` (`PlayMode.das`) объявляет ровно один кадр.
+- `Pause` замораживает gameplay, но не UI: `EditorUpdate` всё равно зовёт `GameUpdate`,
+  который сначала объявляет кадр UI, а затем видит остановленный `game_world_clock` и не
+  запускает fixed-цикл. `StepPlay` (`PlayMode.das`) делает один `TimeStepOnce` и зовёт
+  `GameUpdate`.
 - Тему (`Ui::SetTheme`) ставит `GameStart` при входе в Play и `ApplyReloadState` после
   горячей перезагрузки; `[init]` в игре её больше не ставит.
 - Клик по `SceneGameView` в Edit не конфликтует с редактором: гизмо и `PickingPass` читают

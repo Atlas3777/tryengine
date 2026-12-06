@@ -118,9 +118,6 @@ struct PhysicsWorldConfig {
     uint32_t temp_allocator_bytes = 32u * 1024u * 1024u;
     //! 0 — авто (hardware_concurrency - 1).
     int32_t worker_threads = 0;
-    //! Фиксированный шаг симуляции: переменный dt от кадра к кадру разваливает стопки.
-    float fixed_step = 1.0f / 60.0f;
-    uint32_t max_substeps = 4;
 };
 
 //! Владелец Jolt PhysicsSystem. Живёт как система Engine: C++ владеет миром,
@@ -143,15 +140,12 @@ public:
     //! Удаляет все тела и персонажей, не пересоздавая сам PhysicsSystem.
     void Clear();
 
-    //! Продвигает симуляцию на dt с фиксированным внутренним шагом. Персонажи
-    //! обновляются перед каждым шагом Jolt, поэтому персонаж и тела видят один мир.
-    void Step(float dt);
+    //! One fixed simulation step of `dt`. The caller owns the fixed accumulator; characters
+    //! update before the Jolt step, so the character and the bodies see the same world.
+    void StepFixed(float dt);
 
     void SetGravity(const das::float3& gravity);
     das::float3 GetGravity() const;
-
-    void SetFixedStep(float step);
-    void SetMaxSubsteps(uint32_t steps);
 
     bool IsBodyAlive(uint64_t handle) const;
     uint32_t BodyCount() const;

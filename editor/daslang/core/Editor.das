@@ -144,24 +144,14 @@ def EditorUpdate(){
     // DrawSceneViewPort, so the next frame draws the handle the user is already dragging.
     UpdateGizmoDrawState()
 
-    // Play: the UI is a peer of gameplay, not a part of it, but the editor pause freezes the
-    // whole game. With no frame declared the pass re-draws the last command list, so the screens
-    // stay on screen frozen and the pointer reaches nothing. Edit mode has no gameplay at all:
-    // an empty frame below clears the list, so no HUD from a previous Play survives.
+    // Play has one game entry point: GameUpdate declares the UI first and then advances
+    // gameplay. The editor pause freezes gameplay but not the UI, so the pause menu stays
+    // alive. Edit mode has no gameplay at all: an empty frame below clears the command list,
+    // so no HUD from a previous Play session survives.
     if (is_playing) {
-        if (TimeIsAdvancing(game_clock)) {
-            GameUiFrame()
-        }
+        GameUpdate()
     } else {
-        // Edit mode has no game UI. An empty frame clears the command list, so a HUD from a
-        // previous Play session cannot stay on the viewport.
         Ui::Begin()
         Ui::End()
-    }
-
-    // A paused game clock is a zero delta, and a system that integrates time has no
-    // business running on a zero delta at all.
-    if (is_playing && TimeIsAdvancing(game_clock)){
-        GameUpdate()
     }
 }

@@ -2079,15 +2079,6 @@ def public RunSystems(phase : string) {
     }
 }
 
-def public RunFrameSystems() {
-    //! Canonical per-frame order. The host can call one phase explicitly instead. A phase is
-    //! a label, not a cadence: `RunSystems("fixed")` would still run once per frame. The fixed
-    //! simulation step lives in `PhysicsWorld::Step`.
-    for (phase in ["load", "input", "update", "present"]) {
-        RunSystems(phase)
-    }
-}
-
 def public HasHash(eid : Entity; hash : uint64) : bool {
     //! True when the entity has the component type with this hash.
     if (!ecs_is_alive(eid)) return false

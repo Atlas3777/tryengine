@@ -11,7 +11,6 @@ require tryengine/ecs/Ecs
 require tryengine/core/Input
 require tryengine/core/Profiling
 require daslib/just_in_time
-require tryengine/physics/Physics
 require tryengine/core/Time
 require tryengine/ecs/TransformSystem
 
@@ -21,10 +20,10 @@ require tryengine/ecs/TransformSystem
 [export, profile]
 def EngineUpdate() {
     // The frame's dt is read here and nowhere else; every clock derives from it, so all
-    // systems see the same frame and no caller passes dt around.
+    // systems see the same frame and no caller passes dt around. Physics is stepped by the
+    // game's fixed loop, not here.
     TimeTick()
     tick_async_tasks()
-    Physics::Update()
     UpdateWorldTransforms()
 }
 

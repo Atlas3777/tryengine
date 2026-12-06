@@ -25,6 +25,7 @@ require tryengine/core/Time
 require tryengine/ecs/TransformSystem
 require TryEditor
 require trygame/Game
+require trygame/core/GameTime public
 require trygame/gameplay/Player
 require tryeditor/core/Editor
 require tryeditor/panels/scene/Hierarchy
@@ -111,11 +112,9 @@ def public ResumePlay() {
     TimeSetPaused(game_clock, false)
 }
 
-// One synthetic frame at a fixed step: the step ignores the pause flag, and GameUpdate
-// runs here because EditorUpdate already skipped its own call for this frame. The UI is
-// declared here too: while paused it only advances when the user steps a frame.
+// One synthetic frame at one fixed step: TimeStepOnce ignores the pause flag, and
+// GameUpdate runs the fixed loop and declares the UI.
 def public StepPlay() {
-    TimeStepOnce(1.0f / 60.0f)
-    GameUiFrame()
+    TimeStepOnce(GameTime::kFixedStep)
     GameUpdate()
 }

@@ -476,7 +476,6 @@ struct PhysicsWorld::Impl {
     eastl::vector<PendingForce> pending_forces;
     mutable std::mutex contacts_mutex;
     eastl::vector<ContactEvent> contacts;
-    float accumulator = 0.0f;
     bool debug_draw = true;
 };
 
@@ -583,8 +582,6 @@ void PhysicsWorld::Impl::ApplyPendingForces(float dt) {
 PhysicsWorld::PhysicsWorld(const PhysicsWorldConfig& config) {
     EnsureJoltStarted();
     impl_ = std::make_unique<Impl>(config);
-    impl_->config.max_substeps = std::max(1u, impl_->config.max_substeps);
-    impl_->config.fixed_step = std::clamp(impl_->config.fixed_step, 1.0f / 240.0f, 1.0f / 10.0f);
     impl_->Init();
 }
 
@@ -701,39 +698,26 @@ void PhysicsWorld::Clear() {
         std::lock_guard lock(impl_->contacts_mutex);
         impl_->contacts.clear();
     }
-    impl_->accumulator = 0.0f;
 }
 
-void PhysicsWorld::Step(float dt) {
+void PhysicsWorld::StepFixed(float dt) {
     if (!impl_ || !impl_->system || dt <= 0.0f)
         return;
 
-    const float frame_dt = std::min(dt, kMaxFrameDt);
-    impl_->ApplyPendingForces(frame_dt);
-    impl_->accumulator += frame_dt;
+    const float step_dt = std::min(dt, kMaxFrameDt);
+    impl_->ApplyPendingForces(step_dt);
     {
         std::lock_guard lock(impl_->contacts_mutex);
         impl_->contacts.clear();
     }
 
-    uint32_t steps = 0;
-    while (impl_->accumulator >= impl_->config.fixed_step && steps < impl_->config.max_substeps) {
-        // Персонаж двигается до шага Jolt: его импульсы динамическим телам входят в тот
-        // же шаг, что и столкновения, которые их вызвали.
-        impl_->UpdateCharacters(impl_->config.fixed_step);
-        const JPH::EPhysicsUpdateError error =
-            impl_->system->Update(impl_->config.fixed_step, 1, impl_->temp_allocator.get(), impl_->job_system.get());
-        if (error != JPH::EPhysicsUpdateError::None) {
-            LogError(LogCategory::Physics, "PhysicsWorld::Step: Jolt update error {}", static_cast<uint32_t>(error));
-            impl_->accumulator = 0.0f;
-            return;
-        }
-        impl_->accumulator -= impl_->config.fixed_step;
-        ++steps;
-    }
-
-    if (steps == impl_->config.max_substeps)
-        impl_->accumulator = 0.0f;
+    // Персонаж двигается до шага Jolt: его импульсы динамическим телам входят в тот
+    // же шаг, что и столкновения, которые их вызвали.
+    impl_->UpdateCharacters(step_dt);
+    const JPH::EPhysicsUpdateError error =
+        impl_->system->Update(step_dt, 1, impl_->temp_allocator.get(), impl_->job_system.get());
+    if (error != JPH::EPhysicsUpdateError::None)
+        LogError(LogCategory::Physics, "PhysicsWorld::StepFixed: Jolt update error {}", static_cast<uint32_t>(error));
 }
 
 void PhysicsWorld::SetGravity(const das::float3& gravity) {
@@ -747,18 +731,6 @@ das::float3 PhysicsWorld::GetGravity() const {
     if (!impl_ || !impl_->system)
         return das::float3(0.0f, 0.0f, 0.0f);
     return FromVec3(impl_->system->GetGravity());
-}
-
-void PhysicsWorld::SetFixedStep(float step) {
-    if (!impl_)
-        return;
-    impl_->config.fixed_step = std::clamp(step, 1.0f / 240.0f, 1.0f / 10.0f);
-}
-
-void PhysicsWorld::SetMaxSubsteps(uint32_t steps) {
-    if (!impl_)
-        return;
-    impl_->config.max_substeps = std::clamp(steps, 1u, 16u);
 }
 
 bool PhysicsWorld::IsBodyAlive(uint64_t handle) const {

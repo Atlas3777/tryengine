@@ -26,7 +26,6 @@ struct Health {
 
 [Component(hidden, transient)]
 struct CameraInput {
-    //! View pitch in radians; the yaw is the body rotation.
     pitch : float = 0.0f
 }
 
@@ -103,14 +102,11 @@ let private MAX_PITCH = radians(89.0f)
 
 var private g_mouse_captured : bool
 
-//! Releases the mouse. Pause, a screen above the HUD and Play stop call it.
 def public ReleaseMouse() {
     g_mouse_captured = false
     SetMouseCaptured(false)
 }
 
-//! Writes the keyboard and mouse into the player's body and camera command components.
-//! Nothing here touches the camera itself.
 [system(phase = "input")]
 def ReadPlayerInput(p : PlayerScript; var input : BodyInput; var look : CameraInput) {
     g_mouse_captured = SetMouseCaptured(true)
@@ -136,9 +132,6 @@ def ReadPlayerInput(p : PlayerScript; var input : BodyInput; var look : CameraIn
     look.pitch = pitch
 }
 
-//! Rebuilds the game camera from the body pose and the view pitch. Cheap enough to run every
-//! present frame: one player query and one camera query, and a write of the same value is not
-//! a change.
 [system(phase = "present")]
 def UpdatePlayerCamera(p : PlayerScript; look : CameraInput; body : CharacterBody; transform : Transform) {
     if (body.handle == 0ul || !Physics::IsCharacterAlive(body.handle)) {
@@ -148,12 +141,8 @@ def UpdatePlayerCamera(p : PlayerScript; look : CameraInput; body : CharacterBod
     let q_pitch = quat_from_unit_vec_ang(RIGHT, look.pitch)
     let view = normalize(quat_mul(q_yaw, q_pitch))
     let eye = Physics::GetCharacterPosition(body.handle) + float3(0.0f, 0.0f, p.entity.eye_height)
-    // Every camera without the editor marker: the editor camera is editor state layered over
-    // the game and must not be moved by gameplay.
     query() $(cam_eid : EntityId; cam_transform : Transform; camera : Camera) {
-        if (EcsHas(cam_eid, type<EditorCameraTag>)) {
-            return
-        }
+        REQUIRE_NOT(EditorCameraTag)
         cam_transform.position = eye
         cam_transform.rotation = view
     }

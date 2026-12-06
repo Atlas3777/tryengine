@@ -20,6 +20,10 @@ var @live game_clock       = GameClock()
 var @live game_world_clock = GameWorldClock()
 var @live game_ui_clock    = GameUIClock()
 
+//! Fixed gameplay step. Systems in the `fixed` phase run with this dt; `present` runs once
+//! per frame. Physics has its own step constant in `Game.das`; the two are independent.
+let public kFixedStep : float = 1.0f / 60.0f
+
 
 def RegisterGameTime() {
     TimeAttach(game_clock)
