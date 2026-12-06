@@ -380,6 +380,13 @@ void ProcessNodes(const tg3_model* m, ModelAssetMap& asset_map,
         node_data.name = gltf_node.name.len > 0 ? eastl::string(gltf_node.name.data, gltf_node.name.len)
                                                 : tryengine::fmt::format("Node_{}", i);
 
+        // Skin facts first: the multi-primitive branch below clones them onto the virtual
+        // child that actually carries the mesh, and that child is what the prefab emits.
+        node_data.joint_index = joint_index_of_node[i];
+        node_data.skinned = gltf_node.skin >= 0 && gltf_node.skin < static_cast<int32_t>(m->skins_count);
+        node_data.joint_count = node_data.skinned ? m->skins[gltf_node.skin].joints_count : 0;
+        node_data.skeleton_root = skeleton_root_of_node[i];
+
         // --- ТРАНСФОРМ ---
         if (gltf_node.has_matrix) {
             // В glTF матрица хранится по столбцам (column-major)
@@ -452,6 +459,8 @@ void ProcessNodes(const tg3_model* m, ModelAssetMap& asset_map,
 
                     ModelNodeData virtual_child;
                     virtual_child.name = tryengine::fmt::format("{}_prim_{}", node_data.name, p);
+                    virtual_child.skinned = node_data.skinned;
+                    virtual_child.joint_count = node_data.joint_count;
                     virtual_child.mesh_id = (p < prim_guids.size()) ? prim_guids[p] : 0;
                     virtual_child.material_id = (prim.material >= 0 && prim.material < (int32_t) material_guids.size())
                                                     ? material_guids[prim.material]
@@ -466,11 +475,6 @@ void ProcessNodes(const tg3_model* m, ModelAssetMap& asset_map,
                 }
             }
         }
-
-        node_data.joint_index = joint_index_of_node[i];
-        node_data.skinned = gltf_node.skin >= 0 && gltf_node.skin < static_cast<int32_t>(m->skins_count);
-        node_data.joint_count = node_data.skinned ? m->skins[gltf_node.skin].joints_count : 0;
-        node_data.skeleton_root = skeleton_root_of_node[i];
 
         asset_map.nodes[i] = std::move(node_data);  // write back once, after all growth for this node
     }
