@@ -11,33 +11,31 @@ module ReloadSession shared public
 //!
 //! Everything that can be serialized is restored by the engine without code here:
 //! * module globals marked `@live` (the clocks and their tags, the active scene, the Play
-//!   snapshot, editor flags, player look, HUD state, physics attachment) carry themselves;
-//! * `tryengine/ecs/LiveEcs` puts the DECS world and the model pointers back.
+//!   snapshot, editor flags, physics attachment) carry themselves;
+//! * the world and the player state (script fields are ECS components) are restored by
+//!   `tryengine/ecs/LiveEcs`.
 //!
 //! What is left is the game's screen stack: a `ScreenRef` is a function pointer, and it does
 //! not survive a new script generation. The catalog itself lives in C++, so there is no asset
-//! table to carry across. This module captures the two flags needed to decide which screen
-//! belongs on top before the swap and rebuilds the stack after it. Both sides go through the
-//! same `live_store_bytes` store as `@live`.
+//! table to carry across. This module captures whether Play was running and whether its boot
+//! load had finished, then rebuilds the UI on the new context.
 
 require TryEditor
 require tryeditor/core/Editor
 require tryeditor/core/EditorHotkeys
-require trygame/Game
-require trygame/core/GameTime
-require trygame/core/GameUi
-require trygame/ui/UiTheme
+require tryengine/content/Loader
 require tryengine/core/Input
 require tryengine/core/Log
-require live_host
-require tryengine/physics/Physics
 require tryengine/ui/Ui
+require trygame/Game
+require trygame/ui/UiTheme
+require live_host
 require daslib/archive
 
 //! The part of the session the coordinator has to read while the old context is still alive.
 struct private ReloadUiState {
     is_playing : bool
-    game_ready : bool
+    load_pending : bool
 }
 
 let private kReloadUiKey : string = "__tryeditor_reload_ui"
@@ -59,7 +57,7 @@ def RegisterReloadHotkey() {
 def private SaveReloadUiState() {
     var state : ReloadUiState
     state.is_playing = is_playing
-    state.game_ready = Game::IsReady()
+    state.load_pending = Loader::IsActive()
     let data <- mem_archive_save(state)
     live_store_bytes(kReloadUiKey, data)
 }
@@ -68,35 +66,30 @@ def private SaveReloadUiState() {
 def private RestoreReloadUiState() {
     var data : array<uint8>
     if (!live_load_bytes(kReloadUiKey, data) || length(data) == 0) {
-        LogInfo("no saved UI session; the game UI starts from the menu")
+        LogInfo("no saved UI session; the game UI starts empty")
         return
     }
 
     var state : ReloadUiState
     if (!mem_archive_load(data, state, canfail = true)) {
-        LogWarn("saved UI session cannot be read; the game UI starts from the menu")
+        LogWarn("saved UI session cannot be read; the game UI starts empty")
         return
     }
 
     if (!state.is_playing) {
-        // Edit mode declares no game UI; the next Play calls GameStart and starts from the menu.
+        // Edit mode declares no game UI; the next Play calls GameStart and boots the scene.
         return
     }
-    if (!state.game_ready) {
-        // Play was requested but the loader had not finished: there is no world to resume, so
-        // start the game flow again on the new context.
-        GameStart()
-        return
-    }
-
-    // The engine restored the clocks and the physics attachment through `@live`; these calls
-    // are idempotent fallbacks for a store written by a build that predates them.
-    GameTime::EnsureGameTime()
-    Physics::Attach(game_world_clock)
     // The theme is game policy, not engine state: re-install it before the screens resolve
     // their font and material keys.
     Ui::SetTheme(UiTheme::kTheme)
-    // The screen stack and its asset maps are gone; rebuild them through the loader. The
-    // world, the scene and the HUD values are already back.
-    GameUi::Restore(true)
+    if (state.load_pending) {
+        // Play was reloaded before its boot load finished; the loader task died with the old
+        // context, so there is no world to resume and the boot starts again.
+        GameStart()
+        return
+    }
+    // The world, the scene and the player fields are back. Only the screen stack and the
+    // loader's holds are gone; Game reloads the screen bundles and shows the HUD.
+    Game::RestoreUi()
 }

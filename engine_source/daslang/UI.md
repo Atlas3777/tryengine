@@ -14,11 +14,10 @@ Retained UI на daslang: узлы (виджеты) живут между кад
 | Типы | `engine_source/daslang/ui/UiTypes.das` | `UiStyle`, `UiLayout`, `UiTheme`, `UiButtonTemplate`, `UiDrawCmd`, easing и цвета |
 | Тема игры | `game/scripts/ui/UiTheme.das` | цвета, размеры, шаблоны кнопок, имена звуков — «как выглядит» |
 | Составные виджеты игры | `game/scripts/ui/UiWidgets.das` | повторяющиеся пары/группы виджетов: `StatRow`, `MeterRow` |
-| Экраны игры | `game/scripts/Screen*.das` | по файлу на экран (`main_menu`, `hud`, `pause`, `shop`): `Draw()`, «что и где стоит» |
+| Экраны игры | `game/scripts/screens/Screen*.das` | по файлу на экран (`hud`, `pause`, `shop`): `Draw()`, «что и где стоит» |
 | Навигация | `game/scripts/core/GameScreens.das` | стек `ScreenRef` и политика поверх него (никогда не пустой) |
-| Boot/манифест | `game/scripts/core/GameUi.das` | boot-запрос меню, восстановление после горячей перезагрузки, `Frame()` |
-| Состояние экранов | `game/scripts/core/GameState.das` | hp/gold/volume, общие подписи, флаг паузы |
-| Поток сцен | `game/scripts/Game.das` | загрузка сцены по `GameState::RequestScene(bundle, scene)`, флаг готовности для `GameUpdate` |
+| Состояние игрока | `game/scripts/gameplay/Player.das` | поля `[Script] PlayerScript`, `Health`, `BodyInput`; `Player::Find` — handle для экранов |
+| Поток игры и boot | `game/scripts/Game.das` | один boot-запрос, `Scene::Load`, последовательность систем в `GameUpdate` |
 | Биндинги | `engine_source/graphics/src/Module_Ui.cpp` | измерение текста, размер окна, таблица строк кадра |
 | Проход | `engine_source/graphics/src/UiPass.cpp` | вершины, батчи, scissor, блендинг, SDF-текст |
 
@@ -363,8 +362,8 @@ Ui::Frame() {
 
 `Push` не добавляет слой, который уже открыт (две копии экрана объявили бы одинаковые id).
 Номер слоя подмешивается в id узлов, поэтому одинаковый локальный `##shared` в двух слоях —
-два разных узла. `GameScreens::Show`/`Push` принимают `ScreenRef`; `GameUi` и `ScreenHud` —
-единственные модули, которые видят указатели на все нужные экраны.
+два разных узла. `GameScreens::Show`/`Push` принимают `ScreenRef`; `Game` видит указатель на
+HUD, а `ScreenHud` — на pause/shop, поэтому набор экранов нигде не дублируется.
 
 ### Режимы: игра, пауза, превью
 
@@ -394,14 +393,14 @@ Ui::Frame() {
   над замороженной сценой;
 - в Edit игра не запущена: пустой кадр, без экранов.
 
-`GameStart` ставит тему, сбрасывает сессию и зовёт `GameUi::Start()`: boot-запрос
-`main_menu.bundle` + базовый материал UI, по callback — `ScreenRef` меню. `Game::ProcessSceneRequest`
-кладёт в запрос сцену и `hud`/`pause`/`shop` бандлы, по callback — `ScreenHud::Show(maps)`.
-`GameUi::Frame()` синхронизирует слой паузы с флагом клока и рисует стек.
+`GameStart` ставит тему и привязку физики и запускает один boot-запрос (`main` +
+`hud`/`pause`/`shop` + базовый материал UI); по callback игра применяет
+`Scene::Load("new_scene.scene")` и показывает HUD. Сцен не переключаем, отдельного
+`GameUi.das` нет: `GameUiFrame` синхронизирует слой паузы с флагом клока и рисует стек.
 
 `GameUiFrame`/`Ui::Frame` не должны зависеть от состояния загрузчика или мира: их зовут и до
-`GameStart`. Экраны читают глобальные переменные модуля, у которых есть разумные значения по
-умолчанию.
+`GameStart`. Экраны не держат своих копий состояния: они получают один handle из
+`Player::Find` и читают/пишут поля `PlayerScript` (`Health`, gold, volume, ...).
 
 ## Ввод
 

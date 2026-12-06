@@ -3,30 +3,27 @@ options relaxed_assign = false
 
 module ScreenHud shared public
 
-//! HUD: the bottom gameplay layer. Widgets in three corners show how anchors work: the panel is
-//! pinned to the top-left, the phase label to the top-right, the counter to the bottom-left.
-//!
-//! The scene request loads the HUD, pause and shop bundles together; their names are already
-//! visible in the catalog, so a pause/shop layer is pushed without any alias table.
+//! HUD: the bottom gameplay layer. It reads and writes the player's `PlayerScript` fields
+//! through the handle `Player::Find` returns: the screen owns no copy of the state.
 
+require math
 require tryengine/content/Catalog
-require tryengine/content/Loader
+require tryengine/ecs/Ecs
 require tryengine/ui/Ui
 require trygame/core/GameScreens
-require trygame/core/GameState
 require trygame/core/GameTime
+require trygame/gameplay/Player
 require trygame/screens/ScreenPause
 require trygame/screens/ScreenShop
 require trygame/ui/UiTheme
 require trygame/ui/UiWidgets
 
-//! Bundle of this screen; the scene request loads the same path.
+//! Bundle of this screen; the boot request loads the same path.
 let public kHudBundle : string = "hud"
 
 // A pulse has to be requested while the node is declared: click callbacks run after the tree is
 // built, and their id scope is already gone. The button sets the flag, the HUD consumes it.
 var private g_pulse : bool = false
-
 
 def private PhaseLabel() : string {
     if (GameTime::IsGamePaused()) {
@@ -36,6 +33,10 @@ def private PhaseLabel() : string {
         return "Shop open"
     }
     return "Running"
+}
+
+def private HpText(p : Ref(type<PlayerScript>)) : string {
+    return "{int(p.health.hp)} / {int(p.health.hp_max)}"
 }
 
 //! Pushes or removes the pause layer to match the clock flag. The flag is flipped by the pause
@@ -51,12 +52,23 @@ def private SetPauseLayer(paused : bool) {
 }
 
 def private OnFire() {
-    GameState::AddClick()
-    GameState::Heal(4.0f)
+    let p = Player::Find()
+    if (!EcsIsAlive(p.eid)) {
+        return
+    }
+    p.clicks := p.clicks + 1
+    var health = p.health
+    health.hp := min(health.hp_max, health.hp + 4.0f)
 }
 
 def private OnDamage() {
-    GameState::TakeDamage(20.0f)
+    let p = Player::Find()
+    if (!EcsIsAlive(p.eid)) {
+        return
+    }
+    p.damage_taken := p.damage_taken + 1
+    var health = p.health
+    health.hp := max(0.0f, health.hp - 20.0f)
     g_pulse = true
 }
 
@@ -65,11 +77,16 @@ def private OnOpenShop() {
 }
 
 def private OnTogglePause() {
-    GameState::TogglePause()
+    GameTime::ToggleGamePaused()
     SetPauseLayer(GameTime::IsGamePaused())
 }
 
 def public Draw() {
+    let p = Player::Find()
+    if (!EcsIsAlive(p.eid)) {
+        return
+    }
+    var volume = p.volume
     Ui::Panel("##hud", UiTheme::kHudPanel, UiLayout(anchor = float2(0.0f, 0.0f), offset = float2(24.0f, 24.0f), spacing = 8.0f)) {
         // A texture asset drawn directly, without a material file: the screen's asset map
         // resolves the screen-local name to the asset id, the size comes from the layout.
@@ -81,8 +98,7 @@ def public Draw() {
             }
         }
         // Composite widgets: the health meter and the volume row also appear on the pause screen.
-        UiWidgets::MeterRow("##hp", "HP", GameState::g_state.hp, GameState::g_state.hp_max, UiTheme::kHpBar,
-                            GameState::HpText())
+        UiWidgets::MeterRow("##hp", "HP", p.health.hp, p.health.hp_max, UiTheme::kHpBar, HpText(p))
         Ui::Row("##buttons", UiStyle(), UiLayout(spacing = 8.0f)) {
             Ui::Button(UiTheme::kPrimaryButton, "##fire", "Fire", @@OnFire)
             Ui::Button(UiTheme::kDangerButton, "##damage", "Take damage", @@OnDamage)
@@ -90,10 +106,12 @@ def public Draw() {
         }
         Ui::Row("##settings", UiStyle(), UiLayout(spacing = 8.0f)) {
             Ui::Button(UiTheme::kPrimaryButton, "##pause button", "TogglePause", @@OnTogglePause)
-            Ui::Label("##paused_label", GameState::PauseLabel(), UiTheme::kMuted)
+            Ui::Label("##paused_label", PhaseLabel(), UiTheme::kMuted)
         }
-        UiWidgets::StatRow("##volume_row", "Volume", "{int(GameState::g_state.volume * 100.0f)}%")
-        Ui::Slider("##volume", GameState::g_state.volume, 0.0f, 1.0f)
+        UiWidgets::StatRow("##volume_row", "Volume", "{int(volume * 100.0f)}%")
+        if (Ui::Slider("##volume", volume, 0.0f, 1.0f)) {
+            p.volume := volume
+        }
     }
 
     // anchor.x = 1 pins the widget's right edge to the parent's right edge, so the offset is
@@ -102,7 +120,7 @@ def public Draw() {
               UiLayout(anchor = float2(1.0f, 0.0f), offset = float2(-24.0f, 24.0f)))
 
     // anchor.y = 1 pins the bottom edge; the negative Y offset lifts the label off it.
-    Ui::Label("##counter", "Fire {GameState::g_state.clicks} | Damage {GameState::g_state.damage_taken}",
+    Ui::Label("##counter", "Fire {p.clicks} | Damage {p.damage_taken}",
               UiTheme::kMuted, UiLayout(anchor = float2(0.0f, 1.0f), offset = float2(24.0f, -40.0f)))
 
     if (g_pulse) {

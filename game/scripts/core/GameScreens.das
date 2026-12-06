@@ -23,7 +23,7 @@ def public Top() : Ui::ScreenRef {
     return g_stack.Top()
 }
 
-//! Replaces the stack with one screen: the main menu at startup, the HUD after a scene load.
+//! Replaces the stack with one screen: the HUD after the boot scene is applied.
 def public Show(ref : Ui::ScreenRef) {
     g_stack.Show(ref)
 }

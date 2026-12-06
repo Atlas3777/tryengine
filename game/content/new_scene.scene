@@ -120,11 +120,6 @@ nodes: Node[] = [
 				max_slope_angle: f32 = 45
 				max_strength: f32 = 100
 			}
-			PlayerInput = {
-				eye_height: f32 = 1.6
-				look_sensitivity: f32 = 0.15
-				move_speed: f32 = 6
-			}
 			Tag = {
 				value: string = "Player"
 			}

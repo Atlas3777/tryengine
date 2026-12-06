@@ -68,7 +68,7 @@ def main() : int {
     RenderBundles(2)
 
     // A bundle with no entries at all: the empty lists are their own state.
-    Check(BundleWindow::SelectBundle("main_menu"), "game/bundles/main_menu.bundle exists")
+    Check(BundleWindow::SelectBundle("pause"), "game/bundles/pause.bundle exists")
     RenderBundles(2)
 
     DestroyContext(null)

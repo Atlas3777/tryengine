@@ -77,7 +77,7 @@ assets: AssetRef[] = [
 
 ```das
 var request <- LoaderRequest()
-request.AddBundle("main_menu")
+request.AddBundle("main")
 request.AddResource("material", ResolveAssetPath(UiMaterialPath()))
 
 StartTask(Loader::Load(request, @@OnLoaded))

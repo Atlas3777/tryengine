@@ -14,10 +14,9 @@ nodes: Node[] = [
 				max_slope_angle: f32 = 45
 				max_strength: f32 = 100
 			}
-			PlayerInput = {
-				eye_height: f32 = 1.6
-				look_sensitivity: f32 = 0.15
-				move_speed: f32 = 6
+			Health = {
+				hp: f32 = 100
+				hp_max: f32 = 100
 			}
 			Tag = {
 				value: string = "Player"
@@ -26,6 +25,18 @@ nodes: Node[] = [
 				position: f32x3 = [0 0 0]
 				rotation: f32x4 = [0 0 0 1]
 				scale: f32x3 = [1 1 1]
+			}
+		]
+		scripts: Script[] = [
+			PlayerScript = {
+				clicks: i32 = 0
+				damage_taken: i32 = 0
+				eye_height: f32 = 1.6
+				gold: i32 = 50
+				look_pitch: f32 = 0
+				look_sensitivity: f32 = 0.15
+				move_speed: f32 = 6
+				volume: f32 = 0.6
 			}
 		]
 	}

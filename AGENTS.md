@@ -289,8 +289,9 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   (`editor_clock`, `game_clock`/`game_world_clock`/`game_ui_clock`, `g_physics_clock`, клок
   `Ui`, `Physics::g_physics_attached`); `Scene::active_scene` и `scene_context`; снимок Play
   (`g_saved_world`/`g_saved_chunks`/`g_saved_scene`/`g_saved_selected_eid` в `PlayMode.das`); `is_playing`,
-  `is_paused`, `selected_eid`; `Game::g_ready`/`g_scene`; состояние прицела в `Player.das`
-  и HUD-состояние `GameState.g_state`. Тег клока — индекс в массиве `clocks`, поэтому
+  `is_paused`, `selected_eid`. Игровое состояние — поля `[Script] PlayerScript` и
+  компоненты `Health`/`BodyInput`: это ECS, его переносит `LiveEcs`, а не `@live`.
+  Тег клока — индекс в массиве `clocks`, поэтому
   восстанавливать его без массива нельзя: слот укажет в чужой клок. `active_scene`
   специально НЕ перезахватывает ресурсы: держания прошлого поколения не освобождались, и
   `ApplyState` в reload-хуке больше не нужен.
@@ -304,14 +305,12 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   Игра об этом не знает. `PlayMode` использует те же чанки для Play/Stop.
 - `editor/daslang/core/ReloadSession.das` — только координатор того, что сериализовать нельзя:
   стек экранов игры (`ScreenRef` = указатель на функцию; каталог имён живёт в C++ и
-  reload переживает). До свапа он
-  пишет в то же хранилище пару флагов (`is_playing`, `Game::IsReady()`), после свапа
-  пересоздаёт стек через `GameUi::Restore` (или зовёт `GameStart`, если Play не успел
-  загрузить мир), и идемпотентно доставляет тему/клоки/привязку физики как страховку.
-  Мир, сцена, DECS-куча, выделение и режим Play через него больше не идут.
-- Мир физики — C++ (Jolt), он переживает перезагрузку, а `g_physics_attached` — скриптовый.
-  Если `@live` не вернул привязку (хранилище от сборки без неё), координатор зовёт
-  `Physics::Attach`: без этого сцена «жива» (камера вертится), но персонаж стоит.
+  reload переживает). До свапа он пишет в то же хранилище `is_playing` и `load_pending`
+  (`Loader::IsActive()`), после свапа ставит тему и зовёт `GameStart`, если boot-загрузка
+  не успела, иначе `Game::RestoreUi`. Мир, сцена, ECS-куча, выделение и режим Play через
+  него не идут.
+- Мир физики — C++ (Jolt), он переживает перезагрузку, а `g_physics_attached` — скриптовый
+  и помечен `@live`; `GameStart` привязывает физику к `game_world_clock` один раз.
 - ECS — `tryengine/ecs/Ecs` (`engine_source/daslang/ecs/Ecs.das`): типизированные архетипы, компонент
   адресуется **хэшем типа**, а не именем. Идентичность компонента — структура: `[Component]`
   делает структуру компонентом и генерирует всё, что нужно слоям выше (хелперы спавн-плана,
@@ -353,7 +352,8 @@ transform pass, префабы, сцены, undo). Гейт компиляции
     `WorldTransform` (**отдельный тип**, производный, hidden+transient), `Tag`,
     `ModelRender`, `MeshScale`, `Camera`, `PointLight`, `EditorCameraTag`; физика — в
     `Physics.das` (`RigidBody`, коллайдеры, `CharacterController`, `ConstantForce`,
-    `PlayerInput`, runtime `PhysicsBody`/`CharacterBody`).
+    runtime `PhysicsBody`/`CharacterBody`). Компоненты игры — `game/scripts/gameplay`:
+    `Health` и `BodyInput` (`Body.das`, transient), поля `[Script] PlayerScript`.
   - Проход преобразований — `tryengine/ecs/TransformSystem` обходит `ChildOf` от корней
     (`ParentOf(eid) == ECS_NULL_ENTITY` или родитель без `Transform`), родитель всегда
     компонируется раньше ребёнка. `UpdateWorldTransformsFor(eid)` — то же для поддерева.
@@ -383,21 +383,20 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   (`game/scripts/ui/UiWidgets.das`: функция с id-параметром, без своего состояния и цветов),
   тема (`game/scripts/ui/UiTheme.das`: дефолтный `UiStyle` на вид + именованные стили, ставится
   явно `Ui::SetTheme` в `GameStart`, не из `[init]`) и экраны: **по файлу на экран**
-  (`ScreenMainMenu.das`, `ScreenHud.das`, `ScreenPause.das`, `ScreenShop.das`), функция
+  (`ScreenHud.das`, `ScreenPause.das`, `ScreenShop.das`), функция
   `def public Draw()`. Ни реестра, ни имён, ни `[init]`: движковый
   `Ui::ScreenStack` хранит `ScreenRef` (указатель на функцию), а
-  `GameScreens.das` — политика поверх стека (`Show`/`Push`/`Pop`/`Has` по указателю). Общие
-  состояние и подписи — `GameState.das`, boot/манифест — `GameUi.das`. У одинакового
+  `GameScreens.das` — политика поверх стека (`Show`/`Push`/`Pop`/`Has` по указателю).
+  Состояние экранов — поля `PlayerScript` на сущности игрока: экран получает один handle
+  из `Player::Find` и читает/пишет через него, своей копии не держит. У одинакового
   локального id в двух слоях разные узлы: `Screen` подмешивает в id номер слоя.
   Новые стили и цвета добавляются в тему, а не в разметку.
-- Поток игры живёт в `Game.das`: `GameStart` регистрирует время, ставит тему, сбрасывает
-  сессию и зовёт `GameUi::Start()` (boot-запрос бандла `main_menu` + базовый материал;
-  callback показывает меню). Экран не может импортировать игру (игра импортирует UI), поэтому
-  меню не грузит сцену само: оно зовёт `GameState::RequestScene(bundle, scene)`, а `GameUpdate`
-  забирает запрос (`ProcessSceneRequest`) и стартует `LoaderRequest` с этими бандлами и
-  `hud`/`pause`/`shop`; callback применяет `Scene::Load(key)` и `ScreenHud::Show()`.
-  `GameUpdate` идёт только при загруженной сцене. Выход из меню — `RequestQuit()`
-  (`tryInput`), тот же флаг, что у закрытия окна.
+- Поток игры живёт в `Game.das`: `GameStart` регистрирует время, привязывает физику к
+  `game_world_clock`, ставит тему и запускает один boot-запрос (`main` + `hud`/`pause`/`shop`
+  + базовый материал UI); callback применяет `Scene::Load("new_scene.scene")` и зовёт
+  `ScreenHud::Show()`. Сцен не переключаем: меню и `RequestScene` удалены. `GameUpdate`
+  сначала ждёт загрузчик, затем вызывает системы (`Player::Input`, `Body::Control`,
+  `Player::Camera`); пауза и экран над HUD отпускают мышь и системы не двигают.
 - UI не часть `GameUpdate`: `[export] GameUiFrame()` (`game/scripts/Game.das`) вызывает и
   `game_client`, и редактор. UI живёт на своём клоке (`game_ui_clock`/внутренний UiClock),
   поэтому пауза `game_world_clock` его не останавливает — это нужно меню паузы игры.
@@ -455,18 +454,16 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   дроп ассета из Asset Browser даёт запись `key` (путь от корня домена, с расширением) и
   `path` (`game/...`). Имя бандла — это имя файла и имя пака, поэтому только буквы, цифры,
   `_`, `-`; `.uid` рядом с бандлом — ошибка (сборка падает, Play и окно пишут в лог).
-- `Game.das` — игра, точка входа и весь поток сцен; boot/экраны — `trygame/core/GameUi.das`.
-  Отдельного `GameFlow.das` нет: он существовал только чтобы разорвать цикл импортов (игра
-  видит UI, UI видит экраны, экран не может видеть игру). Теперь это общее состояние:
-  экран зовёт `GameState::RequestScene(bundle, scene)`, игра забирает их и грузит. `GameStart` ставит тему,
-  сбрасывает сессию (физика, игрок) и зовёт `GameUi::Start()`. `ProcessSceneRequest` одним
-  запросом читает бандл сцены и `hud`/`pause`/`shop`; callback применяет `Scene::Load(key)` и
-  `ScreenHud::Show()`; `GameUpdate` идёт только при загруженной сцене. Состояния у игры
-  два: `g_ready` (сцена применена) и путь запроса в полёте; «загружаемся» — это
-  `Loader::IsActive()`, отдельного флага нет.
-  Ни загрузчик, ни `Scene::Load`/`Prefab::Spawn` не читают диск. После горячей перезагрузки
-  координатор (`editor/daslang/core/ReloadSession.das`) зовёт `GameUi::Restore(true)`: игра
-  перечитывает бандлы и заново показывает HUD, мир и сцена уже восстановлены движком.
+- `Game.das` — игра, точка входа и последовательность систем. `GameStart` ставит время,
+  тему и привязку физики, затем одним `LoaderRequest` грузит сцену и экранные бандлы;
+  `OnWorldLoaded` применяет сцену и показывает HUD. У игры нет ни флага готовности, ни
+  запроса сцены: «загружаемся» — это `Loader::IsActive()`. `GameUpdate` вызывает
+  `Player::Input` (клавиатура/мышь -> `BodyInput`), `Body::Control` (`BodyInput` -> Jolt)
+  и `Player::Camera` (тело + `PlayerScript.look_pitch` -> камера), если игра не на паузе и
+  сверху HUD. Ни загрузчик, ни `Scene::Load`/`Prefab::Spawn` не читают диск.
+  После горячей перезагрузки координатор (`editor/daslang/core/ReloadSession.das`) зовёт
+  `Game::RestoreUi`: игра перечитывает бандлы и заново показывает HUD, мир, сцена и поля
+  `PlayerScript` уже восстановлены движком.
   `Game.das` требует `tryengine/core/Engine` (C++-хост зовёт `EngineStart`/`EngineUpdate`:
   `TimeInit`, `TimeTick`, физика, transform) и `tryengine/render/Render` (экспорты игрового
   рендера); ни то, ни другое не тянет live-хост.

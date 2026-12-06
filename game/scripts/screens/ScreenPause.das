@@ -7,28 +7,36 @@ module ScreenPause shared public
 //! visible but not clickable. The layer is pushed and removed by the HUD when the clock flag
 //! changes; Resume flips the flag and pops the layer, so the menu and the paused world agree.
 
+require tryengine/ecs/Ecs
 require tryengine/ui/Ui
 require trygame/core/GameScreens
-require trygame/core/GameState
+require trygame/core/GameTime
+require trygame/gameplay/Player
 require trygame/ui/UiTheme
 require trygame/ui/UiWidgets
 
-//! Bundle of this screen; the scene request loads the same path.
+//! Bundle of this screen; the boot request loads the same path.
 let public kPauseBundle : string = "pause"
 
 def private OnResume() {
-    GameState::TogglePause()
+    GameTime::ToggleGamePaused()
     GameScreens::Pop()
 }
 
 def public Draw() {
+    let p = Player::Find()
     Ui::Backdrop("##pause", UiTheme::kPauseCurtain) {
         Ui::Panel("##menu", UiTheme::kPausePanel, UiLayout(anchor = float2(0.5f, 0.5f), spacing = 12.0f)) {
             Ui::Label("##title", "Paused", UiTheme::kTitle)
-            UiWidgets::MeterRow("##hp", "HP", GameState::g_state.hp, GameState::g_state.hp_max, UiTheme::kHpBar,
-                                GameState::HpText())
-            UiWidgets::StatRow("##volume_row", "Volume", "{int(GameState::g_state.volume * 100.0f)}%")
-            Ui::Slider("##volume", GameState::g_state.volume, 0.0f, 1.0f)
+            if (EcsIsAlive(p.eid)) {
+                var volume = p.volume
+                UiWidgets::MeterRow("##hp", "HP", p.health.hp, p.health.hp_max, UiTheme::kHpBar,
+                                    "{int(p.health.hp)} / {int(p.health.hp_max)}")
+                UiWidgets::StatRow("##volume_row", "Volume", "{int(volume * 100.0f)}%")
+                if (Ui::Slider("##volume", volume, 0.0f, 1.0f)) {
+                    p.volume := volume
+                }
+            }
             Ui::Button(UiTheme::kPrimaryButton, "##resume", "Resume", @@OnResume)
         }
     }

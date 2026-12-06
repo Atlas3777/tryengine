@@ -79,7 +79,7 @@ def public EndPlay() {
     // references; the task carries its own generation and exits on the next frame.
     Loader::Abort()
     Physics::Reset()
-    Player::Reset()
+    Player::ReleaseMouse()
 
     // Release the play scene's references, install the editor scene again, and then
     // restore the world. The resource cache keeps the meshes/materials: only the
