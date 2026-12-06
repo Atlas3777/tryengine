@@ -17,6 +17,7 @@ require math
 require imgui
 require imgui/imgui_widgets_builtin
 require imgui/imgui_containers_builtin
+require imgui/imgui_drawlist_builtin
 
 require TryEditor
 require tryeditor/core/EditorContent
@@ -24,6 +25,7 @@ require tryeditor/core/EditorInput
 require tryeditor/core/FileSystemUtils
 require tryeditor/panels/scene/Hierarchy
 require tryeditor/panels/scene/Gizmo
+require tryeditor/panels/scene/SceneOverlay
 require tryeditor/panels/scene/UndoRedo
 
 var scene_viewport_size : float2 = float2(600, 600)
@@ -214,6 +216,14 @@ def DrawSceneViewPort(){
                     }
                     HandleAssetDrop(dropped, GetViewportDropPoint())
                 }
+            }
+
+            // 2D annotations on top of the rendered image: light/camera icons and the rotation
+            // degree readout. They are drawn from the window draw list, so they never affect
+            // viewport picking or the gizmo's own handles.
+            with_window_drawlist() $(var dl) {
+                SceneOverlay::DrawViewportIcons(dl, image_top_left, scene_viewport_size)
+                SceneOverlay::DrawGizmoRotationReadout(dl, image_top_left + scene_viewport_mouse.pos)
             }
         }
     }

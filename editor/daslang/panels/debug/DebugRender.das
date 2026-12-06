@@ -19,7 +19,9 @@ enum Color {
     Black,
     White,
     Green,
-    Grey
+    Grey,
+    Cyan,
+    Orange
 }
 
 def GetColor(color : Color) : uint8[4]{
@@ -33,6 +35,10 @@ def GetColor(color : Color) : uint8[4]{
         return fixed_array(0u8, 255u8, 0u8, 255u8)
     } elif (color == Color.Grey) {
         return fixed_array(100u8, 100u8, 100u8, 255u8)
+    } elif (color == Color.Cyan) {
+        return fixed_array(40u8, 220u8, 235u8, 255u8)
+    } elif (color == Color.Orange) {
+        return fixed_array(255u8, 150u8, 40u8, 255u8)
     }
     return fixed_array(255u8, 255u8, 255u8, 255u8);
 }

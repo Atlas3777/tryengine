@@ -18,6 +18,7 @@ require tryeditor/panels/scene/Hierarchy
 require tryeditor/panels/scene/Inspector
 require tryeditor/panels/assets/AssetBrowser
 require tryeditor/panels/scene/SceneViewPort
+require tryeditor/panels/scene/SceneOverlay
 require tryeditor/panels/assets/AssetSettings
 require tryeditor/core/EditorContent
 require tryeditor/panels/debug/QuadTreeDebugWindow
@@ -294,6 +295,14 @@ def DrawEditor() {
     }
     // The skeleton overlay is useful in Play as well: that is how a clip is inspected.
     SkeletonDebug::DrawSelectedSkeleton()
+    // Camera frustum and sun heading are scene annotations, not panel widgets: they go into the
+    // same line buffer before the viewport is laid out. The frustum uses the game viewport
+    // aspect because that is the render target the player camera actually feeds.
+    var game_aspect = 16.0f / 9.0f
+    if (scene_game_viewport_size.y > 1.0f) {
+        game_aspect = scene_game_viewport_size.x / scene_game_viewport_size.y
+    }
+    SceneOverlay::DrawOverlayLines(game_aspect)
     DrawProBuilder()
     DrawSceneViewPort()
     UpdateProBuilderPlacement()
