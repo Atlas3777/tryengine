@@ -523,6 +523,15 @@ void AppendF32(eastl::vector<uint8_t>& out, float value) {
     out.insert(out.end(), bytes, bytes + sizeof(float));
 }
 
+// An accessor may be strided, so a value is read by address rather than by pointer arithmetic on
+// `float*`; the animation samplers of the assets we see are tightly packed, but nothing in the
+// format promises it.
+float ReadF32(const uint8_t* at) {
+    float value = 0.0f;
+    std::memcpy(&value, at, sizeof(float));
+    return value;
+}
+
 bool AnimPathOf(const tg3_str& path, tryengine::resources::AnimPath& out) {
     const eastl::string_view text(path.data, path.len);
     if (text == "translation") {
@@ -575,8 +584,10 @@ void ProcessAnimations(ImportResult& result, const tg3_model* m, uint64_t main_u
             tryengine::resources::AnimPath path;
             uint32_t components;
             uint32_t key_count;
-            const float* times;
-            const float* values;
+            uint32_t time_stride;
+            uint32_t value_stride;
+            const uint8_t* times;
+            const uint8_t* values;
         };
 
         eastl::vector<Channel> channels;
@@ -608,8 +619,10 @@ void ProcessAnimations(ImportResult& result, const tg3_model* m, uint64_t main_u
             if (!time_data || !value_data || key_count == 0)
                 continue;
 
+            // `value_count` is the number of keys, not of floats: a VEC3 accessor of 422 keys
+            // reports 422 elements of 12 bytes each. `value_stride` is already the element size.
             const uint32_t components = tryengine::resources::AnimPathComponents(path);
-            if (value_count < key_count * components)
+            if (value_count < key_count || value_stride < components * sizeof(float))
                 continue;
 
             Channel out{};
@@ -617,11 +630,13 @@ void ProcessAnimations(ImportResult& result, const tg3_model* m, uint64_t main_u
             out.path = path;
             out.components = components;
             out.key_count = key_count;
-            out.times = reinterpret_cast<const float*>(time_data);
-            out.values = reinterpret_cast<const float*>(value_data);
+            out.time_stride = time_stride;
+            out.value_stride = value_stride;
+            out.times = time_data;
+            out.values = value_data;
             channels.push_back(out);
 
-            duration = eastl::max(duration, out.times[key_count - 1]);
+            duration = eastl::max(duration, ReadF32(out.times + size_t(key_count - 1) * time_stride));
         }
 
         if (channels.empty())
@@ -644,18 +659,29 @@ void ProcessAnimations(ImportResult& result, const tg3_model* m, uint64_t main_u
             std::memcpy(bytes.data() + headers_at + i * sizeof(channel_header), &channel_header,
                         sizeof(channel_header));
         }
-        // Times and values follow the headers, channel by channel (see AnimBinary.hpp).
+        // Times and values follow the headers, channel by channel (see AnimBinary.hpp). Here
+        // they are written tightly packed, one float at a time: the source accessors may be
+        // strided, and the artifact format is not.
         for (const Channel& channel : channels) {
-            const auto* times = reinterpret_cast<const uint8_t*>(channel.times);
-            bytes.insert(bytes.end(), times, times + channel.key_count * sizeof(float));
-            const auto* values = reinterpret_cast<const uint8_t*>(channel.values);
-            bytes.insert(bytes.end(), values, values + channel.key_count * channel.components * sizeof(float));
+            for (uint32_t key = 0; key < channel.key_count; ++key)
+                AppendF32(bytes, ReadF32(channel.times + size_t(key) * channel.time_stride));
+            for (uint32_t key = 0; key < channel.key_count; ++key) {
+                const uint8_t* at = channel.values + size_t(key) * channel.value_stride;
+                for (uint32_t c = 0; c < channel.components; ++c)
+                    AppendF32(bytes, ReadF32(at + c * sizeof(float)));
+            }
         }
         clips_written++;
     }
 
-    if (clips_written == 0)
+    if (clips_written == 0) {
+        // A file with animations that bakes none is either an asset whose channels all aim at
+        // plain nodes or a bug in this parser; either way the editor must not stay quiet about
+        // it, because an absent artifact is otherwise indistinguishable from a missing feature.
+        LogWarn(LogCategory::Importer, "glTF has {} animation(s) but no channel drives a joint; no clips baked",
+                m->animations_count);
         return;
+    }
 
     auto* header_out = reinterpret_cast<tryengine::resources::AnimHeader*>(bytes.data());
     header_out->clip_count = clips_written;
