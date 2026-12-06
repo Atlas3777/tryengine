@@ -82,9 +82,13 @@ constexpr float kRingBackAlpha = 0.30f;
 // должны читаться без конкуренции с двумя соседними плоскостями.
 constexpr float kRingFadeFrontAlpha = 0.06f;
 constexpr float kRingFadeBackAlpha = 0.035f;
-// Заливка прогресса не светит поверх колец, а затемняет то, что под ней: на пересечении с
-// другим кольцом цвет становится темнее, и заметённый угол остаётся виден.
-constexpr Color kSectorFill{0.16f, 0.14f, 0.10f, 0.30f};
+// Заливка прогресса — тёплый непрозрачный (unlit) сектор: он светлее фона и колец, поэтому
+// заметённый угол читается сразу. Каждый полный оборот кладёт ещё один такой слой, и
+// прозрачность складывается: второй и третий оборот заметно плотнее первого.
+constexpr Color kSectorFill{1.00f, 0.80f, 0.30f, 0.30f};
+// Больше стольких слоёв на глаз не различить, а рисовать сотни наложенных дисков после
+// долгого вращения незачем: дальше заливка просто остаётся насыщенной.
+constexpr int kSectorMaxTurns = 4;
 constexpr float kPlaneLow = 0.01f;
 constexpr float kPlaneHigh = 0.5f;
 constexpr float kPlaneBorder = 0.010f;
@@ -286,24 +290,16 @@ public:
     }
 
     // Залитый сектор в плоскости кольца: он показывает, насколько кольцо уже повернули.
-    // Больше оборота не рисуем — второй оборот закрасил бы тот же диск, а число градусов
-    // всё равно выводит скрипт. Сектор строится веером от центра, поэтому заполнение
-    // читается даже при взгляде на кольцо почти с ребра.
-    void Sector(const das::float3& axis, const das::float3& start_dir, float angle, float radius, const Color& color,
-                int segments) {
-        das::float3 u, v;
-        AxisBasis(axis, u, v);
-
-        const float full_turn = 2.0f * kPi;
-        float sweep = angle;
-        if (sweep > full_turn)
-            sweep = full_turn;
-        else if (sweep < -full_turn)
-            sweep = -full_turn;
+    // Полный оборот красит весь диск один раз, каждый следующий оборот кладёт ещё один
+    // слой поверх — прозрачность складывается, поэтому видно, что кольцо ушло дальше
+    // первого оборота, и прогресс не замирает на 360 градусах. Сектор строится веером от
+    // центра, поэтому заполнение читается даже при взгляде на кольцо почти с ребра.
+    void SectorFan(const das::float3& u, const das::float3& v, const das::float3& axis, float start, float sweep,
+                   float radius, const Color& color, int segments) {
         if (std::fabs(sweep) < 1e-4f)
             return;
 
-        const float start = std::atan2(Dot(start_dir, v), Dot(start_dir, u));
+        const float full_turn = 2.0f * kPi;
         const int steps =
             std::max(2, static_cast<int>(std::ceil(std::fabs(sweep) / full_turn * static_cast<float>(segments))));
         const das::float3 center = Make3(0.0f, 0.0f, 0.0f);
@@ -318,6 +314,31 @@ public:
             Emit(Mul(d0, radius), axis, color);
             Emit(Mul(d1, radius), axis, color);
         }
+    }
+
+    void Sector(const das::float3& axis, const das::float3& start_dir, float angle, float radius, const Color& color,
+                int segments) {
+        if (std::fabs(angle) < 1e-4f)
+            return;
+
+        das::float3 u, v;
+        AxisBasis(axis, u, v);
+
+        const float full_turn = 2.0f * kPi;
+        const float sign = angle < 0.0f ? -1.0f : 1.0f;
+        const float magnitude = std::fabs(angle);
+        const float turns = magnitude / full_turn;
+        // Слои насыщаются: дальше kSectorMaxTurns оборотов заливка уже не меняется, и
+        // считать остаток по фактическому числу оборотов незачем.
+        const bool saturated = turns >= static_cast<float>(kSectorMaxTurns);
+        const int whole_turns = saturated ? kSectorMaxTurns : static_cast<int>(turns);
+        const float remainder = saturated ? 0.0f : magnitude - static_cast<float>(whole_turns) * full_turn;
+
+        const float start = std::atan2(Dot(start_dir, v), Dot(start_dir, u));
+        for (int turn = 0; turn < whole_turns; ++turn)
+            SectorFan(u, v, axis, start, sign * full_turn, radius, color, segments);
+        if (remainder > 1e-4f)
+            SectorFan(u, v, axis, start, sign * remainder, radius, color, segments);
     }
 
     void Box(const das::float3& center, float half, const Color& color) {
@@ -525,12 +546,10 @@ void BuildRotate(GizmoMesh& mesh, const GizmoDrawState& state, const das::float3
         mesh.SetUnlit(false);
 
         // Спица на текущем угле: граница сектора и так видна, но тонкая яркая линия
-        // показывает точное положение кольца, когда угол мал.
-        float sweep = state.drag_angle;
-        if (sweep > 2.0f * kPi)
-            sweep = 2.0f * kPi;
-        else if (sweep < -2.0f * kPi)
-            sweep = -2.0f * kPi;
+        // показывает точное положение кольца, когда угол мал. Угол не ограничивается
+        // оборотом: направление периодично, поэтому после 360 градусов спица продолжает
+        // идти по кругу, а не замирает на стартовой линии.
+        const float sweep = std::fmod(state.drag_angle, 2.0f * kPi);
 
         das::float3 u, v;
         AxisBasis(ring_axis, u, v);
