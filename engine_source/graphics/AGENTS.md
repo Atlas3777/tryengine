@@ -505,6 +505,11 @@
   шейдер. Fallback-варианта шейдера нет. Фрагментная точка входа объявляет
   `[require(spirv, spvRayQueryKHR)]`: без этого Slang сам апгрейдит профиль и пишет
   предупреждение на каждый импорт шейдера.
+- **`VK_KHR_deferred_host_operations` включается явно.** По спецификации
+  `VK_KHR_acceleration_structure` без него не включается, и в Debug-сборке `vkCreateDevice`
+  отвергается с `VUID-vkCreateDevice-ppEnabledExtensionNames-01387`. vk-bootstrap
+  зависимости сам не тянет, поэтому расширение перечислено в
+  `PhysicalDeviceSelector::add_required_extension` рядом с AS.
 - **BLAS принадлежит мешу и строится в загрузчике.** `MeshLoader` пишет сборку в тот же
   one-shot submit, что и заливку буферов, и ждёт fence; scratch и временный буфер живут до
   этого ожидания (`FreeMeshBlasBuildResources`). Позиции/индексы обязаны иметь

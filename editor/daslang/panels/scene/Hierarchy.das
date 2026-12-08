@@ -24,6 +24,7 @@ require tryengine/ecs/TransformSystem
 require tryengine/ecs/Types
 require tryengine/world/Prefab
 require tryeditor/panels/scene/UndoRedo
+require tryeditor/core/EditorWindows
 
 var ENTITY_NODE : TreeNodeState
 
@@ -73,6 +74,10 @@ var private g_last_selected_eid : EntityId = INVALID_ENTITY_ID
 var private g_selection_chain : array<EntityId>
 var private g_force_open_selection : bool
 var private g_scroll_to_selection : bool
+// A row click is the one selection change ImGui also acts on: the clicked node toggles itself
+// on mouse release. Forcing that node open would flip it right back on the next frame, so the
+// reveal is skipped for a click and only opens the chain for a pick made elsewhere.
+var private g_selection_from_row : bool
 
 def private IsInSelectionChain(eid : EntityId) : bool {
     for (chain_eid in g_selection_chain) {
@@ -92,6 +97,13 @@ def private UpdateSelectionReveal() {
     clear(g_selection_chain)
     g_force_open_selection = false
     g_scroll_to_selection = false
+
+    // The row's own toggle already opens a clicked node; the chain above it is visible by
+    // definition, so a click needs no reveal at all.
+    if (g_selection_from_row) {
+        g_selection_from_row = false
+        return
+    }
 
     if (selected_eid == INVALID_ENTITY_ID || !EcsIsAlive(selected_eid)) {
         return
@@ -294,7 +306,9 @@ def private DrawEntityContextMenu(eid : EntityId) {
 
 [profile]
 def DrawHierarchy() {
-    window(BASICS_WIN, (text = "HierarchyDas", closable = false, flags = ImGuiWindowFlags.None)) {
+    EditorWindows::BeforeWindow(BASICS_WIN, "HierarchyDas", "Hierarchy")
+    window(BASICS_WIN, (text = "HierarchyDas", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("Hierarchy")
         if (button(BT_GO, (text = "+ New Entity"))) {
             SpawnNewEntity()
         }
@@ -393,8 +407,9 @@ def DrawEntityNode(eid : EntityId; depth : int) {
             PopStyleColor(1)
         }
 
-        if (IsItemClicked()) {
+        if (IsItemClicked() && eid != selected_eid) {
             selected_eid = eid
+            g_selection_from_row = true
         }
         DrawEntityDragDrop(eid, node_label)
         DrawEntityContextMenu(eid)

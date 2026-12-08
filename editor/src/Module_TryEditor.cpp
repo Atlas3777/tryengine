@@ -684,6 +684,17 @@ void EditorSetVSync(bool enabled, das::Context* ctx) {
     try_ctx->engine.Get<tryeditor::EditorRender>().RequestVSync(enabled);
 }
 
+bool EditorIsFullscreen(das::Context* ctx) {
+    auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    return try_ctx != nullptr && try_ctx->editor.IsFullscreen();
+}
+
+void EditorToggleFullscreen(das::Context* ctx) {
+    auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    if (try_ctx)
+        try_ctx->editor.ToggleFullscreen();
+}
+
 void* GetEditorCameraViewImage(das::Context* ctx) {
     auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
     if (!try_ctx)
@@ -752,6 +763,10 @@ public:
                                                     "EditorIsVSync");
         das::addExtern<DAS_BIND_FUN(EditorSetVSync)>(*this, lib, "EditorSetVSync", das::SideEffects::accessGlobal,
                                                      "EditorSetVSync");
+        das::addExtern<DAS_BIND_FUN(EditorIsFullscreen)>(*this, lib, "EditorIsFullscreen",
+                                                         das::SideEffects::accessGlobal, "EditorIsFullscreen");
+        das::addExtern<DAS_BIND_FUN(EditorToggleFullscreen)>(*this, lib, "EditorToggleFullscreen",
+                                                             das::SideEffects::accessGlobal, "EditorToggleFullscreen");
 
         das::addExtern<DAS_BIND_FUN(RegisterMaterialFile)>(*this, lib, "RegisterMaterialFile",
                                                            das::SideEffects::accessGlobal, "RegisterMaterialFile");

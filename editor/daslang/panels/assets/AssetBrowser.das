@@ -17,6 +17,7 @@ require imgui/imgui_style_builtin
 require tryeditor/core/FileSystemUtils
 require strings
 require math
+require tryeditor/core/EditorWindows
 
 // Настройки темы Asset Browser
 let AB_WINDOW_PADDING = float2(4.0f, 4.0f)
@@ -152,7 +153,9 @@ def public DrawAssetBrowser() {
         (ImGuiStyleVar.FramePadding, AB_FRAME_PADDING),
         (ImGuiStyleVar.ItemSpacing, AB_ITEM_SPACING),
         (ImGuiStyleVar.IndentSpacing, AB_INDENT)) {
-        window(ASSET_BROWSER_WIN, (text = "Asset Browser", closable = false, flags = ImGuiWindowFlags.None)) {
+        EditorWindows::BeforeWindow(ASSET_BROWSER_WIN, "Asset Browser")
+        window(ASSET_BROWSER_WIN, (text = "Asset Browser", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+            EditorWindows::AfterWindowBegin("Asset Browser")
             DrawRootSelector()
 
             assume folders = get_folders(current_domain)

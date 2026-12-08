@@ -30,6 +30,7 @@ require tryRenderer
 require TryEditor
 require math
 require strings
+require tryeditor/core/EditorWindows
 
 let private LANE_HEIGHT = 20.0f
 let private BAR_HEIGHT = 18.0f
@@ -1373,7 +1374,9 @@ def DrawPlotWindow() {
     }
     SetNextWindowSize(ImVec2(760.0f, 420.0f), ImGuiCond.FirstUseEver)
     // No scrollbar: the plot fills the rest of the window, so a bar would only cover the curve.
-    window(PROFILER_PLOT_WIN, (text = "Plot", closable = true, flags = ImGuiWindowFlags.NoScrollbar)) {
+    EditorWindows::BeforeWindow(PROFILER_PLOT_WIN, "Plot")
+    window(PROFILER_PLOT_WIN, (text = "Plot", closable = true, flags = ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("Plot")
         // No `return` in here: leaving the block early would skip the container's End() and
         // unbalance the window stack.
         let frames = int(ProfileFrameCount())
@@ -1642,7 +1645,9 @@ def DrawScopesWindow() {
         PROFILER_SCOPES_WIN.open = false
     }
     SetNextWindowSize(ImVec2(560.0f, 420.0f), ImGuiCond.FirstUseEver)
-    window(PROFILER_SCOPES_WIN, (text = "Scopes", closable = true, flags = ImGuiWindowFlags.None)) {
+    EditorWindows::BeforeWindow(PROFILER_SCOPES_WIN, "Scopes")
+    window(PROFILER_SCOPES_WIN, (text = "Scopes", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("Scopes")
         EnsureScopeRank()
         if (empty(scope_rank)) {
             text(PROFILER_SCOPES_EMPTY, (text = "no zones recorded yet"))
@@ -1665,7 +1670,9 @@ def DrawScopesWindow() {
 [export, profile]
 def DrawProfilerWindow() {
     EnsureInit()
-    window(PROFILER_WIN, (text = "Profiler", closable = false, flags = ImGuiWindowFlags.None)) {
+    EditorWindows::BeforeWindow(PROFILER_WIN, "Profiler")
+    window(PROFILER_WIN, (text = "Profiler", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("Profiler")
         if (!ProfileIsEnabled()) {
             text(PROFILER_DISABLED_TEXT, (text = "Profiling is compiled out: rebuild with TRY_PROFILE_ENABLED=1"))
         } else {

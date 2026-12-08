@@ -35,6 +35,12 @@ public:
         return *asset_pipeline_;
     }
 
+    //! Borderless fullscreen on the window's monitor (SDL's desktop fullscreen mode). The
+    //! swapchain follows the new window size in EditorRender like any other resize.
+    void ToggleFullscreen();
+
+    [[nodiscard]] bool IsFullscreen() const;
+
 private:
     tryengine::core::Engine& engine_;
     tryengine::graphics::VulkanDevice& vulkan_device_;

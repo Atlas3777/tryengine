@@ -25,6 +25,7 @@ require tryeditor/panels/scene/UndoRedo
 require daslib/rtti
 require TryEditor
 require tryResources
+require tryeditor/core/EditorWindows
 
 var W_BOOL   : table<string; ToggleState>
 var W_STRING : table<string; InputTextState>
@@ -128,7 +129,9 @@ def DrawInspector() {
         last_selected_eid = selected_eid
     }
 
-    window(INSPECTOR_WIN, (text = "InspectorDas", closable = false, flags = ImGuiWindowFlags.None)) {
+    EditorWindows::BeforeWindow(INSPECTOR_WIN, "InspectorDas", "Inspector")
+    window(INSPECTOR_WIN, (text = "InspectorDas", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("Inspector")
         // Never leave this window body early: an early return skips the window's End()
         // and the next panel starts inside this one. A dead selected id is normal after
         // a scene load, so it is a state, not an exit.

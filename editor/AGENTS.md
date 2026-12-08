@@ -436,23 +436,33 @@
 - Клик по сцене мимо меша снимает выделение: `PickingPass` при нулевом readback зовёт
   `[export] ClearSelectedEntity` из `Hierarchy`, как клик по пустому месту дерева. Readback
   запрашивается только на настоящий клик, поэтому холостые кадры выделение не трогают.
-- Размер сцены из скрипта санитизируется в двух местах: `SanitizeViewportSize` в
-  `SceneViewPort` (не меньше 1) и `SanitizeViewportExtent` в `EditorRender::Render` (1 для
-  отрицательного/NaN, потолок 8192). Свёрнутое отдельное окно Scene View отдаёт
-  неположительный `GetContentRegionAvail`, и без зажима отрицательный float в `uint32_t`
-  заворачивался в ~4e9 — граф падал на выделении `SceneColor` с
-  `VK_ERROR_OUT_OF_DEVICE_MEMORY`.
-- Multi-viewport (`ImGuiConfigFlags_ViewportsEnable`) включён в `ImGuiPass`, если платформенный
-  бэкенд умеет создавать platform windows (`ImGuiBackendFlags_PlatformHasViewports`). Тогда
-  вкладку панели можно вытащить из главного окна на другой монитор. У SDL3 это возможно
-  только на X11: бэкенд читает глобальную позицию мыши и ставит окна по абсолютным
-  координатам, а Wayland не даёт ни того, ни другого. Поэтому `EditorApp::Init` до
-  `SDL_Init` ставит `SDL_HINT_VIDEO_DRIVER = x11`, когда сессия Wayland и есть XWayland
-  (`DISPLAY`); явный `SDL_VIDEODRIVER` уважается, а на Wayland без XWayland панель пишет
-  предупреждение и viewports остаются выключены. Вторые окна — свои swapchain'и внутри
-  Vulkan-бэкенда ImGui: главный кадр идёт через render graph и презентуется
-  `FrameSync::EndFrameAndPresent`, а `EditorRender::RenderPlatformWindows` после него зовёт
-  `ImGui::UpdatePlatformWindows`/`RenderPlatformWindowsDefault`.
+- Одно окно с докингом, без multi-viewport: `ImGuiPass` включает `DockingEnable`, но не
+  `ViewportsEnable`, а `DrawEditor` сразу после меню рисует `dockspace(MAIN_DOCK_SPACE)`.
+  Панели докнутся внутри главного SDL-окна, вторых OS-окон нет. Почему multi-viewport
+  выключен, что для него убрано и что нужно, чтобы вернуть, — `editor/IMGUI_WINDOWS.md`.
+- Панели создаются с `closable = true` и `ImGuiWindowFlags.NoCollapse`, зовут
+  `EditorWindows::BeforeWindow` до `window(...)` и `AfterWindowBegin` в теле. `BeforeWindow`
+  ведёт реестр `label -> open`: по нему меню **Window** показывает/прячет панели, и оно же
+  переживает перезагрузку скриптов, потому что зовётся и у закрытого окна. Двойной клик по
+  заголовку панели разворачивает её на work area viewport'а, второй — возвращает прежний
+  прямоугольник; геометрия копится и применяется на следующем `BeforeWindow`, до `Begin`,
+  поэтому текущий кадр не ресайзится под своим содержимым. Свёрнутое ImGui-окно (остаётся
+  полоска заголовка) нельзя ни растянуть, ни развернуть, поэтому коллапс панелям отключён.
+- У панели в заголовке есть кнопка maximize/restore — слева от крестика ImGui,
+  как в Windows (`AfterWindowBegin` рисует её сам). ImGui обрезает items по контентной
+  области, поэтому заголовок подаётся под явным `PushClipRect`: у кнопки появляется
+  настоящий item, и клик по ней не уводит окно в drag (ImGui начинает перетаскивание только
+  когда `HoveredId == 0`). «Развёрнута» — это не флаг, а геометрия: панель покрывает не
+  меньше 85% work area своего viewport по обеим осям. Точного равенства мало: раскладка,
+  сохранённая при другой высоте work area, может торчать за края или не влезать в неё, и
+  пользователь всё равно видит «во весь экран». Restore возвращает прямоугольник,
+  сохранённый при maximize, а если его нет или он сам больше work area — центрированные 2/3
+  work area, иначе «восстановление» из развёрнутого на весь экран окна не давало бы
+  нормального окна. У докнутой панели кнопки нет: её заголовок — вкладка, прямоугольником
+  владеет dock node, и двойной клик по вкладке разворачивает узел сам ImGui.
+- Fullscreen главного окна — `Editor::ToggleFullscreen` (`SDL_SetWindowFullscreen`, desktop
+  fullscreen без рамки), привязан к F11 в `EditorApp`/`GameApp` и к пункту Window -> Fullscreen.
+  Свопчейн следует за новым размером окна как при любом ресайзе.
 
 ## Действия с контентом (EditorContent)
 

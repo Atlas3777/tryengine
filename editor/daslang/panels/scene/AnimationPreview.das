@@ -34,6 +34,7 @@ require tryengine/render/Skinning
 require tryengine/animation/Anim
 require tryeditor/panels/debug/SkeletonDebug
 require tryeditor/panels/scene/Hierarchy
+require tryeditor/core/EditorWindows
 
 //! The rig the panel drives; `INVALID_ENTITY_ID` when the selection has no skeleton.
 var private g_rig : EntityId = INVALID_ENTITY_ID
@@ -324,7 +325,9 @@ def private DrawRig() {
 }
 
 def public Draw() {
-    window(ANIMATION_WINDOW, (text = "Animation", closable = false, flags = ImGuiWindowFlags.None)) {
+    EditorWindows::BeforeWindow(ANIMATION_WINDOW, "Animation")
+    window(ANIMATION_WINDOW, (text = "Animation", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("Animation")
         if (g_rig == INVALID_ENTITY_ID) {
             text(ANIMATION_HINT, (text = "Select an entity of a rigged model."))
         } else {

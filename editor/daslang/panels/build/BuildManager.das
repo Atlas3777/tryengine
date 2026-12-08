@@ -19,6 +19,7 @@ require TryEditor
 require tryeditor/core/EditorActions
 require tryengine/core/Profiling
 require tryengine/content/FileReader
+require tryeditor/core/EditorWindows
 
 var private build_dir : string
 var private build_status : string
@@ -128,7 +129,9 @@ def private CreateBuildAction() {
 
 [profile]
 def DrawBuildManager(){
-    window(BUILD_MAN, (text = "BuildSettings", closable = false, flags = ImGuiWindowFlags.None)){
+    EditorWindows::BeforeWindow(BUILD_MAN, "BuildSettings", "Build Settings")
+    window(BUILD_MAN, (text = "BuildSettings", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("Build Settings")
         if (!build_dir.empty()){
             text("{build_dir}");
         }

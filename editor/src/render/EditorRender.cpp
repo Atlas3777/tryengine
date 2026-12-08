@@ -1,7 +1,5 @@
 #include "editor/render/EditorRender.hpp"
 
-#include <imgui.h>
-
 #include "editor/render/DebugPass.hpp"
 #include "editor/render/GizmoPass.hpp"
 #include "editor/render/GridPass.hpp"
@@ -18,22 +16,6 @@
 #include "engine/resources/ResourceManager.hpp"
 
 namespace tryeditor {
-
-namespace {
-
-// Размер панели приходит из скрипта. Свёрнутое окно вторых platform windows (Scene View
-// вытащен наружу и минимизирован) отдаёт неположительный content region; приведение
-// отрицательного float к uint32_t заворачивалось в ~4e9, и граф падал на выделении
-// SceneColor с VK_ERROR_OUT_OF_DEVICE_MEMORY. Держим настоящий небольшой экстент: 1 для
-// мусора и потолок, который заведомо больше любого монитора.
-uint32_t SanitizeViewportExtent(float value) {
-    constexpr float kMaxViewportExtent = 8192.0f;
-    if (!(value >= 1.0f))  // also rejects NaN
-        return 1;
-    return static_cast<uint32_t>(value > kMaxViewportExtent ? kMaxViewportExtent : value);
-}
-
-}  // namespace
 
 // TODO: Задержка инвалидации (Debouncing / Resize End)
 // Во время взаимодействия с GUI (когда пользователь зажал зажатый края окна и тянет его):
@@ -141,7 +123,7 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
     auto size_res = script.SimpleReturnUnsafe<"GetEditorViewportSize", das::float2>();
     VkExtent2D scene_viewport{1, 1};
     if (size_res.has_value())
-        scene_viewport = {SanitizeViewportExtent(size_res->x), SanitizeViewportExtent(size_res->y)};
+        scene_viewport = {std::max(1u, (uint32_t) size_res->x), std::max(1u, (uint32_t) size_res->y)};
 
     if (scene_viewport.width != last_viewport_size_.width || scene_viewport.height != last_viewport_size_.height) {
         rg_.Invalidate();
@@ -151,7 +133,7 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
     auto size_game_res = script.SimpleReturnUnsafe<"GetGameViewportSize", das::float2>();
     VkExtent2D scene_game_viewport{1, 1};
     if (size_game_res.has_value())
-        scene_game_viewport = {SanitizeViewportExtent(size_game_res->x), SanitizeViewportExtent(size_game_res->y)};
+        scene_game_viewport = {std::max(1u, (uint32_t) size_game_res->x), std::max(1u, (uint32_t) size_game_res->y)};
 
     if (scene_game_viewport.width != last_game_viewport_size_.width ||
         scene_game_viewport.height != last_game_viewport_size_.height) {
@@ -191,19 +173,6 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
 
     if (!frame_sync_.EndFrameAndPresent(device, swapchain_, image_index))
         RecreateSwapchain(w, h, device);
-
-    // ImGui platform windows are separate top-level OS windows with their own swapchains, and
-    // the Vulkan backend owns their submission. They must be rendered after the main frame has
-    // been presented and before ImGui::NewFrame, so they use this frame's draw data.
-    RenderPlatformWindows();
-}
-
-void EditorRender::RenderPlatformWindows() const {
-    ImGuiIO& io = ImGui::GetIO();
-    if ((io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) == 0)
-        return;
-    ImGui::UpdatePlatformWindows();
-    ImGui::RenderPlatformWindowsDefault();
 }
 
 void EditorRender::ImportSwapchain(uint32_t image_index) const {

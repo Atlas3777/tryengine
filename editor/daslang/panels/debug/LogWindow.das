@@ -24,6 +24,7 @@ require imgui/imgui_widgets_builtin
 require imgui/imgui_containers_builtin
 require imgui/imgui_layout_builtin
 require imgui/imgui_boost_v2
+require tryeditor/core/EditorWindows
 
 var private initialized : bool = false
 var private levels : array<LogSeverity>
@@ -155,7 +156,9 @@ def public DrawLogWindow() {
         Log::SetBuffer(play_active ? LogBuffer.Play : LogBuffer.Session)
     }
     SetNextWindowSize(ImVec2(760.0f, 460.0f), ImGuiCond.FirstUseEver)
-    window(LOG_WINDOW, (text = "Log", closable = false, flags = ImGuiWindowFlags.None)) {
+    EditorWindows::BeforeWindow(LOG_WINDOW, "Log")
+    window(LOG_WINDOW, (text = "Log", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("Log")
         // Whole-run log or the current play session. The tabs read the same toolbar state as
         // the filter below, so switching one restarts the other on the new ring.
         if (selectable_label(buffer_session_row, "Session", Log::Buffer() == LogBuffer.Session,

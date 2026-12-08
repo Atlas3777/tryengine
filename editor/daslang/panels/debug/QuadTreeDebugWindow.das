@@ -13,6 +13,7 @@ require imgui/imgui_id_builtin
 require imgui/imgui_boost_runtime
 
 require math
+require tryeditor/core/EditorWindows
 
 var public g_observerPos : float2 = float2(2000.0f, 2000.0f)
 var public g_observerAngle : float = 0.0f
@@ -99,7 +100,9 @@ def private draw_node_recursive(
         }
 }
 def public DrawQuadTreeDebug() {
-    window(QUAD, (text = "QuadTree Visualizer", closable = false, flags = ImGuiWindowFlags.None)) {
+    EditorWindows::BeforeWindow(QUAD, "QuadTree Visualizer")
+    window(QUAD, (text = "QuadTree Visualizer", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("QuadTree Visualizer")
 
         // Дополнительная защита: если дерево не создано, просто рисуем текст и выходим из блока (без return!)
         if (length(g_tree.nodes) == 0) {

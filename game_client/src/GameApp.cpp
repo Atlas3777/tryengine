@@ -139,6 +139,11 @@ void GameApp::Run() {
             TRY_PROFILE_SCOPE("Input.PollEvents");
             input.PollEvents();
         }
+        // Borderless fullscreen without a frame; the swapchain follows the window size.
+        if (input.GetState().Pressed(Key::F11)) {
+            SDL_Window* window = vulkan_device_->GetWindow();
+            SDL_SetWindowFullscreen(window, (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) == 0);
+        }
         {
             TRY_PROFILE_SCOPE("Async.Pull");
             async_file_manager.Pull();

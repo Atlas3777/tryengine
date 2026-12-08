@@ -30,6 +30,7 @@ require imgui/imgui_layout_builtin
 require imgui/imgui_scope_builtin
 require imgui/imgui_boost_runtime
 require imgui/imgui_boost_v2
+require tryeditor/core/EditorWindows
 
 var private g_meta <- ImportMeta()
 var private g_meta_path : string = ""
@@ -94,7 +95,9 @@ def private Save(path : string; reimport : bool) {
 
 [profile]
 def public DrawAssetSettings() {
-    window(ASSET_SETTINGS_WND, (text = "Import Settings", closable = false, flags = ImGuiWindowFlags.None)) {
+    EditorWindows::BeforeWindow(ASSET_SETTINGS_WND, "Import Settings")
+    window(ASSET_SETTINGS_WND, (text = "Import Settings", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("Import Settings")
         let selection = GetSelectedFile()
         if (!selection.valid) {
             text("Select a file in the Asset Browser.")

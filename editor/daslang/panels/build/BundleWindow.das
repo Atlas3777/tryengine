@@ -36,6 +36,7 @@ require imgui/imgui_layout_builtin
 require imgui/imgui_scope_builtin
 require imgui/imgui_id_builtin
 require imgui/imgui_boost_v2
+require tryeditor/core/EditorWindows
 
 struct public BundleEntry {
     key  : string
@@ -651,7 +652,9 @@ def public DrawBundleWindow() {
     if (!g_loaded) {
         LoadAll()
     }
-    window(BUNDLES_WINDOW, (text = "Bundles", closable = false, flags = ImGuiWindowFlags.None)) {
+    EditorWindows::BeforeWindow(BUNDLES_WINDOW, "Bundles")
+    window(BUNDLES_WINDOW, (text = "Bundles", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("Bundles")
         DrawToolbar()
         DrawIssues()
         separator()

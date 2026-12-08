@@ -39,6 +39,7 @@ require tryeditor/panels/scene/AnimationPreview
 require tryeditor/panels/debug/DebugRender
 require tryeditor/core/EditorActions
 require tryeditor/core/EditorCommands
+require tryeditor/core/EditorWindows
 require tryeditor/panels/scene/UndoRedo
 
 require imgui
@@ -52,18 +53,65 @@ require imgui/imgui_file_dialog
 require TryEditor
 require tryengine/core/Profiling
 
-// Exit confirmation state. Both the window close button (through the C++ close hook) and
-// File > Exit land here when the scene has edits that are not on disk.
-var private g_quit_modal : PopupState
+// Unsaved-changes dialog. Two things leave the open scene: quitting the editor and opening
+// another scene. Both ask the same question about the same dirty world, so they share one
+// dialog and differ only in the intent it runs once the user answered.
+enum private PendingIntent {
+    Quit
+    NewScene
+    OpenScene
+}
 
-//! Writes the scene and only then asks the engine to quit. A failed write keeps the editor
-//! open: the user asked to save, not to lose the scene.
+var private g_unsaved_modal : PopupState
+var private g_intent : PendingIntent = PendingIntent.Quit
+var private g_intent_path : string = ""
+
+//! Replaces the open scene with `path` ("" is a new untitled one). Play is stopped first, for
+//! the same reason the exit flow stops it: while Play runs the world is the game's, and Stop
+//! would restore the old editor world over the scene that was just opened.
+def private SwitchScene(path : string) {
+    if (is_playing) {
+        EndPlay()
+    }
+    if (empty(path)) {
+        Scene::Create("")
+    } else {
+        StartTask(EditorContent::OpenScene(path))
+    }
+}
+
+//! Runs what the dialog was opened for. Called straight away when the user chose not to save,
+//! and after a successful write when they chose to.
+def private ContinueIntent() {
+    if (g_intent == PendingIntent.Quit) {
+        RequestQuit()
+    } elif (g_intent == PendingIntent.NewScene) {
+        SwitchScene("")
+    } else {
+        SwitchScene(g_intent_path)
+    }
+}
+
+//! File > New Scene / Open Scene and the open dialog's callback. A clean scene is replaced at
+//! once; a dirty one is written or discarded first, and Cancel leaves it open.
+def private RequestSceneSwitch(path : string) {
+    if (!UndoRedo::HasUnsavedChanges()) {
+        SwitchScene(path)
+        return
+    }
+    g_intent = empty(path) ? PendingIntent.NewScene : PendingIntent.OpenScene
+    g_intent_path = path
+    open_popup(g_unsaved_modal)
+}
+
+//! Writes the scene and only then runs the intent the dialog was opened for. A failed write
+//! keeps the editor open: the user asked to save, not to lose the scene.
 [async]
-def private SaveSceneThenQuit(path : string) : void {
+def private SaveSceneThenContinue(path : string) : void {
     await(Scene::SaveSceneAsync(path))
     if (Scene::LastSaveSucceeded()) {
         UndoRedo::MarkSaved()
-        RequestQuit()
+        ContinueIntent()
     }
 }
 
@@ -82,29 +130,38 @@ def private RequestEditorExit() {
         RequestQuit()
         return
     }
-    open_popup(g_quit_modal)
+    g_intent = PendingIntent.Quit
+    g_intent_path = ""
+    open_popup(g_unsaved_modal)
 }
 
-//! Called by EditorApp after the window close button produced SDL_EVENT_QUIT. A clean scene
-//! leaves the quit request alone (the loop exits); a dirty one withdraws it and asks.
+//! Called by EditorApp when the window close button asks to quit. A clean scene leaves the
+//! request alone (the loop exits); a dirty one withdraws it and asks.
 [export]
 def EditorCloseRequested() {
     if (!UndoRedo::HasUnsavedChanges()) {
         return
     }
     CancelQuit()
-    open_popup(g_quit_modal)
+    g_intent = PendingIntent.Quit
+    g_intent_path = ""
+    open_popup(g_unsaved_modal)
 }
 
-//! Save / discard / cancel dialog of the exit flow. English strings: the editor UI language.
-def private DrawExitConfirmation() {
-    popup_modal(g_quit_modal, (text = "Unsaved Changes", closable = false,
-                               flags = ImGuiWindowFlags.AlwaysAutoResize)) {
-        text("The scene has unsaved changes. Save them before exiting?")
+//! Save / discard / cancel dialog for leaving the open scene. English strings: the editor UI
+//! language.
+def private DrawUnsavedChanges() {
+    popup_modal(g_unsaved_modal, (text = "Unsaved Changes", closable = false,
+                                  flags = ImGuiWindowFlags.AlwaysAutoResize)) {
+        let quitting = g_intent == PendingIntent.Quit
+        text(UNSAVED_TEXT, (text = quitting
+             ? "The scene has unsaved changes. Save them before exiting?"
+             : "The scene has unsaved changes. Save them before opening another scene?"))
         separator()
         let button_size = float2(GetFontSize() * 9.0f, 0.0f)
-        if (button(EXIT_SAVE, (text = "Save and Exit", size = button_size))) {
-            close_current_popup(g_quit_modal)
+        if (button(EXIT_SAVE, (text = quitting ? "Save and Exit" : "Save and Open",
+                               size = button_size))) {
+            close_current_popup(g_unsaved_modal)
             // While Play runs the open scene is the game's world: stop it first so the write
             // captures the authored editor scene and not the game state.
             if (is_playing) {
@@ -121,21 +178,24 @@ def private DrawExitConfirmation() {
                     ),
                     @(path : string; ctx : string) : void {
                         Scene::SetScenePath(path)
-                        StartTask(SaveSceneThenQuit(path))
+                        StartTask(SaveSceneThenContinue(path))
                     }
                 )
             } else {
-                StartTask(SaveSceneThenQuit(Scene::GetScenePath()))
+                StartTask(SaveSceneThenContinue(Scene::GetScenePath()))
             }
         }
         same_line()
-        if (button(EXIT_DISCARD, (text = "Exit Without Saving", size = button_size))) {
-            close_current_popup(g_quit_modal)
-            RequestQuit()
+        if (button(EXIT_DISCARD, (text = quitting ? "Exit Without Saving" : "Don't Save",
+                                  size = button_size))) {
+            close_current_popup(g_unsaved_modal)
+            ContinueIntent()
         }
         same_line()
         if (button(EXIT_CANCEL, (text = "Cancel", size = button_size))) {
-            close_current_popup(g_quit_modal)
+            close_current_popup(g_unsaved_modal)
+            g_intent = PendingIntent.Quit
+            g_intent_path = ""
         }
     }
 }
@@ -145,7 +205,7 @@ def DrawMainMenu() {
     main_menu_bar(MAIN_MENU_BAR) {
         menu(FILE_MENU, (text = "File", enabled = true)) {
             if (menu_label(FILE_NEW, (text = "New Scene", shortcut = "Ctrl+N"))) {
-                Scene::Create("")
+                RequestSceneSwitch("")
             }
             if (menu_label(FILE_OPEN, (text = "Open Scene...", shortcut = "Ctrl+O"))) {
                 open_editor_file_dialog(
@@ -156,7 +216,7 @@ def DrawMainMenu() {
                         filters <- file_filters("Scene Files|scene|All Files|")
                     ),
                     @(path : string; ctx : string) : void {
-                        StartTask(EditorContent::OpenScene(path))
+                        RequestSceneSwitch(path)
                     }
                 )
             }
@@ -262,20 +322,12 @@ def DrawMainMenu() {
         }
 
         menu(WINDOW_MENU, (text = "Window", enabled = true)) {
-            menu_label(WIN_HEADER, (text = "(Layout Panels)", enabled = false))
-            menu_label(WIN_HIERARCHY, (text = "Hierarchy", selected = true))
-            menu_label(WIN_INSPECTOR, (text = "Inspector", selected = true))
-            menu_label(WIN_ASSET_BROWSER, (text = "Asset Browser", selected = true))
-            menu_label(WIN_SCENE_VIEW, (text = "Scene Viewport", selected = true))
-            menu_label(WIN_QUADTREE, (text = "QuadTree Debug", selected = true))
-            menu_label(WIN_BUILD_MGR, (text = "Build Manager", selected = true))
-            menu_label(WIN_BUNDLES, (text = "Bundles", selected = true))
-            menu_label(WIN_MATERIAL, (text = "Material", selected = true))
-            menu_label(WIN_PROFILER, (text = "Profiler", selected = true))
-            menu_label(WIN_PROBUILDER, (text = "ProBuilder", selected = true))
-            menu_label(WIN_PAK_MGR, (text = "Pak Manager", selected = true))
-            menu_label(WIN_LOG, (text = "Log", selected = true))
-            menu_label(WIN_ANIMATION, (text = "Animation", selected = true))
+            EditorWindows::DrawWindowMenuItems()
+            separator(WINDOW_MENU_SEP)
+            if (menu_label(WINDOW_FULLSCREEN, (text = "Fullscreen", shortcut = "F11",
+                                               selected = EditorIsFullscreen()))) {
+                EditorToggleFullscreen()
+            }
         }
 
         menu(GIZMO_MENU, (text = "Gizmo", enabled = true)) {
@@ -310,10 +362,6 @@ def DrawMainMenu() {
         same_line()
         DrawPlayControls()
     }
-}
-
-def DrawDockSpace() {
-
 }
 
 def DrawPlayControls() {
@@ -410,7 +458,7 @@ def DrawEditor() {
     DrawScopesWindow()
     // DrawQuadTreeDebug()
 
-    DrawExitConfirmation()
+    DrawUnsavedChanges()
     ProcessFileDialog()
 
     end_of_frame()

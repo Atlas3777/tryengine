@@ -52,6 +52,7 @@ require imgui
 require imgui/imgui_widgets_builtin
 require imgui/imgui_containers_builtin
 require imgui/imgui_boost_v2
+require tryeditor/core/EditorWindows
 
 // A unit box centred at the origin (24 vertices, 36 indices, MeshBinary v4). Positions are
 // in [-0.5, 0.5], so `MeshScale.scale` is exactly the box size in metres. It is an editor
@@ -755,7 +756,9 @@ def private SelectedBoxSize(var size : float3&) : bool {
 
 [profile]
 def DrawProBuilder() {
-    window(PROBUILDER_WIN, (text = "ProBuilder", closable = false, flags = ImGuiWindowFlags.None)) {
+    EditorWindows::BeforeWindow(PROBUILDER_WIN, "ProBuilder")
+    window(PROBUILDER_WIN, (text = "ProBuilder", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("ProBuilder")
         if (button(PB_TOOL_BTN, (text = pb_tool_active ? "Stop placing (B)" : "Place box (B)"))) {
             SetToolActive(!pb_tool_active)
         }

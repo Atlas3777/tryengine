@@ -36,6 +36,15 @@ Editor::Editor(tryengine::core::Engine& engine, tryengine::graphics::VulkanDevic
     RegisterAssetsInspector();
 }
 
+void Editor::ToggleFullscreen() {
+    SDL_Window* window = vulkan_device_.GetWindow();
+    SDL_SetWindowFullscreen(window, !IsFullscreen());
+}
+
+bool Editor::IsFullscreen() const {
+    return (SDL_GetWindowFlags(vulkan_device_.GetWindow()) & SDL_WINDOW_FULLSCREEN) != 0;
+}
+
 void Editor::RegisterAssetsImporters() const {
     auto& import_system = asset_pipeline_->GetImportSystem();
     import_system.RegisterImporter<GltfImporter, GltfImportSettings>({".glb", ".gltf"});

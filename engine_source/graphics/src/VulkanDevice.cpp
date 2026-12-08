@@ -111,6 +111,10 @@ VulkanDevice::VulkanDevice(const uint32_t width, const uint32_t height, const ea
                         .add_required_extension(VK_EXT_SHADER_OBJECT_EXTENSION_NAME)
                         .add_required_extension(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME)
                         .add_required_extension(VK_EXT_COLOR_WRITE_ENABLE_EXTENSION_NAME)
+                        // VK_KHR_acceleration_structure по спецификации требует включить
+                        // VK_KHR_deferred_host_operations, иначе vkCreateDevice отвергается
+                        // (VUID-vkCreateDevice-ppEnabledExtensionNames-01387).
+                        .add_required_extension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME)
                         .add_required_extension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME)
                         .add_required_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME)
                         .add_required_extension_features(shader_object_features)

@@ -28,16 +28,10 @@ require tryeditor/panels/scene/Hierarchy
 require tryeditor/panels/scene/Gizmo
 require tryeditor/panels/scene/SceneOverlay
 require tryeditor/panels/scene/UndoRedo
+require tryeditor/core/EditorWindows
 
 var scene_viewport_size : float2 = float2(600, 600)
 
-//! The render graph allocates a texture of exactly this size. A minimized platform window (the
-//! scene view dragged out and collapsed) reports a non-positive content region, and a negative
-//! float cast to `uint32_t` in the renderer wraps around to a multi-gigabyte image, which then
-//! fails to allocate; keep the size a real, small positive extent instead.
-def private SanitizeViewportSize(size : float2) : float2 {
-    return float2(max(1.0f, size.x), max(1.0f, size.y))
-}
 var scene_viewport_mouse : Mouse
 
 var scene_game_viewport_size : float2 = float2(600, 600)
@@ -195,9 +189,11 @@ def private SceneViewportTitle() : string {
 def DrawSceneViewPort(){
     SetSceneViewportHovered(false)
 
-    window(SCENE_VIEW_WND, (text = SceneViewportTitle(), closable = false, flags = ImGuiWindowFlags.None)) {
+    EditorWindows::BeforeWindow(SCENE_VIEW_WND, SceneViewportTitle(), "Scene View")
+    window(SCENE_VIEW_WND, (text = SceneViewportTitle(), closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("Scene View")
         let img = GetEditorCameraViewImage()
-        scene_viewport_size = SanitizeViewportSize(GetContentRegionAvail())
+        scene_viewport_size = GetContentRegionAvail()
         ResetMouse()
 
         if (img != null) {
@@ -260,11 +256,13 @@ def DrawSceneViewPort(){
 def DrawGameSceneViewPort(){
     SetGameViewportFocused(false)
 
-    window(SCENE_GAME_VIEW_WND, (text = "SceneGameView", closable = false, flags = ImGuiWindowFlags.None)) {
+    EditorWindows::BeforeWindow(SCENE_GAME_VIEW_WND, "SceneGameView", "Game View")
+    window(SCENE_GAME_VIEW_WND, (text = "SceneGameView", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("Game View")
         SetGameViewportFocused(IsWindowFocused())
 
         let img = GetGameCameraViewImage()
-        scene_game_viewport_size = SanitizeViewportSize(GetContentRegionAvail())
+        scene_game_viewport_size = GetContentRegionAvail()
 
         if (img != null) {
             image(SCENE_VIEW, (user_texture_id = ImTextureRef(intptr(img)),

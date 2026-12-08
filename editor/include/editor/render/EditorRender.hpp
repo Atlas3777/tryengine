@@ -50,9 +50,6 @@ public:
 
 private:
     void ImportSwapchain(uint32_t image_index) const;
-    /// Draws and presents the secondary ImGui viewports (ImGui platform windows). They own
-    /// their swapchains inside the Vulkan backend, so they are not part of the render graph.
-    void RenderPlatformWindows() const;
     /// Applies a pending VSync request; returns true when the swapchain was rebuilt.
     bool ApplyPendingVSync(int width, int height);
 

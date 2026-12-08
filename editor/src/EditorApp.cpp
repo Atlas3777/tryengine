@@ -1,6 +1,5 @@
 #include "editor/EditorApp.hpp"
 
-#include <SDL3/SDL.h>
 #include <cstdlib>
 #include <string_view>
 
@@ -50,19 +49,6 @@ void EditorApp::Init() {
     // Vulkan. Кольцо окна Log регистрируется само при первом LogInfo; окно читает его.
     InstallLogFileSink();
     startup_begin_ = std::chrono::steady_clock::now();
-
-    // ImGui multi-viewport (a panel dragged outside the main window, e.g. onto another monitor)
-    // needs the SDL3 backend to read the global mouse position, which it supports on X11 and not
-    // on Wayland: Wayland gives no global pointer and lets clients position only their own
-    // surfaces. A Wayland session that also has XWayland (DISPLAY set) therefore starts the
-    // editor under X11. An explicit SDL_VIDEODRIVER always wins, and a Wayland-only box keeps
-    // its driver — ImGuiPass then reports multi-viewport unavailable.
-    const char* requested_driver = SDL_GetHint(SDL_HINT_VIDEO_DRIVER);
-    if ((requested_driver == nullptr || *requested_driver == '\0') && std::getenv("WAYLAND_DISPLAY") != nullptr &&
-        std::getenv("DISPLAY") != nullptr) {
-        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
-        LogInfo("Wayland session with XWayland: starting under X11 so ImGui panels can leave the main window");
-    }
 
     vulkan_device_ = std::make_unique<VulkanDevice>(1280, 720, "tryengine");
     frame_sync_ = std::make_unique<FrameSync>(*vulkan_device_);
@@ -167,6 +153,10 @@ void EditorApp::Run() {
             TRY_PROFILE_SCOPE("Input.PollEvents");
             input.PollEvents();
         }
+        // F11 is the standard borderless-fullscreen toggle; the Window menu runs the same
+        // function. Fullscreen is a window property, so the script does not need to see it.
+        if (input.GetState().Pressed(Key::F11))
+            editor_->ToggleFullscreen();
         // The window close button is a request, not a verdict: the script can cancel it and
         // show the unsaved-changes dialog. `CancelQuit` from the script clears the request
         // SDL just made, so the loop below keeps running until the user picks an option.

@@ -40,6 +40,7 @@ require math
 
 require TryEditor
 require tryResources
+require tryeditor/core/EditorWindows
 
 struct MaterialConfig {
     name     : string
@@ -1025,7 +1026,9 @@ def DrawMaterialEditor() {
         }
     }
 
-    window(MATERIAL_EDITOR_WIN, (text = "Material", closable = false, flags = ImGuiWindowFlags.None)) {
+    EditorWindows::BeforeWindow(MATERIAL_EDITOR_WIN, "Material")
+    window(MATERIAL_EDITOR_WIN, (text = "Material", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+        EditorWindows::AfterWindowBegin("Material")
         // Picking a .mat in the Asset Browser opens it here. `serial` counts every click, so
         // choosing the same file again re-opens it after Follow selection moved the panel away.
         let selection = GetSelectedFile()

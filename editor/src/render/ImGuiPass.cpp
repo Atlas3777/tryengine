@@ -80,18 +80,6 @@ ImGuiPass::ImGuiPass(tryengine::graphics::RenderGraph& rg, tryengine::graphics::
     ImGui::StyleColorsDark();
     ImGui_ImplSDL3_InitForVulkan(device.GetWindow());
 
-    // Platform windows are what lets a panel be dragged outside the main SDL window, e.g. onto
-    // another monitor. The SDL3 backend can only create them when it can read the global mouse
-    // position: it does that on X11 and not on Wayland. The editor starts under XWayland when
-    // the session offers it (see EditorApp::Init); on a Wayland-only box the flag stays off,
-    // because `UpdatePlatformWindows` would call a null platform handler.
-    if ((io.BackendFlags & ImGuiBackendFlags_PlatformHasViewports) != 0) {
-        io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
-    } else {
-        LogWarn("ImGui multi-viewport is unavailable: the SDL3 backend cannot create platform windows on '{}'",
-                SDL_GetCurrentVideoDriver());
-    }
-
     // 1. Создание дескрипторного пула для ImGui
     VkDescriptorPoolSize pool_sizes[] = {
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64},
@@ -126,9 +114,6 @@ ImGuiPass::ImGuiPass(tryengine::graphics::RenderGraph& rg, tryengine::graphics::
 
     init_info.PipelineInfoMain.PipelineRenderingCreateInfo = rendering_info;
     init_info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
-    // Secondary viewports get their own swapchain and pipeline from the backend; the surface
-    // format is picked when the window is created, so only the sample count is fixed here.
-    init_info.PipelineInfoForViewports.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     init_info.CheckVkResultFn = LogVkResult;
 
     ImGui_ImplVulkan_LoadFunctions(
