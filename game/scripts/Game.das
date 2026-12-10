@@ -8,7 +8,8 @@ module Game shared public
 //! session controls, then `input`, the fixed gameplay loop, `present` and the world
 //! transform pass; the UI is declared last, after everything it presents. The fixed clock
 //! and the fixed step live in physics, so a gameplay tick and a simulation step are the
-//! same tick.
+//! same tick. `Schedule::Tick` runs first in that tick: a timer fire is delivered before the
+//! gameplay systems it may influence.
 
 require tryengine/core/AsyncTaskManager
 require tryengine/content/Loader
@@ -18,6 +19,7 @@ require tryengine/core/Input
 require tryengine/core/Log
 require tryengine/core/Profiling
 require tryengine/core/Time
+require tryengine/ecs/Schedule
 require tryengine/ecs/TransformSystem
 require tryengine/physics/Physics
 require tryengine/render/Render
@@ -116,6 +118,7 @@ def GameUpdate() {
         Ecs::RunSystems("input")
         Physics::BeginFixedFrame()
         while (Physics::NextFixedStep()) {
+            Schedule::Tick(Physics::kFixedStep)
             Ecs::RunSystems("fixed")
             Physics::Step()
         }
