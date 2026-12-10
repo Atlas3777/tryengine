@@ -1,0 +1,108 @@
+#pragma once
+
+#include <EASTL/vector.h>
+#include <daScript/misc/vectypes.h>
+#include <volk.h>
+
+#include "engine/graphics/MeshDrawCall.hpp"
+#include "engine/graphics/RenderCommon.hpp"
+#include "engine/graphics/RuntimeTypes.hpp"
+#include "engine/graphics/rg/RenderGraph.hpp"
+
+namespace tryengine::graphics {
+
+class OpaquePass;
+
+//! Ray-traced preview of the frame's scene (the laboratory tracer).
+//!
+//! It walks the same sorted draw list the opaque pass hands to the TLAS, so a hit's instance
+//! custom index is the slot in that list: per-draw geometry and material records line up
+//! without a second sort. The pass overwrites the raster image, so it runs after every other
+//! writer of `SceneColor` and only when the display setting asks for it.
+class RayTracePass final : public IRenderPass {
+public:
+    explicit RayTracePass(ScopeId scope) : scope_(scope) {}
+
+    [[nodiscard]] const char* Name() const override {
+        return "RayTrace";
+    }
+
+    void Collect(CollectContext& ctx) override;
+    void Setup(RenderGraphBuilder& builder) override;
+    void Execute(RGExecuteContext& ctx) override;
+
+    static constexpr uint64_t kShaderGuid = 8545181194997312720ULL;
+
+    // The mirrors are public for the size checks in the pass implementation.
+
+    //! Mirrors TraceMaterial in RayTrace.slang.
+    struct alignas(16) MaterialRecord {
+        das::float4 albedo{1.0f, 1.0f, 1.0f, 1.0f};
+        float roughness = 0.5f;
+        float metallic = 0.0f;
+        float ior = 1.5f;
+        float transmission = 0.0f;
+    };
+
+    //! Mirrors TraceInstance in RayTrace.slang: the draw's object data plus the index stream.
+    struct alignas(16) InstanceRecord {
+        das::float4x4 model;
+        das::float4x4 normal_matrix;
+        VkDeviceAddress positions = 0;
+        VkDeviceAddress attributes = 0;
+        VkDeviceAddress indices8 = 0;
+        VkDeviceAddress indices16 = 0;
+        VkDeviceAddress indices32 = 0;
+        uint32_t attribute_flags = 0;
+        uint32_t attribute_stride = 0;
+        uint32_t index_width = 4;
+        uint32_t material = 0;
+        uint32_t valid = 0;
+        uint32_t _pad0 = 0;
+    };
+
+    //! Mirrors TraceScene in RayTrace.slang.
+    struct alignas(16) SceneRecord {
+        das::float4x4 view_inverse;
+        das::float4x4 proj_inverse;
+        das::float3 camera_position;
+        float _pad0 = 0.0f;
+        das::float3 sun_direction;
+        float _pad1 = 0.0f;
+        das::float3 sun_color;
+        float sun_intensity = 0.0f;
+        das::float3 ambient;
+        float _pad2 = 0.0f;
+        float screen_width = 0.0f;
+        float screen_height = 0.0f;
+        uint32_t samples = 4;
+        uint32_t max_bounces = 4;
+        uint32_t instance_count = 0;
+        uint32_t material_count = 0;
+        uint32_t sun_shadows = 0;
+        uint32_t seed = 0;
+        VkDeviceAddress instances = 0;
+        VkDeviceAddress materials = 0;
+    };
+
+    void BuildTables();
+
+    ScopeId scope_;
+    bool enabled_ = false;
+    bool load_requested_ = false;
+
+    VkAccelerationStructureKHR tlas_ = VK_NULL_HANDLE;
+    resources::ResourceHandle<Shader> shader_;
+    CameraData camera_{};
+    DirectionalLightGPU sun_{};
+    VkExtent2D extent_{};
+    uint32_t frame_index_ = 0;
+
+    eastl::vector<MeshDrawCall> draws_;
+    eastl::vector<InstanceRecord> instances_;
+    eastl::vector<MaterialRecord> materials_;
+
+    RGResourceHandle color_;
+};
+
+}  // namespace tryengine::graphics

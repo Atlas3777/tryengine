@@ -5,6 +5,8 @@
 
 #include "engine/core/TryengineContext.hpp"
 #include "engine/graphics/MaterialConfig.hpp"
+#include "engine/graphics/ProceduralMesh.hpp"
+#include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/RuntimeTypes.hpp"
 #include "engine/graphics/UiSystem.hpp"
 #include "engine/resources/ResourceManager.hpp"
@@ -160,6 +162,67 @@ das::float3 GetMeshBoundsMax(uint64_t guid, das::Context* ctx) {
     auto* mesh = GetMeshPointer(guid, ctx);
     return mesh != nullptr ? das::float3(mesh->bbox_max[0], mesh->bbox_max[1], mesh->bbox_max[2])
                            : das::float3(0.0f, 0.0f, 0.0f);
+}
+
+//! Runtime mesh from the arrays a generator produced. `key` is the generator's parameter hash:
+//! equal parameters share one upload, and an edited entity gets a new key, so the previous
+//! mesh ages out of the cache. This is the only way a script makes geometry that is not an
+//! artifact, and it is why a procedural mesh is as drawable (and traceable) as an imported one.
+tryengine::graphics::Mesh* CreateProceduralMesh(uint64_t key, const das::TArray<das::float3>& positions,
+                                                const das::TArray<das::float3>& normals,
+                                                const das::TArray<das::float2>& uvs,
+                                                const das::TArray<uint32_t>& indices, das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* cache = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::ProceduralMeshCache>() : nullptr;
+    if (!cache) {
+        LogError("Procedural mesh cache is not registered");
+        return nullptr;
+    }
+
+    const tryengine::graphics::ProceduralMeshData data{
+        .positions =
+            eastl::span<const das::float3>(reinterpret_cast<const das::float3*>(positions.data), positions.size),
+        .normals = eastl::span<const das::float3>(reinterpret_cast<const das::float3*>(normals.data), normals.size),
+        .uvs = eastl::span<const das::float2>(reinterpret_cast<const das::float2*>(uvs.data), uvs.size),
+        .indices = eastl::span<const uint32_t>(reinterpret_cast<const uint32_t*>(indices.data), indices.size),
+    };
+    return cache->Get(key, data);
+}
+
+//! Wireframe display mode: the editor's View menu mirrors it and the opaque pass reads it.
+//! It lives here rather than in `tryRenderer` because that module links only the core layer.
+bool WireframeEnabled(das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    return settings ? settings->wireframe : false;
+}
+
+void SetWireframeEnabled(bool enabled, das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    if (settings)
+        settings->wireframe = enabled;
+}
+
+//! Ray-traced preview of the scene, the View menu mirror of `RenderSettings::ray_trace`.
+bool RayTraceEnabled(das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    return settings ? settings->ray_trace : false;
+}
+
+void SetRayTraceEnabled(bool enabled, das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    if (settings)
+        settings->ray_trace = enabled;
+}
+
+//! The key a cached runtime mesh was uploaded with; 0 for an artifact mesh or null.
+uint64_t ProceduralMeshKey(const tryengine::graphics::Mesh* mesh, das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* cache = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::ProceduralMeshCache>() : nullptr;
+    return cache ? cache->KeyOf(mesh) : 0;
 }
 
 tryengine::graphics::Material* GetMaterialPointer(uint64_t guid, das::Context* ctx) {
@@ -512,6 +575,21 @@ public:
 
         das::addExtern<DAS_BIND_FUN(GetMaterialPointer)>(*this, lib, "GetMaterialPointer",
                                                          das::SideEffects::accessGlobal, "GetMaterialPointer");
+
+        das::addExtern<DAS_BIND_FUN(CreateProceduralMesh)>(*this, lib, "CreateProceduralMesh",
+                                                           das::SideEffects::accessGlobal, "CreateProceduralMesh");
+
+        das::addExtern<DAS_BIND_FUN(ProceduralMeshKey)>(*this, lib, "ProceduralMeshKey", das::SideEffects::accessGlobal,
+                                                        "ProceduralMeshKey");
+
+        das::addExtern<DAS_BIND_FUN(WireframeEnabled)>(*this, lib, "WireframeEnabled", das::SideEffects::accessGlobal,
+                                                       "WireframeEnabled");
+        das::addExtern<DAS_BIND_FUN(SetWireframeEnabled)>(*this, lib, "SetWireframeEnabled",
+                                                          das::SideEffects::accessGlobal, "SetWireframeEnabled");
+        das::addExtern<DAS_BIND_FUN(RayTraceEnabled)>(*this, lib, "RayTraceEnabled", das::SideEffects::accessGlobal,
+                                                      "RayTraceEnabled");
+        das::addExtern<DAS_BIND_FUN(SetRayTraceEnabled)>(*this, lib, "SetRayTraceEnabled",
+                                                         das::SideEffects::accessGlobal, "SetRayTraceEnabled");
 
         das::addExtern<DAS_BIND_FUN(GetMeshAttributeFlags)>(*this, lib, "GetMeshAttributeFlags",
                                                             das::SideEffects::accessGlobal, "GetMeshAttributeFlags");

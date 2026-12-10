@@ -10,6 +10,7 @@
 #include "engine/core/Profiler.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/PresentPass.hpp"
+#include "engine/graphics/RayTracePass.hpp"
 #include "engine/graphics/SkyPass.hpp"
 #include "engine/graphics/UiPass.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
@@ -60,6 +61,9 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     // The gizmo is an overlay over everything already in SceneColor: it ignores depth,
     // so it goes after the grid and debug lines and before the picking readback.
     rg_.AddNode<GizmoPass>(kEditorScope, *gizmo_shader);
+    // The tracer (View -> Ray tracing) overwrites everything drawn before it, so it runs after
+    // every other writer of the scene colour and before the picking readback.
+    rg_.AddNode<tryengine::graphics::RayTracePass>(kEditorScope, kEditorScope);
     rg_.AddNode<PickingPass>(kEditorScope, device, *pick_shader);
     rg_.AddNode<tryengine::graphics::PresentPass>(kEditorScope);
 }

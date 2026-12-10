@@ -8,6 +8,8 @@ namespace tryengine::graphics {
 // Раньше этот блок на ~40 строк был скопирован в каждый пасс.
 struct RasterState {
     VkCullModeFlags cull_mode = VK_CULL_MODE_BACK_BIT;
+    //! LINE needs `fillModeNonSolid`; the wireframe display mode of the editor uses it.
+    VkPolygonMode polygon_mode = VK_POLYGON_MODE_FILL;
     bool depth_test = true;
     bool depth_write = true;
     VkCompareOp depth_compare = VK_COMPARE_OP_LESS;
@@ -27,7 +29,7 @@ inline void ApplyRasterState(VkCommandBuffer cmd, const RasterState& s = {}) {
     vkCmdSetCullModeEXT(cmd, s.cull_mode);
     vkCmdSetFrontFaceEXT(cmd, VK_FRONT_FACE_COUNTER_CLOCKWISE);
     vkCmdSetPrimitiveTopologyEXT(cmd, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
-    vkCmdSetPolygonModeEXT(cmd, VK_POLYGON_MODE_FILL);
+    vkCmdSetPolygonModeEXT(cmd, s.polygon_mode);
     vkCmdSetPrimitiveRestartEnableEXT(cmd, VK_FALSE);
 
     // BDA без стандартных Vertex Buffers

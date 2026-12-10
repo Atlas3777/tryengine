@@ -5,9 +5,11 @@
 
 #include "engine/core/Engine.hpp"
 #include "engine/core/ScriptSystem.hpp"
+#include "engine/graphics/ProceduralMesh.hpp"
 #include "engine/graphics/RasterState.hpp"
 #include "engine/graphics/RayTracing.hpp"
 #include "engine/graphics/RenderCommon.hpp"
+#include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/ShaderReflection.hpp"
 #include "engine/graphics/rg/RenderGraph.hpp"
 
@@ -64,7 +66,7 @@ struct PushConstants {
     VkDeviceAddress fragment;  // BDA указатель на FragmentData (Camera, Lights)
 };
 
-eastl::vector<MeshDrawCall> CollectDrawable(core::Engine& engine) {
+eastl::vector<MeshDrawCall> CollectDrawable(core::Engine& engine, ProceduralMeshCache* procedural, uint64_t frame) {
     eastl::vector<MeshDrawCall> draw_calls;
 
     auto& script = engine.Get<core::ScriptSystem>();
@@ -105,6 +107,10 @@ eastl::vector<MeshDrawCall> CollectDrawable(core::Engine& engine) {
         cmd.sorting_key = (static_cast<uint64_t>(shader_id) << 32) | (static_cast<uint64_t>(material_id) << 16) |
                           static_cast<uint64_t>(mesh_id);
 
+        // Runtime-generated meshes are owned by their cache: a draw is what keeps one alive.
+        if (procedural)
+            procedural->Touch(mesh, frame);
+
         draw_calls.push_back(cmd);
     }
 
@@ -131,7 +137,14 @@ void OpaquePass::Collect(CollectContext& ctx) {
     ray_tracing_ = &ctx.engine.Get<RayTracingScene>();
     frame_index_ = ctx.frame_index;
 
-    draw_queue_ = CollectDrawable(ctx.engine);
+    // Runtime meshes are freed when nothing draws them; the purge runs once per frame, and
+    // touching a mesh below stamps it with this frame.
+    auto* procedural = ctx.engine.TryGet<ProceduralMeshCache>();
+    if (procedural)
+        procedural->Purge(ctx.frame_index);
+    if (auto* settings = ctx.engine.TryGet<RenderSettings>())
+        wireframe_ = settings->wireframe;
+    draw_queue_ = CollectDrawable(ctx.engine, procedural, ctx.frame_index);
     std::sort(draw_queue_.begin(), draw_queue_.end(),
               [](const MeshDrawCall& a, const MeshDrawCall& b) { return a.sorting_key < b.sorting_key; });
 }
@@ -187,7 +200,9 @@ void OpaquePass::Execute(RGExecuteContext& ctx) {
     ctx.BeginRendering({&color_attachment, 1}, &depth_attachment, render_area);
 
     SetViewportScissor(ctx.cmd_buffer, viewport_);
-    ApplyRasterState(ctx.cmd_buffer);
+    RasterState raster{};
+    raster.polygon_mode = wireframe_ ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
+    ApplyRasterState(ctx.cmd_buffer, raster);
 
     RecordDraws(ctx);
 

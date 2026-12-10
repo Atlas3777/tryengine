@@ -74,6 +74,8 @@ VulkanDevice::VulkanDevice(const uint32_t width, const uint32_t height, const ea
     features10.shaderInt64 = VK_TRUE;
     features10.shaderInt16 = VK_TRUE;
     features10.multiDrawIndirect = VK_TRUE;  // <--- Включаем MultiDrawIndirect
+    // Wireframe display mode (View -> Wireframe) draws the same triangles as edges.
+    features10.fillModeNonSolid = VK_TRUE;
 
     VkPhysicalDeviceShaderObjectFeaturesEXT shader_object_features{};
     shader_object_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_FEATURES_EXT;

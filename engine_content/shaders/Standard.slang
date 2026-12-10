@@ -22,6 +22,8 @@ cbuffer MaterialUBO
     float4 albedo_color;   // albedo texture tint (rgb) + opacity (a)
     float  roughness;      // 0 = mirror, 1 = fully rough
     float  metallic;       // 0 = dielectric, 1 = metal
+    float  transmission;   // 0 = opaque, 1 = fully refractive; read by the ray tracer only
+    float  ior;            // index of refraction; 0 means "use the glass default" (1.5)
     float2 _padding;
 };
 

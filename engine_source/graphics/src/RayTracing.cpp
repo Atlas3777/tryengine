@@ -411,14 +411,18 @@ void RayTracingScene::RecordBuild(VkCommandBuffer cmd, uint32_t frame_slot, east
 
     auto* instances = static_cast<VkAccelerationStructureInstanceKHR*>(slot.instance_mapped);
     uint32_t written = 0;
-    for (const MeshDrawCall& draw : draws) {
+    for (size_t draw_index = 0; draw_index < draws.size(); ++draw_index) {
+        const MeshDrawCall& draw = draws[draw_index];
         if (!draw.mesh || draw.mesh->blas.handle == VK_NULL_HANDLE || draw.joint_count != 0)
             continue;
 
         VkAccelerationStructureInstanceKHR& instance = instances[written++];
         instance = VkAccelerationStructureInstanceKHR{};
         instance.transform = ToVkTransform(draw.model_matrix);
-        instance.instanceCustomIndex = 0;
+        // The slot in the frame's draw list, not the packed instance number: a pass that walks
+        // the same list (the ray tracer) can address its per-draw table by the hit's custom
+        // index without knowing which draws were skipped.
+        instance.instanceCustomIndex = static_cast<uint32_t>(draw_index);
         instance.mask = 0xFF;
         instance.instanceShaderBindingTableRecordOffset = 0;
         // Face culling is disabled per instance: an occluder must block the shadow ray from

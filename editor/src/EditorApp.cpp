@@ -19,7 +19,9 @@
 #include "engine/core/Profiler.hpp"
 #include "engine/core/ScriptBuildSystem.hpp"
 #include "engine/core/ScriptSystem.hpp"
+#include "engine/graphics/ProceduralMesh.hpp"
 #include "engine/graphics/RayTracing.hpp"
+#include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/UiSystem.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
 #include "engine/graphics/loaders/FontLoader.hpp"
@@ -59,6 +61,9 @@ void EditorApp::Init() {
     engine_->RegisterSystem<tryengine::physics::PhysicsWorld>();
     // TLAS of the frame for the ray-query shadows; meshes bring their own BLAS from the loader.
     engine_->RegisterSystem<tryengine::graphics::RayTracingScene>(*vulkan_device_);
+    // Runtime-generated geometry (editor shapes, cables, later terrain chunks) owns its meshes.
+    engine_->RegisterSystem<tryengine::graphics::ProceduralMeshCache>(*vulkan_device_);
+    engine_->RegisterSystem<tryengine::graphics::RenderSettings>();
 
     auto& registry = engine_->RegisterSystem<AssetRegistry>();
     engine_->RegisterSystem<PendingLoadQueue>(registry);

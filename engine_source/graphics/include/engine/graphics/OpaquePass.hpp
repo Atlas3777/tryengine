@@ -36,6 +36,8 @@ private:
     DirectionalLightGPU sun_{};
     //! Frame's ray-tracing scene, used to build the TLAS and to bind it as a push descriptor.
     RayTracingScene* ray_tracing_ = nullptr;
+    //! View mode of this frame, read once in `Collect`: `RGExecuteContext` has no engine.
+    bool wireframe_ = false;
     uint32_t frame_index_ = 0;
 
     RGResourceHandle color_;

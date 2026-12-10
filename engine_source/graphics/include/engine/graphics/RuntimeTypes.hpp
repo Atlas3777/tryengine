@@ -612,6 +612,30 @@ struct Material {
         });
     }
 
+    //! Reads a uniform parameter's current value out of the mapped UBO. False when the shader
+    //! has no such field (a different shader, or an older material that never set it).
+    bool GetParamRaw(eastl::string_view name, void* out, uint32_t size) const {
+        if (!mapped_uniform_ptr || !out || !shader)
+            return false;
+
+        const RGTag tag = RGTagOf(name);
+        uint32_t current_offset = 0;
+        bool found = false;
+        shader->reflection.ForEachMaterialBinding([&](const ShaderReflectedBinding& b) {
+            if (b.kind == ShaderResourceKind::UniformBuffer) {
+                if (const auto* param = b.FindParamByTag(tag)) {
+                    const uint32_t final_offset = current_offset + param->offset;
+                    if (final_offset + size <= uniform_buffer_size) {
+                        std::memcpy(out, static_cast<const uint8_t*>(mapped_uniform_ptr) + final_offset, size);
+                        found = true;
+                    }
+                }
+                current_offset += b.size;
+            }
+        });
+        return found;
+    }
+
     void SetTexture(uint32_t binding, resources::ResourceHandle<TextureSampler> tex) {
         for (auto& bind : textures) {
             if (bind.binding == binding) {

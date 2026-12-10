@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "engine/core/MakeError.hpp"
+#include "engine/graphics/MeshPacking.hpp"
 #include "engine/resources/binary/MeshBinary.hpp"
 
 namespace tryeditor {
@@ -25,22 +26,6 @@ inline uint32_t PackNormal1010102(const float norm[3]) {
     uint32_t w = 0;  // 2 бита под резерв/handedness
 
     return x | (y << 10) | (z << 20) | (w << 30);
-}
-
-inline void PackNormalByte4SNorm(const float norm[3], int8_t out_norm[4]) {
-    auto clamp_snorm8 = [](float v) -> int8_t {
-        float clamped = std::clamp(v, -1.0f, 1.0f);
-        return static_cast<int8_t>(std::round(clamped * 127.0f));
-    };
-    out_norm[0] = clamp_snorm8(norm[0]);
-    out_norm[1] = clamp_snorm8(norm[1]);
-    out_norm[2] = clamp_snorm8(norm[2]);
-    out_norm[3] = 0;  // Padding / Handedness
-}
-
-inline void PackUVHalf2(const float uv[2], uint16_t out_uv[2]) {
-    out_uv[0] = das::das_float_to_float16(uv[0]);
-    out_uv[1] = das::das_float_to_float16(uv[1]);
 }
 
 inline uint8_t PackUnorm8(float val) {
@@ -164,13 +149,13 @@ tryengine::Result<eastl::vector<uint8_t>> MeshProcessor::ProcessPrimitive(const 
 
         if (attr_flags & static_cast<uint32_t>(MeshAttributeFlags::Normal)) {
             const float* norm = reinterpret_cast<const float*>(input.normals.data + (v * input.normals.stride));
-            PackNormalByte4SNorm(norm, reinterpret_cast<int8_t*>(dst));
+            tryengine::graphics::PackNormalSNorm8x4(norm, reinterpret_cast<int8_t*>(dst));
             dst += 4;
         }
 
         if (attr_flags & static_cast<uint32_t>(MeshAttributeFlags::TexCoord0)) {
             const float* uv = reinterpret_cast<const float*>(input.uvs.data + (v * input.uvs.stride));
-            PackUVHalf2(uv, reinterpret_cast<uint16_t*>(dst));
+            tryengine::graphics::PackUVHalf2(uv, reinterpret_cast<uint16_t*>(dst));
             dst += 4;
         }
 
