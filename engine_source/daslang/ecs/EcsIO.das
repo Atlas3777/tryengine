@@ -258,6 +258,12 @@ def private WriteCfgValue(var w : StringBuilderWriter; var f : ConfigFormat::Str
     } elif (val is _uint4) {
         let v = val as _uint4
         w |> write("[{v.x} {v.y} {v.z} {v.w}]")
+    } elif (val is _ubyte3) {
+        let v = val as _ubyte3
+        w |> write("[{int(v.x)} {int(v.y)} {int(v.z)}]")
+    } elif (val is _ubyte4) {
+        let v = val as _ubyte4
+        w |> write("[{int(v.x)} {int(v.y)} {int(v.z)} {int(v.w)}]")
     } elif (val is _array) {
         var arr := val as _array
         if (length(arr) == 0) {
