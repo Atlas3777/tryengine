@@ -222,6 +222,46 @@ bool Occluded(float3 origin, float3 direction)
 // SHADING
 // ============================================================================
 
+static const float PI_VALUE      = 3.14159265358979;
+static const float MIN_ROUGHNESS = 0.045;   // same floor as Standard.slang
+static const float DIELECTRIC_F0 = 0.04;
+
+float distributionGGX(float NdotH, float rough)
+{
+    float a  = rough * rough;
+    float a2 = a * a;
+    float d  = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    return a2 / max(PI_VALUE * d * d, 1e-7);
+}
+
+float geometrySchlickGGX(float NdotX, float k)
+{
+    return NdotX / (NdotX * (1.0 - k) + k);
+}
+
+float geometrySmith(float NdotV, float NdotL, float rough)
+{
+    float r = rough + 1.0;
+    float k = (r * r) / 8.0;
+    return geometrySchlickGGX(NdotV, k) * geometrySchlickGGX(NdotL, k);
+}
+
+float3 fresnelSchlick(float cosTheta, float3 f0)
+{
+    float t = 1.0 - cosTheta;
+    float t2 = t * t;
+    return f0 + (1.0 - f0) * (t2 * t2 * t);
+}
+
+// Fresnel with roughness for the environment/ambient term: a rough surface does not mirror
+// its rim, so the grazing boost fades with roughness.
+float3 fresnelSchlickRoughness(float cosTheta, float3 f0, float rough)
+{
+    float t = 1.0 - cosTheta;
+    float t2 = t * t;
+    return f0 + (max(float3(1.0 - rough), f0) - f0) * (t2 * t2 * t);
+}
+
 float3 SkyRadiance(float3 direction)
 {
     float up = saturate(direction.z);
@@ -251,57 +291,88 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
 
         TraceMaterial material = pc.scene->materials[pc.scene->instances[hit.instance].material];
         float3 albedo = material.albedo.rgb;
-        float3 normal = hit.normal;
-        // Shade the side the ray sees: the TLAS culls no faces, so a back-face hit flips.
-        if (dot(normal, direction) > 0.0)
-            normal = -normal;
+        // The mesh normal points out of the surface (the TLAS culls no faces), and its
+        // orientation tells whether the ray enters or leaves a refractive medium. Shading uses
+        // the flipped one; refraction must use the geometric side, otherwise a glass ray keeps
+        // "entering" forever and never bends on the way out.
+        bool front = dot(hit.normal, direction) < 0.0;
+        float3 normal = front ? hit.normal : -hit.normal;
 
-        // Direct sun with a hard shadow ray, plus a flat ambient so unlit sides do not go
-        // black (the raster path relies on the sun and environment heuristics for the same).
-        // `sunDirection` already points from the surface toward the light (the same convention
-        // Standard.slang uses), so it is L itself; negating it lit the undersides instead.
-        float ndl = max(dot(normal, pc.scene->sunDirection), 0.0);
-        if (ndl > 0.0)
+        // The same Cook-Torrance terms Standard.slang uses for its direct lights: a diffuse
+        // lobe that disappears where the specular one takes the energy, and a GGX highlight.
+        // Without the highlight a polished surface in the sun is just bright diffuse, which is
+        // why the shadowed part (reflection only) used to look more "mirror" than the lit one.
+        float3 V = -direction;
+        float NdotV = max(dot(normal, V), 1e-4);
+        float rough = clamp(material.roughness, MIN_ROUGHNESS, 1.0);
+        float metal = saturate(material.metallic);
+        float transmission = saturate(material.transmission);
+        float3 f0 = lerp(float3(DIELECTRIC_F0), albedo, metal);
+        bool transmissive = transmission > 0.001 && material.ior > 1.0;
+
+        // Direct sun with a hard shadow ray. `sunDirection` already points from the surface
+        // toward the light (the same convention Standard.slang uses), so it is L itself.
+        float3 L = pc.scene->sunDirection;
+        float NdotL = max(dot(normal, L), 0.0);
+        if (NdotL > 0.0)
         {
             bool blocked = pc.scene->sunShadows != 0u &&
-                           Occluded(hit.position + normal * 1.0e-3, pc.scene->sunDirection);
+                           Occluded(hit.position + normal * 1.0e-3, L);
             if (!blocked)
-                radiance += throughput * albedo * pc.scene->sunColor * pc.scene->sunIntensity * ndl;
+            {
+                float3 H = normalize(V + L);
+                float NdotH = saturate(dot(normal, H));
+                float VdotH = saturate(dot(V, H));
+                float3 F = fresnelSchlick(VdotH, f0);
+                float3 specular = distributionGGX(NdotH, rough) * geometrySmith(NdotV, NdotL, rough) * F /
+                                  max(4.0 * NdotV * NdotL, 1e-4);
+                // Metal reflects only, glass passes the diffuse part through instead of scattering it.
+                float3 kD = (1.0 - F) * (1.0 - metal) * (1.0 - transmission);
+                float3 radiance_sun = pc.scene->sunColor * pc.scene->sunIntensity;
+                radiance += throughput * radiance_sun * NdotL * (kD * albedo / PI_VALUE + specular);
+            }
         }
-        radiance += throughput * albedo * pc.scene->ambient;
+
+        // Ambient follows the same split; the specular half is the traced reflection below
+        // rather than the raster shader's pseudo-IBL, so it is not added twice.
+        float3 f_amb = fresnelSchlickRoughness(NdotV, f0, rough);
+        float3 kD_amb = (1.0 - f_amb) * (1.0 - metal) * (1.0 - transmission);
+        radiance += throughput * albedo * pc.scene->ambient * kD_amb;
 
         float3 reflected = reflect(direction, normal);
-        if (material.roughness > 0.02)
-            reflected = normalize(reflected + randUnitVector(state) * material.roughness * 0.5);
+        if (rough > 0.02)
+            reflected = normalize(reflected + randUnitVector(state) * rough * 0.5);
         if (dot(reflected, normal) < 0.0)
             reflected = normalize(reflected - 2.0 * dot(reflected, normal) * normal);
 
-        float cosTheta = saturate(dot(-direction, normal));
-        float3 f0 = lerp(float3(0.04, 0.04, 0.04), albedo, material.metallic);
-        float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - cosTheta, 5.0);
-
-        if (material.transmission > 0.001 && material.ior > 1.0)
+        if (transmissive)
         {
-            float eta = (dot(direction, normal) < 0.0) ? (1.0 / material.ior) : material.ior;
-            float k = 1.0 - eta * eta * (1.0 - cosTheta * cosTheta);
+            // Glass reflects the environment at the Fresnel rate and passes the rest through,
+            // so a sheet in the sun keeps a sheen instead of turning into white plastic. An
+            // inside hit sees no sky, so only the entering surface adds the reflection.
+            if (front)
+                radiance += throughput * f_amb * SkyRadiance(reflected);
+
+            float eta = front ? (1.0 / material.ior) : material.ior;
+            float cosI = max(dot(-direction, normal), 1e-4);
+            float k = 1.0 - eta * eta * (1.0 - cosI * cosI);
             if (k < 0.0)
             {
                 // Total internal reflection: the refracted branch collapses to a mirror.
                 direction = reflected;
-                throughput *= material.transmission * albedo;
+                throughput *= albedo;
             }
             else
             {
-                float3 refracted = normalize(eta * direction + (eta * cosTheta - sqrt(k)) * normal);
-                direction = refracted;
-                throughput *= material.transmission * albedo * (1.0 - fresnel);
+                direction = normalize(eta * direction + (eta * cosI - sqrt(k)) * normal);
+                throughput *= transmission * (1.0 - f_amb) * albedo;
             }
             origin = hit.position - normal * 1.0e-3;
         }
         else
         {
             direction = reflected;
-            throughput *= material.metallic > 0.5 ? albedo * material.metallic : fresnel;
+            throughput *= f_amb;
             origin = hit.position + normal * 1.0e-3;
         }
 
