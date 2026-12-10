@@ -476,6 +476,14 @@ class RelationshipMacro : AstStructureAnnotation {
             reg = qmacro_function("__ecs_reg_rel_{tname}") $() : void {
                 Ecs::RegisterRelationship(Ecs::ecs_hash(type<$t(st)>), $v(tname), $v(exclusive), $v(transitive),
                     $v(symmetric), $v(reflexive), $v(acyclic), $v(oneof), $v(onDelete))
+                Ecs::RegisterRelationshipAdd(Ecs::ecs_hash(type<$t(st)>),
+                    @(eid : Ecs::Entity; target : Ecs::Entity) {
+                        var value = default<$t(st)>
+                        unsafe {
+                            Ecs::AddPairValue(eid, Ecs::ecs_hash(type<$t(st)>), target,
+                                int(typeinfo sizeof(type<$t(st)>)), addr(value))
+                        }
+                    })
                 EcsIO::RegisterRelationshipIO(Ecs::ecs_hash(type<$t(st)>), $v(tname),
                     @(var cfg : ConfigFormat::StructField?; var t : Ecs::EcsTemplate;
                       source : int; target : int) : void {
@@ -490,6 +498,14 @@ class RelationshipMacro : AstStructureAnnotation {
             reg = qmacro_function("__ecs_reg_rel_{tname}") $() : void {
                 Ecs::RegisterRelationship(Ecs::ecs_hash(type<$t(st)>), $v(tname), $v(exclusive), $v(transitive),
                     $v(symmetric), $v(reflexive), $v(acyclic), $v(oneof), $v(onDelete))
+                Ecs::RegisterRelationshipAdd(Ecs::ecs_hash(type<$t(st)>),
+                    @(eid : Ecs::Entity; target : Ecs::Entity) {
+                        var value = default<$t(st)>
+                        unsafe {
+                            Ecs::AddPairValue(eid, Ecs::ecs_hash(type<$t(st)>), target,
+                                int(typeinfo sizeof(type<$t(st)>)), addr(value))
+                        }
+                    })
                 EcsIO::RegisterRelationshipIO(Ecs::ecs_hash(type<$t(st)>), $v(tname),
                     @(var cfg : ConfigFormat::StructField?; var t : Ecs::EcsTemplate;
                       source : int; target : int) : void {
@@ -1198,6 +1214,72 @@ class OnMacro : AstFunctionAnnotation {
     }
 }
 
+def private AddScriptLifecycle(func : FunctionPtr; attach : bool; var errors : das_string) : bool {
+    let fname = string(func.name)
+    let hook = attach ? "onattach" : "ondetach"
+    var parts <- split(fname, "`")
+    if (length(parts) != 2) {
+        errors := "ecs: [{hook}] expects a script method, got '{fname}'"
+        return false
+    }
+    if (length(func.arguments) != 1) {
+        errors := "ecs: [{hook}] '{fname}' takes no arguments besides the script itself"
+        return false
+    }
+    let scriptName = parts[0]
+    let methodName = parts[1]
+    var scriptSt <- compiling_program() |> find_unique_structure(scriptName)
+    if (scriptSt == null) {
+        errors := "ecs: [{hook}] script type '{scriptName}' not found"
+        return false
+    }
+    let hname = "__ecs_{hook}_{scriptName}_{methodName}"
+    var fn = qmacro_function(hname) $(eid : Ecs::Entity) : void {
+        if (!Ecs::IsAlive(eid)) return
+        var s = default<$t(scriptSt)>
+        s.entity = MakeRef(eid, type<$t(scriptSt)>)
+        $c(fname)(s)
+    }
+    fn.flags.generated = true
+    fn.body |> force_at(func.at)
+    if (!AddGenerated(compiling_module(), fn, errors)) return false
+
+    let regName = "__ecs_reg_{hook}_{scriptName}_{methodName}"
+    var fnReg = qmacro_function(regName) $() : void {
+        if ($v(attach)) {
+            Ecs::RegisterScriptAttach(Ecs::ecs_hash(type<$t(scriptSt)>), @(eid : Ecs::Entity) {
+                $c(hname)(eid)
+            })
+        } else {
+            Ecs::RegisterScriptDetach(Ecs::ecs_hash(type<$t(scriptSt)>), @(eid : Ecs::Entity) {
+                $c(hname)(eid)
+            })
+        }
+    }
+    fnReg.flags.generated = true
+    fnReg.flags.init = true
+    fnReg.body |> force_at(func.at)
+    return AddGenerated(compiling_module(), fnReg, errors)
+}
+
+[function_macro(name="on_attach")]
+class OnAttachMacro : AstFunctionAnnotation {
+    //! One-shot script start: runs at the next barrier, after the fields were added, once per
+    //! real attach. The script sees its prefab/scene values and the rest of its batch.
+    def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
+        return AddScriptLifecycle(func, true, errors)
+    }
+}
+
+[function_macro(name="on_detach")]
+class OnDetachMacro : AstFunctionAnnotation {
+    //! Script teardown: runs synchronously before the fields are removed, both on Detach and on
+    //! Destroy. Cancel tasks/timers and release handles here.
+    def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
+        return AddScriptLifecycle(func, false, errors)
+    }
+}
+
 [function_macro(name="on_change")]
 class OnChangeMacro : AstFunctionAnnotation {
     def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
@@ -1462,14 +1544,21 @@ class ScriptMacro : AstStructureAnnotation {
         attachStmts |> push(qmacro(Ecs::AttachScriptUses(eid, Ecs::ecs_hash(type<$t(st)>))))
         attachStmts |> push(qmacro(Ecs::RegisterAttached(eid, Ecs::ecs_hash(type<$t(st)>))))
         var fnAttach = qmacro_function("Attach{st.name}") $(eid : Ecs::Entity) : void {
+            let already = Ecs::HasScript(eid, Ecs::ecs_hash(type<$t(st)>))
+            // One archetype migration for the whole field set, not one per field. Inside a
+            // pass the batch is off and the adds queue the usual way.
+            Ecs::BeginAttachBatch(eid)
             $b(attachStmts)
+            Ecs::EndAttachBatch()
+            if (!already) {
+                Ecs::QueueScriptAttached(eid, Ecs::ecs_hash(type<$t(st)>))
+            }
         }
         fnAttach.flags.generated = true
         fnAttach.body |> force_at(st.at)
         if (!AddGenerated(st._module, fnAttach, errors)) return false
 
         var detachStmts : array<ExpressionPtr>
-        detachStmts |> push(qmacro(Ecs::UnregisterAttached(eid, Ecs::ecs_hash(type<$t(st)>))))
         detachStmts |> push(qmacro_block() {
             unsafe {
                 Ecs::ecs_remove_any(eid, type<$t(marker)>)
@@ -1487,6 +1576,9 @@ class ScriptMacro : AstStructureAnnotation {
             }
         }
         var fnDetach = qmacro_function("Detach{st.name}") $(eid : Ecs::Entity) : void {
+            if (!Ecs::UnregisterAttached(eid, Ecs::ecs_hash(type<$t(st)>))) return
+            if (!Ecs::IsAlive(eid)) return
+            Ecs::RunScriptDetach(eid, Ecs::ecs_hash(type<$t(st)>))
             $b(detachStmts)
         }
         fnDetach.flags.generated = true

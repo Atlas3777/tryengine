@@ -137,6 +137,20 @@ var g_archetype_observers : array<lambda<(idx : int) : void>>
 var g_reset_observers : array<lambda<() : void>>
 var g_barrier_hooks : array<lambda<() : void>>
 
+//! Buffers the components an `Attach<S>` adds, so N fields cost one archetype migration and
+//! not N. See `BeginAttachBatch`; an existing component is still written immediately.
+struct AttachBatch {
+    active  : bool
+    eid     : Entity
+    depth   : int
+    hashes  : array<uint64>
+    strides : array<int>
+    offsets : array<int>
+    data    : array<uint8>
+}
+
+var private g_attach_batch : AttachBatch
+
 def public ecs_on_archetype(fn : lambda<(idx : int) : void>) {
     g_archetype_observers |> push(fn)
 }
@@ -249,6 +263,12 @@ def public ecs_reset() {
     clear(g_ecs.query_lookup)
     clear(g_ecs.pending)
     clear(g_ecs.pending_data)
+    // A script start queued before the reset belongs to the old world; entity handles are
+    // reused, so it must not run against the new one. The attach order has the same problem.
+    clear(g_script_attach_queue)
+    clear(g_script_attach_seen)
+    clear(g_scripts_on)
+    BatchReset()
     g_ecs.in_pass = 0
     g_ecs.high_water = 0
     g_ecs.alive = 0
@@ -701,6 +721,35 @@ def public MakeAlive(e : Entity) : Entity {
 
 // ---------------------------------------------------------------- component access
 
+def private BatchReset() {
+    g_attach_batch.active = false
+    g_attach_batch.depth = 0
+    g_attach_batch.hashes |> clear
+    g_attach_batch.strides |> clear
+    g_attach_batch.offsets |> clear
+    g_attach_batch.data |> clear
+}
+
+def private BatchAdd(hash : uint64; stride : int; value : void?) {
+    //! Appends one new component; a repeated hash keeps the last value.
+    for (i in range(length(g_attach_batch.hashes))) {
+        if (g_attach_batch.hashes[i] == hash) {
+            unsafe {
+                memcpy(addr(g_attach_batch.data[g_attach_batch.offsets[i]]), value, stride)
+            }
+            return
+        }
+    }
+    let offset = length(g_attach_batch.data)
+    g_attach_batch.data |> resize(offset + stride)
+    unsafe {
+        memcpy(addr(g_attach_batch.data[offset]), value, stride)
+    }
+    g_attach_batch.hashes |> push(hash)
+    g_attach_batch.strides |> push(stride)
+    g_attach_batch.offsets |> push(offset)
+}
+
 def private add_impl(var e : Entity; hash : uint64; stride : int; value : void?) {
     //! Adds a component or overwrites it. Migrates to another archetype when it is new.
     //! Overwriting an existing component is a value write (allowed during a pass); adding a new
@@ -722,6 +771,10 @@ def private add_impl(var e : Entity; hash : uint64; stride : int; value : void?)
         }
         MarkChanged(e, hash)
         g_ecs.version += 1ul
+        return
+    }
+    if (g_attach_batch.active) {
+        BatchAdd(hash, stride, value)
         return
     }
     if (g_ecs.in_pass != 0) {
@@ -767,6 +820,99 @@ def private add_impl(var e : Entity; hash : uint64; stride : int; value : void?)
     arch_remove_row(old_arch, info.row)
     g_ecs.entity_lookup[slot] = EcsEntityInfo(generation = info.generation, archetype = new_idx, row = nrow)
     g_ecs.version += 1ul
+}
+
+def public BeginAttachBatch(eid : Entity) {
+    //! Opens the batch for one `Attach<S>`. Inside a pass the adds queue as usual, so the
+    //! generated Attach calls this unconditionally and `EndAttachBatch` is a no-op then.
+    if (g_attach_batch.active) {
+        if (g_attach_batch.eid != eid) {
+            panic("ecs: an attach batch is already open for another entity")
+        }
+        g_attach_batch.depth += 1
+        return
+    }
+    if (g_ecs.in_pass != 0) return
+    BatchReset()
+    g_attach_batch.active = true
+    g_attach_batch.eid = eid
+    g_attach_batch.depth = 1
+}
+
+def public EndAttachBatch() {
+    //! Applies every buffered component in one archetype migration.
+    if (!g_attach_batch.active) return
+    g_attach_batch.depth -= 1
+    if (g_attach_batch.depth > 0) return
+    g_attach_batch.active = false
+    let e = g_attach_batch.eid
+    if (empty(g_attach_batch.hashes) || !ecs_is_alive(e)) {
+        BatchReset()
+        return
+    }
+    let slot = ecs_entity_index(e)
+    let info = g_ecs.entity_lookup[slot]
+    var old_arch & = ecs_archetype(info.archetype)
+
+    var hashes & = g_ecs.scratch_h
+    var strides & = g_ecs.scratch_s
+    hashes |> clear
+    strides |> clear
+    for (i in range(length(old_arch.types))) {
+        hashes |> push(old_arch.types[i])
+        strides |> push(old_arch.columns[i].stride)
+    }
+    // The batch hashes are few; insert them into the sorted set by hand.
+    for (bi in range(length(g_attach_batch.hashes))) {
+        let h = g_attach_batch.hashes[bi]
+        let s = g_attach_batch.strides[bi]
+        var pos = length(hashes)
+        for (i in range(length(hashes))) {
+            if (h < hashes[i]) {
+                pos = i
+                break
+            }
+        }
+        hashes |> push(h)
+        strides |> push(s)
+        var j = length(hashes) - 1
+        while (j > pos) {
+            hashes[j] = hashes[j - 1]
+            strides[j] = strides[j - 1]
+            j -= 1
+        }
+        hashes[pos] = h
+        strides[pos] = s
+    }
+
+    let new_idx = archetype_make(hashes, strides)
+    var new_arch & = ecs_archetype(new_idx)
+    let nrow = arch_append_row(new_arch, slot)
+    for (c in new_arch.columns) {
+        var found = -1
+        for (bi in range(length(g_attach_batch.hashes))) {
+            if (g_attach_batch.hashes[bi] == c.hash) {
+                found = bi
+                break
+            }
+        }
+        if (found >= 0) {
+            unsafe {
+                memcpy(addr(c.data[nrow * c.stride]),
+                    addr(g_attach_batch.data[g_attach_batch.offsets[found]]), c.stride)
+            }
+        } else {
+            let oi = ecs_column_index(old_arch, c.hash)
+            unsafe {
+                memcpy(addr(c.data[nrow * c.stride]),
+                    addr(old_arch.columns[oi].data[info.row * old_arch.columns[oi].stride]), c.stride)
+            }
+        }
+    }
+    arch_remove_row(old_arch, info.row)
+    g_ecs.entity_lookup[slot] = EcsEntityInfo(generation = info.generation, archetype = new_idx, row = nrow)
+    g_ecs.version += 1ul
+    BatchReset()
 }
 
 [unsafe_operation]
@@ -1557,6 +1703,11 @@ struct public EcsSnapshot {
     pair_rels    : array<uint64>
     pair_targets : array<uint64>
     pair_strides : array<int>
+    //! Script attach order per entity, flattened as (entity handle, script hash) runs. A
+    //! snapshot is the world; losing this list would leave restored scripts without their
+    //! event handlers, [on_change]/[on_pair] callbacks and [on_detach] teardown.
+    script_eids   : array<uint64>
+    script_hashes : array<uint64>
 }
 
 struct public EcsStats {
@@ -1604,6 +1755,12 @@ def public ecs_snapshot() : EcsSnapshot {
         snap.pair_targets |> push(uint64(*info.target))
         snap.pair_strides |> push(info.stride)
     }
+    for (raw, scripts in keys(g_scripts_on), values(g_scripts_on)) {
+        for (script in scripts) {
+            snap.script_eids |> push(raw)
+            snap.script_hashes |> push(script)
+        }
+    }
     return <- snap
 }
 
@@ -1630,6 +1787,17 @@ def public ecs_restore(var snap : EcsSnapshot) {
     clear(g_pair_changes)
     clear(g_dirty_components)
     clear(g_dirty_seen)
+    // Script starts belong to the old world; the attach order itself is part of the world and
+    // is restored below.
+    clear(g_script_attach_queue)
+    clear(g_script_attach_seen)
+    clear(g_scripts_on)
+    for (i in range(length(snap.script_eids))) {
+        let eid = Entity(snap.script_eids[i])
+        unsafe {
+            g_scripts_on[uint64(*eid)] |> push(snap.script_hashes[i])
+        }
+    }
     for (i in range(length(snap.pair_ids))) {
         g_pairs[snap.pair_ids[i]] := PairInfo(rel = snap.pair_rels[i],
             target = Entity(snap.pair_targets[i]), stride = snap.pair_strides[i])
@@ -1786,10 +1954,24 @@ struct NonPodRecord {
 var g_scripts : array<ScriptRecord>
 var g_script_markers : table<uint64; uint64>
 var g_script_uses : table<uint64; lambda<(eid : Entity) : void>>
+//! [on_attach]/[on_detach] callbacks per script, in registration order.
+var g_script_attach : table<uint64; array<lambda<(eid : Entity) : void>>>
+var g_script_detach : table<uint64; array<lambda<(eid : Entity) : void>>>
 var g_scripts_on : table<uint64; array<uint64>>   //! entity -> script hashes in attach order
 var g_nonpod : array<NonPodRecord>
 var g_handlers : array<HandlerRecord>
 var g_handlers_by_event : table<uint64; array<HandlerRecord>>
+
+//! One script attached since the last barrier. Its [on_attach] runs after the barrier applied
+//! the queued field additions, so the handler sees the fields whether Attach ran inside a
+//! pass or not.
+struct ScriptAttachRecord {
+    eid    : Entity
+    script : uint64
+}
+
+var g_script_attach_queue : array<ScriptAttachRecord>
+var g_script_attach_seen : table<uint64; bool>
 
 struct EventRecord {
     //! One queued event: type hash, target entity and the event bytes.
@@ -1838,6 +2020,72 @@ def public AttachScriptUses(eid : Entity; script : uint64) {
     }
 }
 
+def public RegisterScriptAttach(script : uint64; fn : lambda<(eid : Entity) : void>) {
+    //! Called from the generated [init] of every [on_attach] method.
+    unsafe {
+        var list & = g_script_attach[script]
+        list |> push(fn)
+    }
+}
+
+def public RegisterScriptDetach(script : uint64; fn : lambda<(eid : Entity) : void>) {
+    //! Called from the generated [init] of every [on_detach] method.
+    unsafe {
+        var list & = g_script_detach[script]
+        list |> push(fn)
+    }
+}
+
+def public RunScriptDetach(eid : Entity; script : uint64) {
+    //! Runs the script's [on_detach] methods before its fields are removed. Called by the
+    //! generated Detach<S> and by Destroy, so teardown is the same on both paths.
+    if (!key_exists(g_script_detach, script)) return
+    for (fn in g_script_detach[script]) {
+        fn |> invoke(eid)
+    }
+}
+
+def private ScriptAttachKey(eid : Entity; script : uint64) : uint64 {
+    var h = 0xcbf2_9ce4_8422_2325ul
+    h = (h ^ uint64(*eid)) * 0x0000_0100_0000_01b3ul
+    h = (h ^ script) * 0x0000_0100_0000_01b3ul
+    return h
+}
+
+def public QueueScriptAttached(eid : Entity; script : uint64) {
+    //! Called by the generated Attach<S> when the script marker was absent. Coalesced per
+    //! (entity, script): an attach queued twice before the barrier starts the script once.
+    let key = ScriptAttachKey(eid, script)
+    if (g_script_attach_seen?[key] ?? false) return
+    g_script_attach_seen[key] = true
+    g_script_attach_queue |> push(ScriptAttachRecord(eid = eid, script = script))
+}
+
+def private DispatchScriptAttached() {
+    //! Runs [on_attach] for the scripts that are attached at the barrier. A script detached
+    //! before the barrier is skipped; a handler may attach another script, which waits for
+    //! the next barrier (the queue was snapshotted).
+    if (empty(g_script_attach_queue)) return
+    var queue <- g_script_attach_queue
+    clear(g_script_attach_seen)
+    for (q in queue) {
+        if (!ecs_is_alive(q.eid) || !HasScript(q.eid, q.script)) continue
+        if (!key_exists(g_script_attach, q.script)) continue
+        for (fn in g_script_attach[q.script]) {
+            fn |> invoke(q.eid)
+        }
+    }
+}
+
+[init]
+def ecs_register_script_attach_barrier() {
+    //! Registered before the event hook, so all scripts of a spawned batch have started
+    //! before the first event is delivered in that barrier.
+    RegisterBarrierHook(@() {
+        DispatchScriptAttached()
+    })
+}
+
 def RegisterAttached(eid : Entity; script : uint64) {
     //! Records a script in the entity's attach order. Called by the generated Attach<S>.
     let key = uint64(*eid)
@@ -1850,19 +2098,21 @@ def RegisterAttached(eid : Entity; script : uint64) {
     }
 }
 
-def UnregisterAttached(eid : Entity; script : uint64) {
-    //! Removes a script from the entity's attach order. Called by the generated Detach<S>.
+def UnregisterAttached(eid : Entity; script : uint64) : bool {
+    //! Removes a script from the entity's attach order. True when it was there, so the
+    //! generated Detach<S> runs [on_detach] exactly once.
     let key = uint64(*eid)
-    if (!key_exists(g_scripts_on, key)) return
+    if (!key_exists(g_scripts_on, key)) return false
     unsafe {
         var list & = g_scripts_on[key]
         for (i in range(length(list))) {
             if (list[i] == script) {
                 list |> erase(i)
-                return
+                return true
             }
         }
     }
+    return false
 }
 
 def ScriptsOn(eid : Entity) : array<uint64> {
@@ -2150,6 +2400,9 @@ struct PairHandlerRecord {
 }
 
 var g_relationships : table<uint64; RelationshipInfo>
+//! Default-value add per relationship type, registered by [Relationship]. Tools that know only
+//! the hash (the editor's relation picker) add a pair through this table.
+var g_rel_add : table<uint64; lambda<(eid : Entity; target : Entity) : void>>
 var g_pairs : table<uint64; PairInfo>
 var g_pair_archs : table<uint64; array<int>>     //! pair id -> archetypes containing it
 var g_rel_archs : table<uint64; array<int>>      //! relationship -> archetypes with any target
@@ -2189,6 +2442,20 @@ def public RegisterRelationship(rel : uint64; name : string; exclusive : bool; t
         on_delete_target = on_delete_target)
 }
 
+def public RegisterRelationshipAdd(rel : uint64; add : lambda<(eid : Entity; target : Entity) : void>) {
+    //! Called from the generated `[init]` of every `[Relationship]`: adds the pair with the
+    //! relationship's default value, so a hash-only caller does not need the type.
+    g_rel_add[rel] = add
+}
+
+def public AddRelationshipByHash(eid : Entity; rel : uint64; target : Entity) : bool {
+    //! Adds a pair with the relationship's default value. False when `rel` is not a
+    //! registered relationship. The caller owns the aliveness checks (AddPair panics).
+    if (!key_exists(g_rel_add, rel)) return false
+    g_rel_add[rel] |> invoke(eid, target)
+    return true
+}
+
 def public FindRelationship(name : string) : uint64 {
     //! Hash of a relationship by its declared name; 0 when there is no such type.
     for (rel, info in keys(g_relationships), values(g_relationships)) {
@@ -2197,6 +2464,30 @@ def public FindRelationship(name : string) : uint64 {
         }
     }
     return 0ul
+}
+
+def public RelationshipHashes() : array<uint64> {
+    //! Every registered relationship type, sorted by name. A stable order is what a UI needs:
+    //! registration order depends on module requires.
+    var res : array<uint64>
+    var names : array<string>
+    for (rel, info in keys(g_relationships), values(g_relationships)) {
+        res |> push(rel)
+        names |> push(info.name)
+    }
+    for (i in range(1, length(res))) {
+        var j = i
+        while (j > 0 && names[j - 1] > names[j]) {
+            let tmp = res[j - 1]
+            res[j - 1] = res[j]
+            res[j] = tmp
+            let tmpName = names[j - 1]
+            names[j - 1] = names[j]
+            names[j] = tmpName
+            j -= 1
+        }
+    }
+    return <- res
 }
 
 def private PushUniqueInt(var idx : table<uint64; array<int>>; key : uint64; value : int) {
@@ -2460,6 +2751,21 @@ def public SourcesOfPair(pair : uint64) : array<Entity> {
         if (ci < 0) continue
         for (row in range(arch.size)) {
             res |> push(ecs_entity_of_slot(arch.entities[row]))
+        }
+    }
+    return <- res
+}
+
+def public PairsOn(eid : Entity) : array<uint64> {
+    //! Pair ids carried by the entity, in archetype column order; empty when it has none.
+    //! `PairRelationship`/`PairTarget` decode one; the editor's relation view walks this.
+    var res : array<uint64>
+    let ai = ecs_entity_archetype(eid)
+    if (ai < 0) return <- res
+    var arch & = ecs_archetype(ai)
+    for (id in arch.types) {
+        if (IsPairHash(id) && key_exists(g_pairs, id)) {
+            res |> push(id)
         }
     }
     return <- res
@@ -2756,9 +3062,26 @@ def Destroy(eid : Entity) {
     let key = uint64(*eid)
     if (g_destroying?[key] ?? false) return
     g_destroying[key] = true
-    for (r in g_scripts) {
-        if (HasHash(eid, r.marker)) {
-            r.cleanup |> invoke(eid)
+    // Teardown runs in reverse attach order, like nested destructors, and before the fields
+    // are gone. Each script is unregistered just before its hook, so a handler still sees the
+    // scripts that have not torn down yet, and a nested Detach<S> on itself is a no-op.
+    let attached <- ScriptsOn(eid)
+    var ai = length(attached) - 1
+    while (ai >= 0) {
+        let script = attached[ai]
+        if (UnregisterAttached(eid, script)) {
+            RunScriptDetach(eid, script)
+        }
+        ai -= 1
+    }
+    // Cleanup follows the snapshot, not the live markers: a detach handler may have detached
+    // another script, but its non-POD side tables still belong to this entity.
+    for (script in attached) {
+        for (r in g_scripts) {
+            if (r.script == script) {
+                r.cleanup |> invoke(eid)
+                break
+            }
         }
     }
     for (r in g_nonpod) {
