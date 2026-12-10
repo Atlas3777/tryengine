@@ -523,10 +523,15 @@ def private DrawParam(p : MaterialParam) {
             if (field.value is _float) { v = field.value as _float }
             let span = p.max_value - p.min_value
             var s = span > 0.0f ? pow(Clamp01((v - p.min_value) / span), p.curve) : 0.0f
-            let caption = "{p.name} = {v}##curve"
+            // The value is drawn as text, not inside the label: ImGui hashes the whole label
+            // for the widget id, so a label carrying the value would get a new id every frame
+            // and the drag would never stay active. `##` only hides text, it does not strip it
+            // from the id.
+            text("{p.name} = {v}")
+            same_line()
             var changed = false
             unsafe {
-                changed = edit_slider_scalar(addr(s), (id = "f32_curve", text = caption, v_min = 0.0f,
+                changed = edit_slider_scalar(addr(s), (id = "f32_curve", text = "##f32_curve", v_min = 0.0f,
                                                        v_max = 1.0f, format = " ",
                                                        flags = ImGuiSliderFlags.NoInput))
             }
