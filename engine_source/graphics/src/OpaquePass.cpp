@@ -59,7 +59,7 @@ struct alignas(16) FragmentDataGPU {
     DirectionalLightGPU sun;
 };
 
-static_assert(sizeof(FragmentDataGPU) == 112, "FragmentDataGPU must match FragmentData in engine/opaque.slang");
+static_assert(sizeof(FragmentDataGPU) == 96, "FragmentDataGPU must match FragmentData in engine/opaque.slang");
 
 struct PushConstants {
     VkDeviceAddress objects;   // BDA массив объектов GPUObjectData

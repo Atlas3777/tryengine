@@ -19,7 +19,19 @@ enum class BindingScope : uint32_t {
     PerObj = 2     // set 2: Ресурсы/Push-константы объекта
 };
 
-enum class ShaderParamType : uint8_t { Float, Int, Vec2, Vec3, Vec4, Mat3, Mat4 };
+enum class ShaderParamType : uint8_t {
+    Float,
+    Int,
+    Vec2,
+    Vec3,
+    Vec4,
+    Mat3,
+    Mat4,
+    //! Packed RGBA8 colour: one 32-bit word in the UBO (`[color] uint` in Slang). The bytes
+    //! are sRGB-encoded; the shader decodes them. Kept apart from `Int` because the editor
+    //! draws a colour picker and the material file stores `u8x4` instead of `u32`.
+    Color,
+};
 
 constexpr uint32_t GetTypeSize(ShaderParamType type) {
     switch (type) {
@@ -37,6 +49,8 @@ constexpr uint32_t GetTypeSize(ShaderParamType type) {
             return 36;
         case ShaderParamType::Mat4:
             return 64;
+        case ShaderParamType::Color:
+            return 4;
     }
     return 0;
 }
@@ -68,6 +82,13 @@ struct ShaderReflectedParam {
     ShaderParamType type = ShaderParamType::Float;
     uint32_t offset = 0;
     uint32_t size = 0;
+    //! `[color]`: the field is a packed RGBA8 colour (see ShaderParamType::Color).
+    bool is_color = false;
+    //! `[range(min, max)]`: authoring bounds. The editor limits the widget and clamps typed
+    //! values; the runtime writes whatever it was given, so release builds pay nothing.
+    bool has_range = false;
+    float range_min = 0.0f;
+    float range_max = 0.0f;
 };
 
 struct ShaderReflectedBinding {
@@ -189,6 +210,19 @@ inline bool ReadU32(eastl::span<const uint8_t> bytes, size_t& cursor, uint32_t& 
     return true;
 }
 
+inline void WriteF32(eastl::vector<uint8_t>& out, float v) {
+    const auto* p = reinterpret_cast<const uint8_t*>(&v);
+    out.insert(out.end(), p, p + sizeof(float));
+}
+
+inline bool ReadF32(eastl::span<const uint8_t> bytes, size_t& cursor, float& out) {
+    if (cursor + sizeof(float) > bytes.size())
+        return false;
+    std::memcpy(&out, bytes.data() + cursor, sizeof(float));
+    cursor += sizeof(float);
+    return true;
+}
+
 inline bool ReadString(eastl::span<const uint8_t> bytes, size_t& cursor, eastl::string& out) {
     uint32_t len = 0;
     if (!ReadU32(bytes, cursor, len))
@@ -224,6 +258,10 @@ inline void WriteReflection(eastl::vector<uint8_t>& out, const ShaderReflectionD
             WriteU32(out, static_cast<uint32_t>(p.type));
             WriteU32(out, p.offset);
             WriteU32(out, p.size);
+            WriteU32(out, p.is_color ? 1u : 0u);
+            WriteU32(out, p.has_range ? 1u : 0u);
+            WriteF32(out, p.range_min);
+            WriteF32(out, p.range_max);
         }
     }
 }
@@ -287,6 +325,18 @@ inline Result<void> ReadReflection(eastl::span<const uint8_t> bytes, size_t& cur
                 return LogAndMakeError("buffer overflow reading param offset");
             if (!ReadU32(bytes, cursor, p.size))
                 return LogAndMakeError("buffer overflow reading param size");
+
+            uint32_t is_color = 0;
+            if (!ReadU32(bytes, cursor, is_color))
+                return LogAndMakeError("buffer overflow reading param color flag");
+            p.is_color = is_color != 0;
+
+            uint32_t has_range = 0;
+            if (!ReadU32(bytes, cursor, has_range))
+                return LogAndMakeError("buffer overflow reading param range flag");
+            p.has_range = has_range != 0;
+            if (!ReadF32(bytes, cursor, p.range_min) || !ReadF32(bytes, cursor, p.range_max))
+                return LogAndMakeError("buffer overflow reading param range");
         }
     }
     return {};

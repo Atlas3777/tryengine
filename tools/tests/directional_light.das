@@ -35,7 +35,7 @@ def BuildText() : string {
     // export is what normalises it.
     var light = "DirectionalLight = \{\n"
     light += "\t\t\t\tdirection: f32x3 = [3 4 0]\n"
-    light += "\t\t\t\tcolor: f32x3 = [1 0.5 0.25]\n"
+    light += "\t\t\t\tcolor: u8x4 = [255 188 137 255]\n"
     light += "\t\t\t\tintensity: f32 = 2.5\n"
     light += "\t\t\t\tcast_shadows: bool = true\n"
     light += "\t\t\t\}"
@@ -77,11 +77,10 @@ def main() : int {
         Check(abs(length(dir) - 1.0f) < 1e-4f, "the authored direction is normalised")
         Check(abs(dir.x - 0.6f) < 1e-4f && abs(dir.y - 0.8f) < 1e-4f && abs(dir.z) < 1e-4f,
               "the normalised direction keeps the authored heading")
-        Check(abs(light.color_intensity.x - 1.0f) < 1e-4f && abs(light.color_intensity.y - 0.5f) < 1e-4f &&
-                  abs(light.color_intensity.z - 0.25f) < 1e-4f,
-              "the colour reaches the block")
-        Check(abs(light.color_intensity.w - 2.5f) < 1e-4f, "the intensity reaches the block")
-        Check(abs(light.params.x - 1.0f) < 1e-4f, "cast_shadows reaches the block")
+        // The colour is one packed sRGB word: four bytes, no per-channel padding.
+        Check(light.color == 0xFF89BCFFu, "the packed colour reaches the block")
+        Check(abs(light.intensity - 2.5f) < 1e-4f, "the intensity reaches the block")
+        Check(abs(light.cast_shadows - 1.0f) < 1e-4f, "cast_shadows reaches the block")
     }
 
     // The authored vector is local: rotating the node turns the light, so the gizmo on a Sun

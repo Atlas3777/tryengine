@@ -10,8 +10,9 @@ import engine.geometry;
 
 public struct PointLight
 {
-    public float4 position_radius;
-    public float4 color_intensity;
+    public float4 position_radius;  // xyz = world position, w = radius
+    public uint   color;            // RGBA8, sRGB-encoded
+    public float  intensity;
 };
 
 // Mirrors FragmentDataGPU in OpaquePass.cpp; the pass fills the same push-constant block for

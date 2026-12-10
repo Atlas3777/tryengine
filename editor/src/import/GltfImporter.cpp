@@ -13,6 +13,7 @@
 #include "engine/core/FormatUtils.h"
 #include "engine/core/Random.hpp"
 #include "engine/graphics/MaterialConfig.hpp"
+#include "engine/graphics/PackedColor.hpp"
 #include "engine/resources/AssetTypes.hpp"
 #include "engine/resources/ConfigFormat.hpp"
 #include "engine/resources/Content.hpp"
@@ -36,11 +37,13 @@ ConfigField MakeFloatField(const char* name, float value) {
     return field;
 }
 
-ConfigField MakeFloat4Field(const char* name, float x, float y, float z, float w) {
+//! glTF stores base-colour factors in linear space; a material keeps colours sRGB-encoded so
+//! the picker and the shader agree, and the shader decodes them back to linear.
+ConfigField MakeColorField(const char* name, const float* rgba) {
     ConfigField field;
     field.name = name;
-    field.type_name = "f32x4";
-    field.value = ConfigFloat4{x, y, z, w};
+    field.type_name = "u8x4";
+    field.value = tryengine::graphics::PackColorSrgb(rgba[0], rgba[1], rgba[2], rgba[3]);
     return field;
 }
 
@@ -129,9 +132,10 @@ eastl::vector<uint64_t> ProcessMaterials(ImportResult& result, const tg3_model* 
 
         const auto& pbr = gltf_mat.pbr_metallic_roughness;
 
-        mat_data.params.fields.push_back(MakeFloat4Field(
-            "albedo_color", static_cast<float>(pbr.base_color_factor[0]), static_cast<float>(pbr.base_color_factor[1]),
-            static_cast<float>(pbr.base_color_factor[2]), static_cast<float>(pbr.base_color_factor[3])));
+        const float base_color[4] = {
+            static_cast<float>(pbr.base_color_factor[0]), static_cast<float>(pbr.base_color_factor[1]),
+            static_cast<float>(pbr.base_color_factor[2]), static_cast<float>(pbr.base_color_factor[3])};
+        mat_data.params.fields.push_back(MakeColorField("albedo_color", base_color));
         mat_data.params.fields.push_back(MakeFloatField("roughness", static_cast<float>(pbr.roughness_factor)));
         mat_data.params.fields.push_back(MakeFloatField("metallic", static_cast<float>(pbr.metallic_factor)));
 

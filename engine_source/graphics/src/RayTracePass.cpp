@@ -15,9 +15,9 @@ namespace tryengine::graphics {
 
 namespace {
 
-static_assert(sizeof(RayTracePass::MaterialRecord) == 32, "MaterialRecord must match TraceMaterial");
+static_assert(sizeof(RayTracePass::MaterialRecord) == 20, "MaterialRecord must match TraceMaterial");
 static_assert(sizeof(RayTracePass::InstanceRecord) == 192, "InstanceRecord must match TraceInstance");
-static_assert(sizeof(RayTracePass::SceneRecord) == 240, "SceneRecord must match TraceScene");
+static_assert(sizeof(RayTracePass::SceneRecord) == 224, "SceneRecord must match TraceScene");
 
 //! Samples per pixel per frame. Two keeps the preview interactive on a laptop GPU; the image
 //! is still traced at full resolution, so this is the only quality knob the lab needs.
@@ -126,8 +126,8 @@ void RayTracePass::BuildTables() {
         // The tracer reads the same material the raster path does, so the Inspector edits the
         // coefficients in one place. `ior` is zero in a fresh material: treat it as glass.
         MaterialRecord& material = materials_[i];
-        if (!draw.material->GetParamRaw("albedo_color", &material.albedo, sizeof(material.albedo)))
-            material.albedo = das::float4(1.0f, 1.0f, 1.0f, 1.0f);
+        if (!draw.material->GetParamRaw("albedo_color", &material.color, sizeof(material.color)))
+            material.color = 0xFFFFFFFFu;
         material.roughness = MaterialFloat(*draw.material, "roughness", 0.5f);
         material.metallic = MaterialFloat(*draw.material, "metallic", 0.0f);
         const float ior = MaterialFloat(*draw.material, "ior", 0.0f);
@@ -157,14 +157,13 @@ void RayTracePass::Execute(RGExecuteContext& ctx) {
     scene.sun_direction = sun_length > 1.0e-6f ? das::float3(sun_direction.x / sun_length, sun_direction.y / sun_length,
                                                              sun_direction.z / sun_length)
                                                : das::float3(0.0f, 0.0f, 1.0f);
-    scene.sun_color = das::float3(sun_.color_intensity.x, sun_.color_intensity.y, sun_.color_intensity.z);
-    scene.sun_intensity = sun_.color_intensity.w;
-    scene.ambient = das::float3(0.1f, 0.1f, 0.1f);
+    scene.sun_color = sun_.color;
+    scene.sun_intensity = sun_.intensity;
     scene.screen_width = static_cast<float>(extent_.width);
     scene.screen_height = static_cast<float>(extent_.height);
     scene.samples = kSamplesPerPixel;
     scene.max_bounces = kMaxBounces;
-    scene.sun_shadows = sun_.params.x > 0.5f ? 1u : 0u;
+    scene.sun_shadows = sun_.cast_shadows > 0.5f ? 1u : 0u;
     scene.seed = frame_index_;
 
     const size_t instance_bytes = sizeof(InstanceRecord) * instances_.size();

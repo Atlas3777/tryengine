@@ -35,9 +35,10 @@ public:
 
     // The mirrors are public for the size checks in the pass implementation.
 
-    //! Mirrors TraceMaterial in RayTrace.slang.
-    struct alignas(16) MaterialRecord {
-        das::float4 albedo{1.0f, 1.0f, 1.0f, 1.0f};
+    //! Mirrors TraceMaterial in RayTrace.slang. The colour is one packed word, so the record
+    //! has no 16-byte member and its natural stride (20) is what the shader indexes with.
+    struct MaterialRecord {
+        uint32_t color = 0xFFFFFFFFu;  // packed sRGB RGBA8
         float roughness = 0.5f;
         float metallic = 0.0f;
         float ior = 1.5f;
@@ -69,10 +70,8 @@ public:
         float _pad0 = 0.0f;
         das::float3 sun_direction;
         float _pad1 = 0.0f;
-        das::float3 sun_color;
+        uint32_t sun_color = 0xFFFFFFFFu;  // packed sRGB RGBA8
         float sun_intensity = 0.0f;
-        das::float3 ambient;
-        float _pad2 = 0.0f;
         float screen_width = 0.0f;
         float screen_height = 0.0f;
         uint32_t samples = 4;

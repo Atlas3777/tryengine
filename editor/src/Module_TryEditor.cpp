@@ -641,6 +641,13 @@ TRY_MATERIAL_PARAM_SETTER(I32X2, das::int2, "i32x2")
 TRY_MATERIAL_PARAM_SETTER(I32X3, das::int3, "i32x3")
 TRY_MATERIAL_PARAM_SETTER(I32X4, das::int4, "i32x4")
 
+// A packed u8x4 colour arrives as one word: passing `das::ubyte4` by value makes the JIT fall
+// back to the interpreter for this extern (16/8-bit lattice type), and the bytes are what the
+// UBO takes anyway.
+bool SetMaterialParamColor(uint64_t material_guid, const char* name, uint32_t packed, das::Context* ctx) {
+    return SetMaterialParamLive(material_guid, name, packed, "u8x4", ctx);
+}
+
 #undef TRY_MATERIAL_PARAM_SETTER
 
 // Live-правка одной текстуры. id 0 снимает биндинг и возвращает дефолтную белую текстуру.
@@ -819,6 +826,8 @@ public:
         TRY_REGISTER_MATERIAL_PARAM_SETTER(I32X2);
         TRY_REGISTER_MATERIAL_PARAM_SETTER(I32X3);
         TRY_REGISTER_MATERIAL_PARAM_SETTER(I32X4);
+        das::addExtern<DAS_BIND_FUN(SetMaterialParamColor)>(*this, lib, "ApplyMaterialParamU8X4",
+                                                            das::SideEffects::accessGlobal, "SetMaterialParamColor");
 
 #undef TRY_REGISTER_MATERIAL_PARAM_SETTER
 

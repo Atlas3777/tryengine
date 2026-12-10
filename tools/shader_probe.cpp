@@ -14,6 +14,7 @@
 #include <string>
 
 #include "editor/shader/ShaderCompilerSystem.hpp"
+#include "engine/core/FormatUtils.h"
 #include "engine/graphics/MaterialConfig.hpp"
 #include "engine/resources/ConfigFormat.hpp"
 #include "engine/resources/binary/MeshBinary.hpp"
@@ -132,10 +133,53 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        // The material editor draws its widgets from the artifact's reflection, so `[color]`
+        // and `[range]` must survive packing exactly like the parameter itself.
+        bool params_match = true;
+        eastl::string meta;
+        for (size_t b = 0; b < result->shader.reflection.bindings.size() && params_match; ++b) {
+            const auto& original = result->shader.reflection.bindings[b];
+            const auto& packed_binding = unpacked->reflection.bindings[b];
+            if (original.params.size() != packed_binding.params.size()) {
+                params_match = false;
+                break;
+            }
+            for (size_t i = 0; i < original.params.size(); ++i) {
+                const auto& a = original.params[i];
+                const auto& p = packed_binding.params[i];
+                if (a.type != p.type || a.is_color != p.is_color || a.has_range != p.has_range ||
+                    a.range_min != p.range_min || a.range_max != p.range_max) {
+                    params_match = false;
+                    break;
+                }
+                if (original.IsMaterial() && (a.is_color || a.has_range)) {
+                    if (!meta.empty())
+                        meta.append(", ");
+                    meta.append(a.name.c_str());
+                    if (a.is_color)
+                        meta.append(":color");
+                    if (a.has_range)
+                        tryengine::fmt::format_append(meta, ":{:g}..{:g}", a.range_min, a.range_max);
+                }
+            }
+        }
+        if (!params_match) {
+            std::printf("FAIL %s: shader binary round-trip changed a parameter's type or attributes\n", path);
+            ok = false;
+            continue;
+        }
+
+        eastl::string meta_text;
+        if (!meta.empty()) {
+            meta_text = " material=[";
+            meta_text.append(meta);
+            meta_text.push_back(']');
+        }
         std::printf(
-            "OK   %s: vs=%zu B fs=%zu B deps=%zu attrs=[%s]\n", path, result->shader.vertex_spv.size(),
+            "OK   %s: vs=%zu B fs=%zu B deps=%zu attrs=[%s]%s\n", path, result->shader.vertex_spv.size(),
             result->shader.fragment_spv.size(), result->dependencies.size(),
-            tryengine::resources::DescribeMeshAttributeFlags(result->shader.reflection.required_attributes).c_str());
+            tryengine::resources::DescribeMeshAttributeFlags(result->shader.reflection.required_attributes).c_str(),
+            meta_text.c_str());
         for (const tryeditor::ShaderDependency& dependency : result->dependencies)
             std::printf("       dep %s\n", dependency.path.c_str());
     }

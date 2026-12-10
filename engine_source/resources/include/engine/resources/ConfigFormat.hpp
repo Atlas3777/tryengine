@@ -35,6 +35,10 @@ using ConfigUInt2 = eastl::array<uint32_t, 2>;
 using ConfigUInt3 = eastl::array<uint32_t, 3>;
 using ConfigUInt4 = eastl::array<uint32_t, 4>;
 
+// daScript's `ubyte3`/`ubyte4`: packed 8-bit channel colours, the same bytes the GPU reads.
+using ConfigUByte3 = eastl::array<uint8_t, 3>;
+using ConfigUByte4 = eastl::array<uint8_t, 4>;
+
 using ConfigFloat3x3 = eastl::array<float, 9>;
 using ConfigFloat3x4 = eastl::array<float, 12>;
 using ConfigFloat4x4 = eastl::array<float, 16>;
@@ -44,8 +48,8 @@ using ConfigValue =
     eastl::variant<eastl::monostate,  // null
                    eastl::string, double, float, int64_t, int32_t, int16_t, int8_t, uint64_t, uint32_t, uint16_t,
                    uint8_t, bool, ConfigFloat2, ConfigFloat3, ConfigFloat4, ConfigInt2, ConfigInt3, ConfigInt4,
-                   ConfigUInt2, ConfigUInt3, ConfigUInt4, ConfigFloat3x3, ConfigFloat3x4, ConfigFloat4x4,
-                   eastl::unique_ptr<ConfigObject>, eastl::unique_ptr<ConfigArray>>;
+                   ConfigUInt2, ConfigUInt3, ConfigUInt4, ConfigUByte3, ConfigUByte4, ConfigFloat3x3, ConfigFloat3x4,
+                   ConfigFloat4x4, eastl::unique_ptr<ConfigObject>, eastl::unique_ptr<ConfigArray>>;
 
 // Поле конфига: имя, явный тип из текста и значение.
 struct ConfigField {

@@ -1,7 +1,7 @@
 name: string = "test"
 shader: u64 = 13732156250205846749
 params: Params = {
-	albedo_color: f32x4 = [1 1 1 1]
+	albedo_color: u8x4 = [255 255 255 255]
 	roughness: f32 = 0
 	metallic: f32 = 0
 }

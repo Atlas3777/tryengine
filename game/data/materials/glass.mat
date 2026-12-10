@@ -1,7 +1,7 @@
 name: string = "Glass"
 shader: u64 = 13732156250205846749
 params: Params = {
-	albedo_color: f32x4 = [0.86 0.94 1 1]
+	albedo_color: u8x4 = [239 248 255 255]
 	roughness: f32 = 0.04
 	metallic: f32 = 0
 	transmission: f32 = 0.9

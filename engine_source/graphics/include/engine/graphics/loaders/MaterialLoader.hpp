@@ -1,9 +1,13 @@
 #pragma once
 
+#include <EASTL/algorithm.h>
+#include <cstring>
+
 #include "engine/async/GlobalExecutors.hpp"
 #include "engine/core/Log.hpp"
 #include "engine/core/MakeError.hpp"
 #include "engine/graphics/MaterialConfig.hpp"
+#include "engine/graphics/PackedColor.hpp"
 #include "engine/graphics/RuntimeTypes.hpp"
 #include "engine/resources/ResourceManager.hpp"
 
@@ -30,7 +34,7 @@ inline bool HasTextureBinding(const ShaderReflectionData& reflection, eastl::str
 }
 
 inline bool GetParamBytes(const resources::ConfigValue& value, ShaderParamType expected, const void*& data,
-                          uint32_t& size) {
+                          uint32_t& size, uint32_t& color_scratch) {
     switch (expected) {
         case ShaderParamType::Float:
             if (const auto* v = eastl::get_if<float>(&value)) {
@@ -86,6 +90,25 @@ inline bool GetParamBytes(const resources::ConfigValue& value, ShaderParamType e
                 return true;
             }
             return false;
+        case ShaderParamType::Color:
+            // The material file and the component both keep a colour as `u8x4`; the UBO stores
+            // the same four bytes as one word, so no conversion is needed here.
+            if (const auto* v = eastl::get_if<resources::ConfigUByte4>(&value)) {
+                data = v;
+                size = sizeof(resources::ConfigUByte4);
+                return true;
+            }
+            // A material written before colours were packed stores `f32x4` linear values;
+            // encoding them keeps the rendered colour unchanged.
+            if (const auto* v = eastl::get_if<resources::ConfigFloat4>(&value)) {
+                const eastl::array<uint8_t, 4> bytes = PackColorSrgb((*v)[0], (*v)[1], (*v)[2], (*v)[3]);
+                color_scratch = static_cast<uint32_t>(bytes[0]) | (static_cast<uint32_t>(bytes[1]) << 8) |
+                                (static_cast<uint32_t>(bytes[2]) << 16) | (static_cast<uint32_t>(bytes[3]) << 24);
+                data = &color_scratch;
+                size = sizeof(color_scratch);
+                return true;
+            }
+            return false;
     }
     return false;
 }
@@ -104,6 +127,46 @@ inline bool GetTextureId(const resources::ConfigValue& value, uint64_t& out) {
         return true;
     }
     return false;
+}
+
+//! Clamps a reflected parameter to its `[range(min, max)]` bounds.
+//!
+//! Authoring-only by design: the bounds exist so the editor widget cannot go out of range, and
+//! a value typed into a material file is reported in a debug build instead of being silently
+//! bent into shape. Release writes the bytes as given, so the check costs nothing there.
+inline const void* ClampParam(const ShaderReflectedParam& param, const void* data, uint32_t size, float scratch[2]) {
+#ifndef NDEBUG
+    if (!param.has_range || size != 4)
+        return data;
+    if (param.type == ShaderParamType::Float) {
+        float value = 0.0f;
+        std::memcpy(&value, data, sizeof(value));
+        const float clamped = eastl::min(eastl::max(value, param.range_min), param.range_max);
+        if (clamped == value)
+            return data;
+        LogWarn("Material parameter '{}' = {} is outside [{}, {}]; clamped", param.name.c_str(), value, param.range_min,
+                param.range_max);
+        scratch[0] = clamped;
+        return scratch;
+    }
+    if (param.type == ShaderParamType::Int) {
+        int32_t value = 0;
+        std::memcpy(&value, data, sizeof(value));
+        const int32_t lo = static_cast<int32_t>(param.range_min);
+        const int32_t hi = static_cast<int32_t>(param.range_max);
+        const int32_t clamped = eastl::min(eastl::max(value, lo), hi);
+        if (clamped == value)
+            return data;
+        LogWarn("Material parameter '{}' = {} is outside [{}, {}]; clamped", param.name.c_str(), value, param.range_min,
+                param.range_max);
+        std::memcpy(scratch, &clamped, sizeof(clamped));
+        return scratch;
+    }
+#endif
+    (void) param;
+    (void) size;
+    (void) scratch;
+    return data;
 }
 
 }  // namespace material_detail
@@ -125,13 +188,16 @@ inline void ApplyMaterialParams(const MaterialConfig& config, Material& material
 
         const void* param_data = nullptr;
         uint32_t param_size = 0;
-        if (!material_detail::GetParamBytes(field.value, param->type, param_data, param_size)) {
+        uint32_t color_scratch = 0;
+        if (!material_detail::GetParamBytes(field.value, param->type, param_data, param_size, color_scratch)) {
             LogWarn("Material '{}': parameter '{}' type '{}' does not match shader type '{}'", config.name.c_str(),
                     field.name.c_str(), field.type_name.c_str(), ShaderParamTypeToConfigType(param->type));
             continue;
         }
 
-        material.SetParamRaw(RGTagOf(field.name), param_data, param_size);
+        float scratch[2] = {0.0f, 0.0f};
+        material.SetParamRaw(RGTagOf(field.name), material_detail::ClampParam(*param, param_data, param_size, scratch),
+                             param_size);
     }
 }
 
@@ -151,6 +217,8 @@ inline bool IsMaterialParamTypeCompatible(ShaderParamType type, eastl::string_vi
             return config_type == "f32m3x3" || config_type == "f32m3x4";
         case ShaderParamType::Mat4:
             return config_type == "f32m4x4";
+        case ShaderParamType::Color:
+            return config_type == "u8x4";
     }
     return false;
 }
@@ -175,7 +243,8 @@ inline bool ApplyMaterialParamLive(resources::ResourceManager& rm, uint64_t mate
         LogWarn("Material '{}': parameter '{}' does not accept type '{}'", material_guid, name, config_type);
         return false;
     }
-    material->SetParamRaw(RGTagOf(name), data, size);
+    float scratch[2] = {0.0f, 0.0f};
+    material->SetParamRaw(RGTagOf(name), material_detail::ClampParam(*param, data, size, scratch), size);
     return true;
 }
 

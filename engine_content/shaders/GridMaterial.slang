@@ -8,6 +8,8 @@
 // Vertex fetch, the object table and the opaque push constants come from engine.geometry and
 // engine.opaque; only the grid itself is material code.
 
+import engine.color;
+import engine.common;
 import engine.geometry;
 import engine.opaque;
 
@@ -19,11 +21,12 @@ public static const uint MESH_ATTRIBUTES = 0;
 [[vk::binding(0, 1)]]
 cbuffer MaterialUBO
 {
-    float4 albedo_color;   // base face colour
-    float4 line_color;     // grid line colour
-    float  cell_size;      // grid cell in metres
-    float  line_width;     // line thickness in metres
-    float2 _padding;
+    [color]
+    uint  albedo_color;   // base face colour, packed sRGB RGBA8
+    [color]
+    uint  line_color;     // grid line colour, packed sRGB RGBA8
+    float cell_size;      // grid cell in metres
+    float line_width;     // line thickness in metres
 };
 
 struct GridVSOutput
@@ -119,7 +122,8 @@ float4 fsMain(GridVSOutput input) : SV_Target
     float border = 1.0 - saturate(min(toBorder.x, toBorder.y) / max(borderAa, 1e-5));
     line = max(line, border * 0.8);
 
-    float3 albedo = lerp(albedo_color.rgb, line_color.rgb, line);
+    float4 face = UnpackColor(albedo_color);
+    float3 albedo = lerp(face.rgb, UnpackColorRgb(line_color), line);
 
     // Simple directional key plus the scene ambient: level blocks read as solid surfaces
     // without pretending to be a PBR material.
@@ -127,5 +131,5 @@ float4 fsMain(GridVSOutput input) : SV_Target
     float diffuse = saturate(dot(normal, lightDir));
     float3 color = albedo * (pc.fragment->ambientColor.rgb + 0.55 * diffuse + 0.18);
 
-    return float4(color, albedo_color.a);
+    return float4(color, face.a);
 }

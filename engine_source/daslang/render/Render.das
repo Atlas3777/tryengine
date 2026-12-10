@@ -14,9 +14,12 @@ require daslib/math_boost
 
 require math
 
+//! Mirrors PointLightGPU in LightPass.hpp: 24 bytes, no padding, the same stride Slang gives
+//! the struct it reads through the BDA pointer.
 struct PointLightGPU {
     position_radius : float4
-    color_intensity : float4
+    color           : uint      // packed sRGB RGBA8
+    intensity       : float
 }
 
 var lights : array<PointLightGPU>
@@ -28,7 +31,8 @@ def get_lights() : array<PointLightGPU>? {
     query() $(world : WorldTransform; light : PointLight) {
         lights |> push(PointLightGPU(
             position_radius = float4(world.position.x, world.position.y, world.position.z, light.radius),
-            color_intensity = float4(light.color.x, light.color.y, light.color.z, light.intensity)
+            color = unsafe(reinterpret<uint>(light.color)),
+            intensity = light.intensity
         ))
     }
 
@@ -38,11 +42,13 @@ def get_lights() : array<PointLightGPU>? {
 //! The scene's sun. `direction` points from the surface toward the light; `direction.w` says
 //! whether the scene has one at all, `color_intensity.w` is the intensity and `params.x` is
 //! the shadow flag. `DirectionalLightGPU` on the C++ side mirrors this layout.
+//! Mirrors DirectionalLightGPU in RenderCommon.hpp: 28 bytes in Slang's natural layout.
 [cpp_layout]
 struct DirectionalLightC {
-    direction       : float4
-    color_intensity : float4
-    params          : float4
+    direction    : float4
+    color        : uint      // packed sRGB RGBA8
+    intensity    : float
+    cast_shadows : float
 }
 
 var directional_lightC : DirectionalLightC
@@ -54,8 +60,9 @@ var directional_lightC : DirectionalLightC
 def get_directional_light() : DirectionalLightC? {
     directional_lightC = DirectionalLightC(
         direction = float4(0.0f, 0.0f, 0.0f, 0.0f),
-        color_intensity = float4(0.0f, 0.0f, 0.0f, 0.0f),
-        params = float4(0.0f, 0.0f, 0.0f, 0.0f)
+        color = 0u,
+        intensity = 0.0f,
+        cast_shadows = 0.0f
     )
 
     var found = false
@@ -81,8 +88,9 @@ def get_directional_light() : DirectionalLightC? {
         let unit = authored_len > 1.0e-6f ? authored / authored_len : float3(0.0f, 0.0f, 1.0f)
         let dir = quat_mul_vec(rotation, unit)
         directional_lightC.direction = float4(dir.x, dir.y, dir.z, 1.0f)
-        directional_lightC.color_intensity = float4(light.color.x, light.color.y, light.color.z, light.intensity)
-        directional_lightC.params = float4(light.cast_shadows ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f)
+        directional_lightC.color = unsafe(reinterpret<uint>(light.color))
+        directional_lightC.intensity = light.intensity
+        directional_lightC.cast_shadows = light.cast_shadows ? 1.0f : 0.0f
     }
 
     return unsafe(addr(directional_lightC))

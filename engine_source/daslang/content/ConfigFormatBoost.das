@@ -404,6 +404,12 @@ def public parse_config_annotation(name : string; annotation : array<tuple<name 
     return <- fieldState
 }
 
+[generic, template(ent), unused_argument(ent)]
+def from_CF(v : StructField const explicit?; ent : ubyte3; defV : ubyte3 = ubyte3(0)) => v != null && v.value is _ubyte3 ? (v.value as _ubyte3) : defV
+
+[generic, template(ent), unused_argument(ent)]
+def from_CF(v : StructField const explicit?; ent : ubyte4; defV : ubyte4 = ubyte4(0)) => v != null && v.value is _ubyte4 ? (v.value as _ubyte4) : defV
+
 [unused_argument(anything)]
 def from_CF(v : StructField const explicit?; anything : auto(TT)) {
     static_if (typeinfo is_dim(anything)) {
@@ -507,6 +513,8 @@ def CF(v : uint64) : StructField? => new StructField(typeName = "u64", value <- 
 def CF(v : uint) : StructField? => new StructField(typeName = "u32", value <- ConfigValue(_uint = v))
 def CF(v : uint16) : StructField? => new StructField(typeName = "u16", value <- ConfigValue(_uint16 = v))
 def CF(v : uint8) : StructField? => new StructField(typeName = "u8", value <- ConfigValue(_uint8 = v))
+def CF(v : ubyte3) : StructField? => new StructField(typeName = "u8x3", value <- ConfigValue(_ubyte3 = v))
+def CF(v : ubyte4) : StructField? => new StructField(typeName = "u8x4", value <- ConfigValue(_ubyte4 = v))
 def CF(v : bool) : StructField? => new StructField(typeName = "bool", value <- ConfigValue(_bool = v))
 def CF(v : float3x3) : StructField? => new StructField(typeName = "f32m3x3", value <- ConfigValue(_float3x3 = v))
 def CF(v : float3x4) : StructField? => new StructField(typeName = "f32m3x4", value <- ConfigValue(_float3x4 = v))

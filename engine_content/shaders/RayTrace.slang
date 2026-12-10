@@ -7,8 +7,11 @@
 // Materials come from the standard material UBO (`albedo_color`, `roughness`, `metallic`,
 // `transmission`, `ior`), so the coefficients are edited in the material Inspector.
 
+import engine.color;
 import engine.common;
 import engine.geometry;
+import engine.lighting;
+import engine.sky;
 
 // Full-screen pass, not a mesh material.
 public static const uint MESH_ATTRIBUTES = 0xFFFFFFFEu;
@@ -19,7 +22,7 @@ RaytracingAccelerationStructure tlas;
 // Mirrors TraceMaterial in RayTracePass.cpp.
 public struct TraceMaterial
 {
-    public float4 albedo;
+    public uint   color;        // packed sRGB RGBA8, see engine/color.slang
     public float  roughness;
     public float  metallic;
     public float  ior;
@@ -54,10 +57,8 @@ public struct TraceScene
     public float    _pad0;
     public float3   sunDirection;   // points from the surface toward the light
     public float    _pad1;
-    public float3   sunColor;
+    public uint     sunColor;       // packed sRGB RGBA8
     public float    sunIntensity;
-    public float3   ambient;
-    public float    _pad2;
     public float    screenWidth;
     public float    screenHeight;
     public uint     samples;
@@ -222,57 +223,11 @@ bool Occluded(float3 origin, float3 direction)
 // SHADING
 // ============================================================================
 
-static const float PI_VALUE      = 3.14159265358979;
-static const float MIN_ROUGHNESS = 0.045;   // same floor as Standard.slang
-static const float DIELECTRIC_F0 = 0.04;
-
-float distributionGGX(float NdotH, float rough)
+//! Radiance an escaping ray sees: the shared sky gradient plus the sun's halo. The visible
+//! disc belongs to the sky pass; a reflection only needs the glow.
+float3 SkyRadiance(float3 direction, float3 toLight, float3 sunRadiance)
 {
-    float a  = rough * rough;
-    float a2 = a * a;
-    float d  = NdotH * NdotH * (a2 - 1.0) + 1.0;
-    return a2 / max(PI_VALUE * d * d, 1e-7);
-}
-
-float geometrySchlickGGX(float NdotX, float k)
-{
-    return NdotX / (NdotX * (1.0 - k) + k);
-}
-
-float geometrySmith(float NdotV, float NdotL, float rough)
-{
-    float r = rough + 1.0;
-    float k = (r * r) / 8.0;
-    return geometrySchlickGGX(NdotV, k) * geometrySchlickGGX(NdotL, k);
-}
-
-float3 fresnelSchlick(float cosTheta, float3 f0)
-{
-    float t = 1.0 - cosTheta;
-    float t2 = t * t;
-    return f0 + (1.0 - f0) * (t2 * t2 * t);
-}
-
-// Fresnel with roughness for the environment/ambient term: a rough surface does not mirror
-// its rim, so the grazing boost fades with roughness.
-float3 fresnelSchlickRoughness(float cosTheta, float3 f0, float rough)
-{
-    float t = 1.0 - cosTheta;
-    float t2 = t * t;
-    return f0 + (max(float3(1.0 - rough), f0) - f0) * (t2 * t2 * t);
-}
-
-float3 SkyRadiance(float3 direction)
-{
-    float up = saturate(direction.z);
-    float3 sky = lerp(float3(0.62, 0.73, 0.88), float3(0.10, 0.28, 0.66), pow(up, 0.45));
-    if (direction.z < 0.0)
-        sky = lerp(sky, float3(0.16, 0.15, 0.14), saturate(-direction.z * 5.0));
-
-    float cosAngle = dot(direction, pc.scene->sunDirection);
-    sky += pc.scene->sunColor * pc.scene->sunIntensity *
-           (smoothstep(0.9995, 0.9998, cosAngle) * 2.0 + pow(saturate(cosAngle), 96.0) * 0.3);
-    return sky;
+    return SkyGradient(direction) + SkyGlow(direction, toLight, sunRadiance);
 }
 
 float3 TracePath(float3 origin, float3 direction, inout uint state)
@@ -280,92 +235,76 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
     float3 radiance = float3(0.0, 0.0, 0.0);
     float3 throughput = float3(1.0, 1.0, 1.0);
 
+    const float3 L = pc.scene->sunDirection;
+    const float3 sunRadiance = UnpackColorRgb(pc.scene->sunColor) * pc.scene->sunIntensity;
+
     for (uint bounce = 0u; bounce < pc.scene->maxBounces; ++bounce)
     {
         Hit hit = Trace(origin, direction);
         if (!hit.hit)
         {
-            radiance += throughput * SkyRadiance(direction);
+            radiance += throughput * SkyRadiance(direction, L, sunRadiance);
             break;
         }
 
         TraceMaterial material = pc.scene->materials[pc.scene->instances[hit.instance].material];
-        float3 albedo = material.albedo.rgb;
+
         // The mesh normal points out of the surface (the TLAS culls no faces), and its
         // orientation tells whether the ray enters or leaves a refractive medium. Shading uses
         // the flipped one; refraction must use the geometric side, otherwise a glass ray keeps
         // "entering" forever and never bends on the way out.
-        bool front = dot(hit.normal, direction) < 0.0;
+        bool   front  = dot(hit.normal, direction) < 0.0;
         float3 normal = front ? hit.normal : -hit.normal;
+        float3 V      = -direction;
 
-        // The same Cook-Torrance terms Standard.slang uses for its direct lights: a diffuse
-        // lobe that disappears where the specular one takes the energy, and a GGX highlight.
-        // Without the highlight a polished surface in the sun is just bright diffuse, which is
-        // why the shadowed part (reflection only) used to look more "mirror" than the lit one.
-        float3 V = -direction;
-        float NdotV = max(dot(normal, V), 1e-4);
-        float rough = clamp(material.roughness, MIN_ROUGHNESS, 1.0);
-        float metal = saturate(material.metallic);
-        float transmission = saturate(material.transmission);
-        float3 f0 = lerp(float3(DIELECTRIC_F0), albedo, metal);
-        bool transmissive = transmission > 0.001 && material.ior > 1.0;
+        Surface surface = MakeSurface(UnpackColorRgb(material.color), material.roughness, material.metallic,
+                                      material.transmission, material.ior);
 
-        // Direct sun with a hard shadow ray. `sunDirection` already points from the surface
-        // toward the light (the same convention Standard.slang uses), so it is L itself.
-        float3 L = pc.scene->sunDirection;
-        float NdotL = max(dot(normal, L), 0.0);
-        if (NdotL > 0.0)
-        {
-            bool blocked = pc.scene->sunShadows != 0u &&
-                           Occluded(hit.position + normal * 1.0e-3, L);
-            if (!blocked)
-            {
-                float3 H = normalize(V + L);
-                float NdotH = saturate(dot(normal, H));
-                float VdotH = saturate(dot(V, H));
-                float3 F = fresnelSchlick(VdotH, f0);
-                float3 specular = distributionGGX(NdotH, rough) * geometrySmith(NdotV, NdotL, rough) * F /
-                                  max(4.0 * NdotV * NdotL, 1e-4);
-                // Metal reflects only, glass passes the diffuse part through instead of scattering it.
-                float3 kD = (1.0 - F) * (1.0 - metal) * (1.0 - transmission);
-                float3 radiance_sun = pc.scene->sunColor * pc.scene->sunIntensity;
-                radiance += throughput * radiance_sun * NdotL * (kD * albedo / PI_VALUE + specular);
-            }
-        }
+        // Direct sun with a hard shadow ray, through the same BRDF the raster path uses.
+        // `sunDirection` already points from the surface toward the light, so it is L itself.
+        float shadow = 1.0;
+        if (dot(normal, L) > 0.0 && pc.scene->sunShadows != 0u &&
+            Occluded(hit.position + normal * 1.0e-3, L))
+            shadow = 0.0;
+        radiance += throughput * EvaluateDirect(surface, normal, V, L, sunRadiance, shadow);
 
-        // Ambient follows the same split; the specular half is the traced reflection below
-        // rather than the raster shader's pseudo-IBL, so it is not added twice.
-        float3 f_amb = fresnelSchlickRoughness(NdotV, f0, rough);
-        float3 kD_amb = (1.0 - f_amb) * (1.0 - metal) * (1.0 - transmission);
-        radiance += throughput * albedo * pc.scene->ambient * kD_amb;
+        // Diffuse sky light. The specular half is the traced reflection below, not a separate
+        // term, so it is not added twice.
+        radiance += throughput * AmbientDiffuse(surface, normal, V, SkyAmbient(normal));
 
         float3 reflected = reflect(direction, normal);
-        if (rough > 0.02)
-            reflected = normalize(reflected + randUnitVector(state) * rough * 0.5);
+        // The blur cone follows the authored roughness squared (the GGX alpha), not the clamped
+        // one: the clamp only keeps the sun highlight above a pixel, and treating it as a real
+        // roughness smeared a mirror (0.02 became 0.045 -> a noisy reflection at 4 samples).
+        float blur = material.roughness * material.roughness;
+        if (blur > 0.0)
+            reflected = normalize(reflected + randUnitVector(state) * blur);
         if (dot(reflected, normal) < 0.0)
             reflected = normalize(reflected - 2.0 * dot(reflected, normal) * normal);
 
-        if (transmissive)
+        float3 f_amb = FresnelSchlickRoughness(max(dot(normal, V), 1e-4), surface.f0, surface.roughness);
+
+        if (surface.transmissive)
         {
             // Glass reflects the environment at the Fresnel rate and passes the rest through,
             // so a sheet in the sun keeps a sheen instead of turning into white plastic. An
             // inside hit sees no sky, so only the entering surface adds the reflection.
             if (front)
-                radiance += throughput * f_amb * SkyRadiance(reflected);
+                radiance += throughput * f_amb * SkyRadiance(reflected, L, sunRadiance);
 
-            float eta = front ? (1.0 / material.ior) : material.ior;
+            float eta = front ? (1.0 / surface.ior) : surface.ior;
             float cosI = max(dot(-direction, normal), 1e-4);
             float k = 1.0 - eta * eta * (1.0 - cosI * cosI);
             if (k < 0.0)
             {
                 // Total internal reflection: the refracted branch collapses to a mirror.
                 direction = reflected;
-                throughput *= albedo;
+                throughput *= surface.albedo;
             }
             else
             {
                 direction = normalize(eta * direction + (eta * cosI - sqrt(k)) * normal);
-                throughput *= transmission * (1.0 - f_amb) * albedo;
+                throughput *= surface.transmission * (1.0 - f_amb) * surface.albedo;
             }
             origin = hit.position - normal * 1.0e-3;
         }

@@ -50,6 +50,8 @@ variant ConfigValue {
     _uint2    : uint2                        //! u32x2
     _uint3    : uint3                        //! u32x3
     _uint4    : uint4                        //! u32x4
+    _ubyte3   : ubyte3                       //! u8x3 (base type ubyte3)
+    _ubyte4   : ubyte4                       //! u8x4 (base type ubyte4)
     _float3x3 : float3x3                     //! f32m3x3
     _float3x4 : float3x4                     //! f32m3x4
     _float4x4 : float4x4                     //! f32m4x4
@@ -363,6 +365,21 @@ def private parse_value_by_type(var reader : ConfigReader; typeName : string; va
         return new StructField(typeName = typeName, value <- ConfigValue(_uint4 = v))
     }
 
+    if (typeName == "u8x3" || typeName == "u8x4") {
+        if (!expect_symbol(reader, '[', error)) return null
+        var v : ubyte4
+        let count = typeName == "u8x3" ? 3 : 4
+        for (i in range(count)) {
+            let num_str = read_number_token(reader, error)
+            if (!empty(error)) return null
+            v[i] = uint8(uint(num_str))
+        }
+        if (!expect_symbol(reader, ']', error)) return null
+
+        if (typeName == "u8x3") return new StructField(typeName = typeName, value <- ConfigValue(_ubyte3 = v.xyz))
+        return new StructField(typeName = typeName, value <- ConfigValue(_ubyte4 = v))
+    }
+
     // 3. Матрицы
     if (typeName == "f32m3x3") {
         if (!expect_symbol(reader, '[', error)) return null
@@ -656,6 +673,12 @@ def private write_field(var writer : StringBuilderWriter; field : StructField?; 
     } elif (val is _uint4) {
         let v = val as _uint4
         write(writer, "[{v.x} {v.y} {v.z} {v.w}]")
+    } elif (val is _ubyte3) {
+        let v = val as _ubyte3
+        write(writer, "[{int(v.x)} {int(v.y)} {int(v.z)}]")
+    } elif (val is _ubyte4) {
+        let v = val as _ubyte4
+        write(writer, "[{int(v.x)} {int(v.y)} {int(v.z)} {int(v.w)}]")
     } elif (val is _float3x3) {
         let m = val as _float3x3
         write(writer, "[{m[0].x} {m[0].y} {m[0].z} {m[1].x} {m[1].y} {m[1].z} {m[2].x} {m[2].y} {m[2].z}]")

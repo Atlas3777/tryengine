@@ -239,6 +239,8 @@ const char* ParamTypeToString(ShaderParamType type) {
             return "Mat3";
         case ShaderParamType::Mat4:
             return "Mat4";
+        case ShaderParamType::Color:
+            return "Color";
     }
 }
 
@@ -386,6 +388,61 @@ ShaderParamType MapSlangType(slang::TypeReflection* type) {
     return ShaderParamType::Float;
 }
 
+//! Applies the material-field attributes to a reflected parameter.
+//!
+//! `[color]` and `[range(min, max)]` are user attributes declared by `engine.common`: Slang
+//! only resolves attribute names inside the module that declares them, and an imported
+//! module's declarations are visible to the importer, so a material shader writes `[color]`
+//! after importing `engine.common`. An attribute carried by something other than a 4-byte
+//! integer or a scalar is a shader authoring mistake, and the import reports it instead of
+//! silently drawing the wrong widget.
+bool ApplyFieldAttributes(slang::VariableLayoutReflection* field, ShaderReflectedParam& param,
+                          const char* binding_name) {
+    slang::VariableReflection* variable = field->getVariable();
+    if (!variable)
+        return true;
+
+    for (uint32_t i = 0; i < variable->getUserAttributeCount(); ++i) {
+        slang::Attribute* attribute = variable->getUserAttributeByIndex(i);
+        if (!attribute)
+            continue;
+        const char* name = attribute->getName();
+        if (!name)
+            continue;
+
+        if (eastl::string_view(name) == "color") {
+            if (param.type != ShaderParamType::Int || param.size != 4) {
+                LogWarn(LogCategory::Importer, "Slang: '[color]' on '{}.{}' needs a uint field (4 bytes), got {} bytes",
+                        binding_name, param.name.c_str(), param.size);
+                continue;
+            }
+            param.type = ShaderParamType::Color;
+            param.is_color = true;
+            continue;
+        }
+
+        if (eastl::string_view(name) == "range") {
+            float min_value = 0.0f;
+            float max_value = 0.0f;
+            if (attribute->getArgumentCount() != 2 || SLANG_FAILED(attribute->getArgumentValueFloat(0, &min_value)) ||
+                SLANG_FAILED(attribute->getArgumentValueFloat(1, &max_value))) {
+                LogWarn(LogCategory::Importer, "Slang: '[range]' on '{}.{}' expects two numbers", binding_name,
+                        param.name.c_str());
+                continue;
+            }
+            if (param.type != ShaderParamType::Float && param.type != ShaderParamType::Int) {
+                LogWarn(LogCategory::Importer, "Slang: '[range]' on '{}.{}' needs a float or int field", binding_name,
+                        param.name.c_str());
+                continue;
+            }
+            param.has_range = true;
+            param.range_min = min_value;
+            param.range_max = max_value;
+        }
+    }
+    return true;
+}
+
 ShaderReflectionData ExtractReflection(slang::ProgramLayout* layout) {
     ShaderReflectionData out_reflection{};
     if (!layout)
@@ -427,6 +484,7 @@ ShaderReflectionData ExtractReflection(slang::ProgramLayout* layout) {
                     param.offset = static_cast<uint32_t>(field_var->getOffset(SLANG_PARAMETER_CATEGORY_UNIFORM));
                     param.size = static_cast<uint32_t>(field_type_layout->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM));
                     param.type = MapSlangType(field_type_layout->getType());
+                    ApplyFieldAttributes(field_var, param, binding.name.c_str());
 
                     binding.params.push_back(std::move(param));
                 }
@@ -468,8 +526,13 @@ void DumpStageSection(eastl::string& out, const char* stage_title, const ShaderR
         if (!binding.params.empty()) {
             out.append("  - Members:\n");
             for (const auto& param : binding.params) {
-                format_append(out, "      * \"{}\" | Offset: {} | Size: {} | Type: {}\n", param.name.c_str(),
+                format_append(out, "      * \"{}\" | Offset: {} | Size: {} | Type: {}", param.name.c_str(),
                               param.offset, param.size, ParamTypeToString(param.type));
+                if (param.is_color)
+                    format_append(out, " | Color");
+                if (param.has_range)
+                    format_append(out, " | Range: {}..{}", param.range_min, param.range_max);
+                format_append(out, "\n");
             }
         }
         out.append("--------------------------------------------------------\n");

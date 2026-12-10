@@ -157,7 +157,11 @@
 - Схема полей структуры приходит из `apply` (`CollectInspectFields` из
   `tryengine/Serializable`); её регистрирует `%ecs` (`tryengine/EcsMacro`) для каждого
   не-hidden структурного компонента, вместе с аннотациями полей. Инспектор понимает
-  `@hide`, `@min`, `@max`, `@speed`, `@readonly` и `@asset = "kind:ext"`.
+  `@hide`, `@min`, `@max`, `@speed`, `@readonly`, `@color` и `@asset = "kind:ext"`.
+- `@color` над `ubyte4`/`ubyte3` рисует `ColorEdit4/3` вместо четырёх слайдеров; значение
+  остаётся четырьмя байтами в компоненте (`PointLight.color`/`DirectionalLight.color`).
+  Это та же упаковка, что у материала и GPU-записей: shader декодирует sRGB
+  (`engine/color.slang`), а C++-сторона пакует при переносе в UBO/BDA.
 - Asset picker задаётся аннотацией самого поля, а не типом значения:
   `@asset = "data:mat"` над обычным `string`. `kind` — домен хранения
   (`engine`/`game`/`content`/`data`/`engine_shaders`/`game_shaders`/`editor`), а не подпапка;

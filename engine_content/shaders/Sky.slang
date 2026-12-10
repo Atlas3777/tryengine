@@ -6,7 +6,9 @@
 // depth, so every pixel that already holds geometry fails the test and the sky only reaches
 // the background. Nothing here is a mesh material.
 
+import engine.color;
 import engine.common;
+import engine.sky;
 
 // Fullscreen pass, not a mesh material.
 public static const uint MESH_ATTRIBUTES = 0xFFFFFFFEu;
@@ -44,16 +46,8 @@ struct FSOutput
     float  depth : SV_Depth;
 };
 
-// Zenith and horizon of a clear day. The ground colour only shows through when no geometry
-// covers the lower half of the view, which is what an empty level looks like.
-static const float3 ZENITH_COLOR  = float3(0.10f, 0.28f, 0.66f);
-static const float3 HORIZON_COLOR = float3(0.62f, 0.73f, 0.88f);
-static const float3 GROUND_COLOR  = float3(0.16f, 0.15f, 0.14f);
-
-// Angular radii of the sun's disc: the inner one is the visible disc, the outer one feathers
-// its edge.
-static const float SUN_INNER_ANGLE = 0.008f;
-static const float SUN_OUTER_ANGLE = 0.022f;
+// The gradient constants and the sun disc come from engine.sky: the standard material takes
+// the same model as ambient light and the ray tracer evaluates it for escaping rays.
 
 [shader("vertex")]
 VSOutput vsMain(uint vertexID : SV_VertexID)
@@ -77,30 +71,15 @@ FSOutput fsMain(float4 position : SV_Position)
     float3 origin = pc.camera->position;
     float3 direction = normalize(farWorld.xyz / farWorld.w - origin);
 
-    // Gradient: the zenith is deepest, the horizon is pale, and the transition is compressed
-    // near the horizon the way the atmosphere does it.
-    float up = saturate(direction.z);
-    float3 sky = lerp(HORIZON_COLOR, ZENITH_COLOR, pow(up, 0.45f));
+    // Gradient plus the visible disc; the halo keeps the disc from looking pasted on.
+    float3 sky = SkyGradient(direction);
 
-    // The lower hemisphere is a haze that darkens toward the ground.
-    if (direction.z < 0.0f)
-        sky = lerp(HORIZON_COLOR, GROUND_COLOR, saturate(-direction.z * 5.0f));
-
-    // The sun. `direction.xyz` points toward the light; without a directional light the disc
-    // is simply not drawn.
+    // `direction.xyz` points toward the light; without a directional light the disc is simply
+    // not drawn.
     if (pc.sun->direction.w > 0.5f) {
         float3 toLight = normalize(pc.sun->direction.xyz);
-        float  cosAngle = dot(direction, toLight);
-
-        // smoothstep on a decreasing cos: the outer angle gives the smaller cosine, so it is
-        // edge0 and the soft core stays at the centre.
-        float disc = smoothstep(cos(SUN_OUTER_ANGLE), cos(SUN_INNER_ANGLE), cosAngle);
-        // A wide halo, so the disc does not look pasted on.
-        float halo = pow(saturate(cosAngle), 96.0f);
-
-        float  intensity = saturate(pc.sun->colorIntensity.w);
-        float3 radiance = pc.sun->colorIntensity.rgb * intensity;
-        sky += radiance * (disc * 2.0f + halo * 0.3f);
+        float3 radiance = UnpackColorRgb(pc.sun->color) * saturate(pc.sun->intensity);
+        sky += SkyDisc(direction, toLight, radiance) + SkyGlow(direction, toLight, radiance);
     }
 
     output.color = float4(sky, 1.0f);

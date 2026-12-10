@@ -111,9 +111,14 @@ struct Camera {
 
 [Component]
 struct PointLight {
-    color     : float3 = float3(1.0f, 1.0f, 1.0f)
+    //! Packed sRGB RGBA8: four bytes, no padding, and the GPU reads the same word. `@color`
+    //! tells the Inspector to draw a picker instead of four channel sliders.
+    @color
+    color     : ubyte4 = ubyte4(255, 255, 255, 255)
+    //! Inverse-square falloff, so the number is "intensity at one metre": the old linear
+    //! falloff at 1.0 is about 10 with a 10 m radius.
     @min = 0.0
-    intensity : float = 1.0f
+    intensity : float = 10.0f
     @min = 0.0
     radius    : float = 10.0f
 }
@@ -127,7 +132,8 @@ struct DirectionalLight {
     // Towards the light, not the direction the light travels. Normalised, then rotated by the
     // entity's world rotation.
     direction : float3 = float3(0.5f, 0.35f, 0.8f)
-    color     : float3 = float3(1.0f, 0.97f, 0.92f)
+    @color
+    color     : ubyte4 = ubyte4(255, 247, 235, 255)
     @min = 0.0
     intensity : float = 3.0f
     // Ray-query shadow rays from the visible surface toward the light.

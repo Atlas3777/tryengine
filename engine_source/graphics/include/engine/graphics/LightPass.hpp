@@ -1,6 +1,7 @@
 #pragma once
 
 #include <EASTL/vector.h>
+#include <cstddef>
 #include <daScript/daScript.h>
 
 #include "engine/core/Engine.hpp"
@@ -10,10 +11,16 @@
 
 namespace tryengine::graphics {
 
-struct alignas(16) PointLightGPU {
-    das::float4 position_radius;  // xyz = position, w = radius
-    das::float4 color_intensity;  // rgb = color,    w = intensity
+struct PointLightGPU {
+    das::float4 position_radius;   // xyz = position, w = radius
+    uint32_t color = 0xFFFFFFFFu;  // packed sRGB RGBA8
+    float intensity = 0.0f;
 };
+
+// The lights live in a BDA array, so the C++ stride must equal Slang's natural struct size
+// (24), not a padded 32.
+static_assert(sizeof(PointLightGPU) == 24, "PointLightGPU must match PointLight");
+static_assert(offsetof(PointLightGPU, color) == 16, "PointLight.color offset");
 
 struct LightPass {
     RGResourceHandle buffer;
@@ -40,8 +47,9 @@ inline DirectionalLightGPU CollectDirectionalLight(core::Engine& engine) {
     if (!result.has_value() || *result == nullptr) {
         DirectionalLightGPU none{};
         none.direction = das::float4(0.0f, 0.0f, 0.0f, 0.0f);
-        none.color_intensity = das::float4(0.0f, 0.0f, 0.0f, 0.0f);
-        none.params = das::float4(0.0f, 0.0f, 0.0f, 0.0f);
+        none.color = 0u;
+        none.intensity = 0.0f;
+        none.cast_shadows = 0.0f;
         return none;
     }
     return **result;

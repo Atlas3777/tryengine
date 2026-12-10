@@ -134,7 +134,7 @@ nodes: Node[] = [
 		components: Component[] = [
 			DirectionalLight = {
 				direction: f32x3 = [0.5 0.35 0.8]
-				color: f32x3 = [1 0.97 0.92]
+				color: u8x4 = [255 247 235 255]
 				intensity: f32 = 3
 				cast_shadows: bool = true
 			}

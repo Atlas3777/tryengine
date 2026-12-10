@@ -280,11 +280,13 @@ def private AddComponent(target_eid : EntityId) {
 //   @readonly        - the value is shown as text, not editable;
 //   @asset = "kind:ext" - the field is drawn by the asset picker: a string holds a path,
 //                        a uint64 holds an asset uid (see tryengine/content/AssetKind and
-//                        tryeditor/panels/assets/AssetPicker).
+//                        tryeditor/panels/assets/AssetPicker);
+//   @color           - a packed ubyte4/ubyte3 is drawn as a colour picker instead of sliders.
 // ---------------------------------------------------------------------
 struct FieldUi {
     hidden     : bool
     readonly   : bool
+    color      : bool
     asset      : AssetFieldInfo
     has_min    : bool
     has_max    : bool
@@ -321,6 +323,8 @@ def private parse_field_ui(annotations : array<tuple<name : string; data : RttiV
     for (ann in annotations) {
         if (ann.name == "hide") {
             ui.hidden = ann.data is tBool ? (ann.data as tBool) : true
+        } elif (ann.name == "color") {
+            ui.color = true
         } elif (ann.name == "readonly") {
             ui.readonly = ann.data is tBool ? (ann.data as tBool) : true
         } elif (ann.name == "speed") {
@@ -562,6 +566,12 @@ def private draw_asset_field(ptr : void?; type_name : string; display_name : str
     }
 }
 
+//! 0..1 picker channel to one stored byte, rounded so the picked colour round-trips.
+def private PackColorByte(value : float) : int {
+    let v = value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value)
+    return int(v * 255.0f + 0.5f)
+}
+
 //! One field widget by its daslang type name (taken from the apply schema).
 def private draw_leaf(ptr : void?; type_name : string; display_name : string; id_key : string; ui : FieldUi) {
     if (ui.asset.has) {
@@ -575,6 +585,24 @@ def private draw_leaf(ptr : void?; type_name : string; display_name : string; id
 
     if (ui.readonly) {
         text("{display_name}: {value_text(ptr, type_name)}")
+    } elif (ui.color && (type_name == "ubyte4" || type_name == "ubyte3")) {
+        unsafe {
+            if (type_name == "ubyte4") {
+                var bytes = reinterpret<ubyte4?>(ptr)
+                let current = *bytes
+                var v = float4(float(current.x), float(current.y), float(current.z), float(current.w)) * (1.0f / 255.0f)
+                if (edit_color_edit4(addr(v), (id = "color4", text = display_name))) {
+                    *bytes = ubyte4(PackColorByte(v.x), PackColorByte(v.y), PackColorByte(v.z), PackColorByte(v.w))
+                }
+            } else {
+                var bytes = reinterpret<ubyte3?>(ptr)
+                let current = *bytes
+                var v = float3(float(current.x), float(current.y), float(current.z)) * (1.0f / 255.0f)
+                if (edit_color_edit3(addr(v), (id = "color3", text = display_name))) {
+                    *bytes = ubyte3(PackColorByte(v.x), PackColorByte(v.y), PackColorByte(v.z))
+                }
+            }
+        }
     } elif (ends_with(type_name, "?")) {
         text("{display_name}: pointer {type_name}")
     } elif (type_name == "float") {

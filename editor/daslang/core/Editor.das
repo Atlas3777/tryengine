@@ -77,7 +77,7 @@ def private OnSceneLoaded(name : string; path : string; empty : bool) {
         let light = Spawn()
         EcsSet(light, Name(value = "Default Light"))
         ApplyEntityTransform(light, float3(3.0f, -4.0f, 4.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
-        EcsSet(light, PointLight(color = float3(1.0f, 0.96f, 0.9f), intensity = 1.5f, radius = 20.0f))
+        EcsSet(light, PointLight(color = ubyte4(255, 245, 230, 255), intensity = 15.0f, radius = 20.0f))
     }
 }
 

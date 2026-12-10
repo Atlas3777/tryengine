@@ -22,7 +22,7 @@ nodes: Node[] = [
 		components: Component[] = [
 			DirectionalLight = {
 				cast_shadows: bool = true
-				color: f32x3 = [1 0.97 0.92]
+				color: u8x4 = [255 247 235 255]
 				direction: f32x3 = [0.5 0.35 0.8]
 				intensity: f32 = 3
 			}
@@ -39,7 +39,7 @@ nodes: Node[] = [
 	{
 		components: Component[] = [
 			PointLight = {
-				color: f32x3 = [1 0.96 0.9]
+				color: u8x4 = [255 245 230 255]
 				intensity: f32 = 1.5
 				radius: f32 = 20
 			}

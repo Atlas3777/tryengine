@@ -1,7 +1,7 @@
 name: string = "Mirror"
 shader: u64 = 13732156250205846749
 params: Params = {
-	albedo_color: f32x4 = [0.92 0.93 0.95 1]
+	albedo_color: u8x4 = [246 247 249 255]
 	roughness: f32 = 0.02
 	metallic: f32 = 1
 	transmission: f32 = 0

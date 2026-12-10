@@ -56,6 +56,13 @@ struct MaterialParam {
     binding    : uint
     offset     : uint
     size       : uint
+    //! `[color]` on the shader field: a u8x4 (or u8x3) parameter is drawn as a colour picker.
+    color      : bool
+    //! `[range(min, max)]` on the shader field: authoring bounds for a float/int widget.
+    has_min    : bool
+    has_max    : bool
+    min_value  : float
+    max_value  : float
 }
 
 var private g_tex_pick : table<string; ClickState>
@@ -139,6 +146,15 @@ def private GetUInt64(obj : table<string; StructField?> const; key : string; fal
     let field : StructField const? = GetFieldConst(obj, key)
     if (field != null && field.value is _uint64) {
         return field.value as _uint64
+    }
+    return fallback
+}
+
+def private GetFloat(obj : table<string; StructField?> const; key : string; fallback : float) : float {
+    let field : StructField const? = GetFieldConst(obj, key)
+    if (field != null) {
+        if (field.value is _float) { return field.value as _float }
+        if (field.value is _double) { return float(field.value as _double) }
     }
     return fallback
 }
@@ -261,6 +277,11 @@ def private ParseSchemaText(text : string; var out : array<MaterialParam>; var a
         p.binding = GetUInt(item, "binding", 0u)
         p.offset = GetUInt(item, "offset", 0u)
         p.size = GetUInt(item, "size", 0u)
+        p.color = GetUInt(item, "color", 0u) != 0u
+        p.has_min = GetField(item, "min") != null
+        p.has_max = GetField(item, "max") != null
+        p.min_value = GetFloat(item, "min", 0.0f)
+        p.max_value = GetFloat(item, "max", 0.0f)
         if (!p.name.empty()) {
             out |> push(p)
         }
@@ -308,6 +329,12 @@ def private NewValue(type_name : string) : ConfigValue {
         return <- ConfigValue(_uint3 = uint3(0u))
     } elif (type_name == "u32x4") {
         return <- ConfigValue(_uint4 = uint4(0u))
+    } elif (type_name == "u8x3") {
+        return <- ConfigValue(_ubyte3 = ubyte3(255, 255, 255))
+    } elif (type_name == "u8x4") {
+        // A colour starts opaque white: that is what an unset tint means for both a material
+        // albedo and a light colour.
+        return <- ConfigValue(_ubyte4 = ubyte4(255, 255, 255, 255))
     } elif (type_name == "f32m3x3") {
         return <- ConfigValue(_float3x3 = float3x3())
     } elif (type_name == "f32m3x4") {
@@ -386,6 +413,9 @@ def private ApplyParamLive(p : MaterialParam; var value : ConfigValue) {
             applied = ApplyMaterialParamI32X3(material_guid, p.name, value as _int3)
         } elif (value is _int4) {
             applied = ApplyMaterialParamI32X4(material_guid, p.name, value as _int4)
+        } elif (value is _ubyte4) {
+            var bytes = value as _ubyte4
+            applied = ApplyMaterialParamU8X4(material_guid, p.name, unsafe(reinterpret<uint>(bytes)))
         }
     }
     if (!applied) {
@@ -445,6 +475,12 @@ def private SetParam(p : MaterialParam; var value : ConfigValue) {
 // Отрисовка
 // ---------------------------------------------------------------------------
 
+//! 0..1 widget channel to one stored byte, with rounding so a picker value round-trips.
+def private PackChannel(value : float) : int {
+    let v = value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value)
+    return int(v * 255.0f + 0.5f)
+}
+
 def private DrawParam(p : MaterialParam) {
     EnsureParam(p)
     let field = GetParamField(p)
@@ -473,8 +509,19 @@ def private DrawParam(p : MaterialParam) {
             var v = 0.0f
             if (field.value is _float) { v = field.value as _float }
             var changed = false
-            unsafe { changed = edit_drag_scalar(addr(v), (id = "f32", text = title, speed = 0.01f)) }
-            if (changed) { SetParam(p, ConfigValue(_float = v)) }
+            if (p.has_min && p.has_max) {
+                var lo = p.min_value
+                var hi = p.max_value
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "f32", text = title, speed = 0.01f, v_min = lo, v_max = hi)) }
+            } else {
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "f32", text = title, speed = 0.01f)) }
+            }
+            if (changed) {
+                // Ctrl+Click input bypasses the widget bounds, so a typed value is clamped here.
+                if (p.has_min && v < p.min_value) { v = p.min_value }
+                if (p.has_max && v > p.max_value) { v = p.max_value }
+                SetParam(p, ConfigValue(_float = v))
+            }
 
         } elif (p.value_type == "i32") {
             var v = 0
@@ -524,6 +571,26 @@ def private DrawParam(p : MaterialParam) {
             var changed = false
             unsafe { changed = edit_drag_float4(addr(v), (id = "f32x4", text = title, speed = 0.01f)) }
             if (changed) { SetParam(p, ConfigValue(_float4 = v)) }
+
+        } elif (p.value_type == "u8x4" && p.color) {
+            var bytes = ubyte4(255, 255, 255, 255)
+            if (field.value is _ubyte4) { bytes = field.value as _ubyte4 }
+            var v = float4(float(bytes.x), float(bytes.y), float(bytes.z), float(bytes.w)) * (1.0f / 255.0f)
+            var changed = false
+            unsafe { changed = edit_color_edit4(addr(v), (id = "u8x4", text = title)) }
+            if (changed) {
+                SetParam(p, ConfigValue(_ubyte4 = ubyte4(PackChannel(v.x), PackChannel(v.y), PackChannel(v.z), PackChannel(v.w))))
+            }
+
+        } elif (p.value_type == "u8x3" && p.color) {
+            var bytes = ubyte3(255, 255, 255)
+            if (field.value is _ubyte3) { bytes = field.value as _ubyte3 }
+            var v = float3(float(bytes.x), float(bytes.y), float(bytes.z)) * (1.0f / 255.0f)
+            var changed = false
+            unsafe { changed = edit_color_edit3(addr(v), (id = "u8x3", text = title)) }
+            if (changed) {
+                SetParam(p, ConfigValue(_ubyte3 = ubyte3(PackChannel(v.x), PackChannel(v.y), PackChannel(v.z))))
+            }
 
         } elif (p.value_type == "i32x2") {
             var v = int2(0)
@@ -757,6 +824,14 @@ def private ValueToString(val : ConfigValue) : string {
     if (val is _int4) {
         let v = val as _int4
         return "{v.x} {v.y} {v.z} {v.w}"
+    }
+    if (val is _ubyte3) {
+        let v = val as _ubyte3
+        return "{int(v.x)} {int(v.y)} {int(v.z)}"
+    }
+    if (val is _ubyte4) {
+        let v = val as _ubyte4
+        return "{int(v.x)} {int(v.y)} {int(v.z)} {int(v.w)}"
     }
     return "<complex>"
 }

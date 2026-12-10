@@ -381,6 +381,10 @@ private:
             return ReadUIntVector<uint32_t, 3>(out);
         if (type_name == "u32x4")
             return ReadUIntVector<uint32_t, 4>(out);
+        if (type_name == "u8x3")
+            return ReadUIntVector<uint8_t, 3>(out);
+        if (type_name == "u8x4")
+            return ReadUIntVector<uint8_t, 4>(out);
         if (type_name == "f32m3x3")
             return ReadFloatVector<float, 9>(out);
         if (type_name == "f32m3x4")
@@ -687,7 +691,8 @@ void WriteValue(eastl::string& out, const ConfigValue& value, int depth) {
                                  eastl::is_same_v<T, ConfigInt4>) {
                 AppendIntegerArray(out, alternative);
             } else if constexpr (eastl::is_same_v<T, ConfigUInt2> || eastl::is_same_v<T, ConfigUInt3> ||
-                                 eastl::is_same_v<T, ConfigUInt4>) {
+                                 eastl::is_same_v<T, ConfigUInt4> || eastl::is_same_v<T, ConfigUByte3> ||
+                                 eastl::is_same_v<T, ConfigUByte4>) {
                 AppendIntegerArray(out, alternative);
             } else if constexpr (eastl::is_same_v<T, eastl::unique_ptr<ConfigObject>>) {
                 out.append("{\n");

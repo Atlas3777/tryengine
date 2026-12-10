@@ -16,13 +16,33 @@ public struct Camera
 
 // The scene's directional light (the sun). Declared here rather than in engine.opaque
 // because the sky shader has its own push-constant root and therefore cannot import
-// engine.opaque; both shaders read the same 48-byte block.
+// engine.opaque; both shaders read the same 28-byte block.
 //
 // `direction.xyz` points from the surface toward the light (the shading vector), and
 // `direction.w` is 1 when the scene has a sun. `params.x` is the shadow flag.
 public struct DirectionalLight
 {
-    public float4 direction;
-    public float4 colorIntensity;
-    public float4 params;
+    public float4 direction;    // xyz points toward the light, w = 1 when the scene has a sun
+    public uint   color;        // RGBA8, sRGB-encoded (see engine/color.slang)
+    public float  intensity;
+    public float  castShadows;  // 1 = the sun casts ray-query shadows
+};
+
+// Material-field attributes. The importer reads them from Slang reflection and the material
+// editor turns them into widgets; they never reach SPIR-V.
+//
+// Slang resolves a user attribute by name in the module that declares its type, so an
+// imported declaration is not enough — these two must be declared in the module that uses
+// them. They live here anyway because every material shader already imports
+// `engine.common`, and imports make an attribute visible one level deep: keep the names
+// lowercase (`colorAttribute`, not `ColorAttribute`), otherwise `[color]` is not resolved.
+[__AttributeUsage(_AttributeTargets.Var)]
+public struct colorAttribute {}
+
+//! `[range(min, max)]` on a float or int uniform: the editor shows a bounded widget.
+[__AttributeUsage(_AttributeTargets.Var)]
+public struct rangeAttribute
+{
+    public float min;
+    public float max;
 };

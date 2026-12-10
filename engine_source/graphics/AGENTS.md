@@ -31,7 +31,10 @@
 У `das::float4x4` `alignof == 4`, а не 16. Поэтому:
 
 - структуры, которые уходят в GPU, помечай `alignas(16)` явно (`GPUObjectData`,
-  `CameraGPU`, `PointLightGPU`, `FragmentDataGPU`);
+  `CameraGPU`, `FragmentDataGPU`). Исключение — записи, которые shader читает через
+  указатель в «natural» раскладке (`PointLightGPU`, `DirectionalLightGPU`, `TraceMaterial`):
+  у них `alignas(16)` добавил бы хвостовой padding и сдвинул stride, поэтому размер и
+  смещения держат `static_assert` (см. раздел «Свет»);
 - зеркала daslang-структур с `[cpp_layout]` проверяй `static_assert` по размеру: без
   явного `_pad` размер может не совпасть из-за хвостового выравнивания
   (пример — `DaslangDrawCall` = 96 байт);
@@ -94,6 +97,40 @@
 - Раскладка UBO берётся из рефлексии Slang; в `.mat` поле `type` — тип хранения
   (`u64` у текстур), а `kind` — `uniform` или `texture`. C++-сторона — `MaterialConfig`,
   редакторская — `editor/daslang/panels/assets/Material.das`.
+- **Цвет — это четыре байта, sRGB, в одном слове.** В UBO цвет объявлен как
+  `[color] uint albedo_color`, в `.mat` — `u8x4 = [r g b a]`, в компонентах — `ubyte4`,
+  в GPU-записях света — `uint32_t color`. `[color]` и `[range(min, max)]` объявлены в
+  `engine/common.slang` (`colorAttribute`/`rangeAttribute`, имена в нижнем регистре) и
+  попадают в рефлексию: `ShaderReflectedParam::is_color/has_range/range_min/range_max`
+  (Serializer v4), затем в схему материала как `color: u32` и `min`/`max: f32`. Редактор
+  рисует `ColorEdit4` и ограниченный слайдер; `ClampParam` в `MaterialLoader.hpp` под
+  `#ifndef NDEBUG` зажимает значение из файла и пишет warn. Slang ищет атрибут только в
+  том модуле, который его объявил, и видит импорт на один уровень: материальный шейдер
+  обязан `import engine.common;` сам (иначе `[color]` — «unknown attribute»).
+- Декод цвета — `engine/color.slang` (`UnpackColor`), кодирование на CPU —
+  `PackedColor.hpp` (`PackColorSrgb`). Альфа не кодируется sRGB: это прозрачность.
+  Текстура albedo импортируется в sRGB-формате, поэтому сэмплер уже отдаёт линейные
+  значения и повторно декодировать её не нужно. Старые `.mat` с `f32x4` цветом
+  загрузчик кодирует на месте (линейные значения -> sRGB), поэтому чужие материалы не
+  ломаются.
+
+## Свет
+
+- Один PBR-модель на растер и трассировщик — `engine/lighting.slang`: `MakeSurface`,
+  `EvaluateDirect`, `AmbientDiffuse`, `AmbientSpecular`, `PointLightAttenuation`.
+  Небо (градиент, солнце, ambient) — `engine/sky.slang`; его же читает `Sky.slang`.
+  Дублировать BRDF в шейдере материала нельзя: трассировщик однажды уже разошёлся с
+  растером (не было спекуляра, освещённая поверхность выглядела матовой, а тень — зеркалом).
+- `PointLight` теперь `1/d²` с окном до `radius` (`(1 - (d/r)^4)^2`), а не `1 - d/r`:
+  яркость зависит от расстояния физически, но авторские `intensity` старых сцен нужно
+  поднять (при 1.5 и 3 м свет стал примерно в 7 раз тусклее). Ambient — среднее небо над
+  нормалью, а не константа `ambientColor`; `ambientColor` остался только для `GridMaterial`.
+- BDA-записи света лежат в массиве, поэтому их C++-раскладка обязана совпадать с
+  «natural» раскладкой Slang: `PointLightGPU` = 24 байта (`float4, uint, float`),
+  `DirectionalLightGPU` = 28 (`float4, uint, float, float`). `alignas(16)` на них ставит
+  хвостовой padding и сдвигает stride/поля — статик-ассерты в `LightPass.hpp` и
+  `RenderCommon.hpp` держат размеры и смещения. `FragmentDataGPU.sun` по-прежнему на
+  смещении 64, блок вырос/сжался только в хвосте.
 - `ShaderReflectionData::required_attributes` — маска `MeshAttributeFlags`, которую читает
   вершинная стадия (`MESH_ATTRIBUTES` в исходнике шейдера). Она едет в `.tshd` рядом с
   биндингами, `BuildMaterialSchemaConfig` кладёт её в схему материала как `attributes:
@@ -489,8 +526,9 @@
   авторское и локальное, поэтому гизмо/Инспектор на Sun-ноде реально меняют угол падения.
   В C++ это
   `CollectDirectionalLight` (`LightPass.hpp`) и `DirectionalLightGPU` (`RenderCommon.hpp`,
-  `[cpp_layout] DirectionalLightC` = 48 байт). Блок лежит **хвостом** `FragmentDataGPU`/
-  `FragmentData`: шейдер, собранный до появления поля, его просто не читает.
+  `[cpp_layout] DirectionalLightC` = 28 байт: направление и упакованный цвет + intensity +
+  флаг теней). Блок лежит **хвостом** `FragmentDataGPU`/`FragmentData`: шейдер, собранный до
+  появления поля, его просто не читает.
 - **Небо — процедурный пасс, не кубмап.** `SkyPass` (`engine/graphics`) — полноэкранный
   треугольник, шейдер `engine_content/shaders/Sky.slang` с зашитым в `.meta` guid
   `SkyPass::kSkyShaderGuid`. Пасс регистрируется **после** `OpaquePass` своего scope и
@@ -530,9 +568,10 @@
 - **Скиннинг в тени не входит.** В TLAS попадают только жёсткие меши (`joint_count == 0`):
   позиции скиннинг-меша на GPU остаются в bind pose, и тень не совпадала бы с анимацией.
   Для персонажей нужен per-frame refit BLAS или GPU-скиннинг — отдельная задача.
-- **Рефлексия AS подняла формат.** `ShaderResourceKind::AccelerationStructure` дописан в
-  конец, `kShaderBinaryVersion = 3`; `SlangImporter::GetVersion()` = 5, иначе старые
-  `.tshd` со свежим штампом не переимпортировались бы и материалы не загрузились.
+- **Рефлексия поднимает формат.** `ShaderResourceKind::AccelerationStructure` и
+  `ShaderParamType::Color` дописаны в конец, `kShaderBinaryVersion = 4`;
+  `SlangImporter::GetVersion()` = 6, иначе старые `.tshd` со свежим штампом не
+  переимпортировались бы и материалы не загрузились.
 
 ## Рантайм-геометрия (`ProceduralMesh`)
 

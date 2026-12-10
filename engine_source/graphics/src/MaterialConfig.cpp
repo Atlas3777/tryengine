@@ -168,6 +168,8 @@ const char* ShaderParamTypeToConfigType(ShaderParamType type) {
             return "f32m3x3";
         case ShaderParamType::Mat4:
             return "f32m4x4";
+        case ShaderParamType::Color:
+            return "u8x4";
     }
     return "f32";
 }
@@ -193,6 +195,24 @@ eastl::string BuildMaterialSchemaConfig(const ShaderReflectionData& reflection) 
                 item.fields.push_back(MakeU32Field("binding", "u32", binding.binding));
                 item.fields.push_back(MakeU32Field("offset", "u32", param.offset));
                 item.fields.push_back(MakeU32Field("size", "u32", param.size));
+                if (param.is_color)
+                    item.fields.push_back(MakeU32Field("color", "u32", 1));
+                // Authoring bounds from `[range(min, max)]`: the editor shows a limited widget
+                // and clamps typed input. A material written by hand is not re-validated at
+                // runtime, so release pays nothing for the attribute.
+                if (param.has_range) {
+                    ConfigField min_field;
+                    min_field.name = "min";
+                    min_field.type_name = "f32";
+                    min_field.value = param.range_min;
+                    item.fields.push_back(eastl::move(min_field));
+
+                    ConfigField max_field;
+                    max_field.name = "max";
+                    max_field.type_name = "f32";
+                    max_field.value = param.range_max;
+                    item.fields.push_back(eastl::move(max_field));
+                }
 
                 params.elements.push_back(MakeObjectElement("MaterialParam", eastl::move(item)));
             }
