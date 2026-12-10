@@ -67,6 +67,8 @@ public struct TraceScene
     public uint     materialCount;
     public uint     sunShadows;
     public uint     seed;
+    public uint     historySample;  // 0 = the history is ignored (a reset frame)
+    public float4*  history;        // one linear radiance value per pixel, accumulated across frames
     public TraceInstance* instances;
     public TraceMaterial* materials;
 };
@@ -262,7 +264,10 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         // flipped to the ray's side; every ray offset uses the face, never the smoothed normal.
         bool   front  = dot(hit.geometric, direction) < 0.0;
         float3 face   = front ? hit.geometric : -hit.geometric;  // toward the incoming side
-        float3 normal = front ? hit.normal : -hit.normal;
+        // Shading is oriented by the interpolated normal itself: the hit's face can disagree
+        // with it at a grazing angle, and flipping the smooth normal by the face turns that
+        // disagreement into per-pixel dark speckles.
+        float3 normal = dot(hit.normal, direction) > 0.0 ? -hit.normal : hit.normal;
         float3 V      = -direction;
 
         Surface surface = MakeSurface(UnpackColorRgb(material.color), material.roughness, material.metallic,
@@ -272,7 +277,7 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         // `sunDirection` already points from the surface toward the light, so it is L itself.
         float shadow = 1.0;
         if (dot(normal, L) > 0.0 && pc.scene->sunShadows != 0u &&
-            Occluded(hit.position + normal * 1.0e-3, L))
+            Occluded(hit.position + face * 2.0e-3, L))
             shadow = 0.0;
         radiance += throughput * EvaluateDirect(surface, normal, V, L, sunRadiance, shadow);
 
@@ -287,10 +292,10 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         float blur = material.roughness * material.roughness;
         if (blur > 0.0)
             reflected = normalize(reflected + randUnitVector(state) * blur);
-        // A smoothed normal near a sharp edge can send the reflection into the surface. The
-        // real mirror of the actual face is the safe direction there.
-        if (dot(reflected, face) < 0.0)
-            reflected = reflect(direction, face);
+        // The jitter must not push the reflection under the surface; flipping about the
+        // shading normal keeps it on the visible side without a per-pixel switch to the face.
+        if (dot(reflected, normal) < 0.0)
+            reflected = normalize(reflected - 2.0 * dot(reflected, normal) * normal);
 
         float3 f_amb = FresnelSchlickRoughness(max(dot(normal, V), 1e-4), surface.f0, surface.roughness);
 
@@ -328,7 +333,7 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         // inside. The face normal decides the side, so a smooth normal cannot push the origin
         // into the solid.
         float side = dot(direction, hit.geometric) >= 0.0 ? 1.0 : -1.0;
-        origin = hit.position + hit.geometric * side * 1.0e-3;
+        origin = hit.position + hit.geometric * side * 2.0e-3;
 
         // Early out once the remaining energy cannot change the pixel.
         if (max(throughput.x, max(throughput.y, throughput.z)) < 0.01)
@@ -371,6 +376,23 @@ float4 fsMain(float4 position : SV_Position) : SV_Target
         color += TracePath(pc.scene->cameraPosition, direction, state);
     }
     color /= float(max(pc.scene->samples, 1u));
+
+    // The tracer is stochastic: four samples per pixel would flicker forever. Each frame
+    // blends into a history buffer instead, and the pass resets the sample index when the
+    // camera or the scene changes; while the camera moves the image is just the current
+    // frame, and a still image converges.
+    uint2 pixel = uint2(position.xy);
+    uint width = uint(pc.scene->screenWidth);
+    uint height = uint(pc.scene->screenHeight);
+    if (pixel.x < width && pixel.y < height)
+    {
+        uint index = pixel.y * width + pixel.x;
+        // Sample 0 writes the first value; reading it before would mix in uninitialised
+        // memory (and a NaN there would poison the whole history through the lerp).
+        if (pc.scene->historySample > 0u)
+            color = lerp(pc.scene->history[index].rgb, color, 1.0 / float(pc.scene->historySample + 1u));
+        pc.scene->history[index] = float4(color, 1.0);
+    }
 
     // Reinhard tone map and gamma: the traced radiance is unbounded, the target is UNORM.
     color = color / (1.0 + color);

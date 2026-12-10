@@ -12,6 +12,7 @@
 namespace tryengine::graphics {
 
 class OpaquePass;
+class VulkanDevice;
 
 //! Ray-traced preview of the frame's scene (the laboratory tracer).
 //!
@@ -22,6 +23,8 @@ class OpaquePass;
 class RayTracePass final : public IRenderPass {
 public:
     explicit RayTracePass(ScopeId scope) : scope_(scope) {}
+
+    ~RayTracePass() override;
 
     [[nodiscard]] const char* Name() const override {
         return "RayTrace";
@@ -80,11 +83,21 @@ public:
         uint32_t material_count = 0;
         uint32_t sun_shadows = 0;
         uint32_t seed = 0;
+        uint32_t history_sample = 0;  // 0 = ignore the history (a reset frame)
+        VkDeviceAddress history = 0;  // one float4 of linear radiance per pixel
         VkDeviceAddress instances = 0;
         VkDeviceAddress materials = 0;
     };
 
     void BuildTables();
+
+    //! The accumulation buffer is persistent across frames, not a graph transient: it is the
+    //! tracer's history. It is reallocated when the viewport changes.
+    void EnsureHistory(VulkanDevice& device, uint32_t width, uint32_t height);
+    void DestroyHistory();
+
+    //! Camera, sun and draw list of this frame. A different key means the history is stale.
+    [[nodiscard]] uint64_t HistoryKey() const;
 
     ScopeId scope_;
     bool enabled_ = false;
@@ -96,6 +109,17 @@ public:
     DirectionalLightGPU sun_{};
     VkExtent2D extent_{};
     uint32_t frame_index_ = 0;
+
+    VmaAllocation history_allocation_ = VK_NULL_HANDLE;
+    VmaAllocator history_allocator_ = VK_NULL_HANDLE;
+    VkBuffer history_buffer_ = VK_NULL_HANDLE;
+    VkDeviceAddress history_address_ = 0;
+    uint32_t history_width_ = 0;
+    uint32_t history_height_ = 0;
+    uint32_t history_sample_ = 0;
+    uint64_t history_key_ = 0;
+    bool history_valid_ = false;
+    bool was_enabled_ = false;
 
     eastl::vector<MeshDrawCall> draws_;
     eastl::vector<InstanceRecord> instances_;

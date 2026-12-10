@@ -9,6 +9,7 @@
 #include "engine/graphics/RasterState.hpp"
 #include "engine/graphics/RayTracing.hpp"
 #include "engine/graphics/RenderSettings.hpp"
+#include "engine/graphics/VulkanDevice.hpp"
 #include "engine/resources/ResourceManager.hpp"
 
 namespace tryengine::graphics {
@@ -17,12 +18,18 @@ namespace {
 
 static_assert(sizeof(RayTracePass::MaterialRecord) == 20, "MaterialRecord must match TraceMaterial");
 static_assert(sizeof(RayTracePass::InstanceRecord) == 192, "InstanceRecord must match TraceInstance");
-static_assert(sizeof(RayTracePass::SceneRecord) == 224, "SceneRecord must match TraceScene");
+static_assert(sizeof(RayTracePass::SceneRecord) == 240, "SceneRecord must match TraceScene");
+static_assert(offsetof(RayTracePass::SceneRecord, history) == 208, "TraceScene.history offset");
+static_assert(offsetof(RayTracePass::SceneRecord, history_sample) == 200, "TraceScene.historySample offset");
 
 //! Samples per pixel per frame. Two keeps the preview interactive on a laptop GPU; the image
 //! is still traced at full resolution, so this is the only quality knob the lab needs.
 constexpr uint32_t kSamplesPerPixel = 4;
 constexpr uint32_t kMaxBounces = 4;
+
+//! Stop accumulating after this many frames: the blend weight is already tiny, and the
+//! index turns into a float in the shader.
+constexpr uint32_t kMaxHistorySamples = 4096;
 
 //! Uniform value of a material parameter, with a default when the shader does not declare it.
 float MaterialFloat(const Material& material, const char* name, float fallback) {
@@ -36,6 +43,8 @@ float MaterialFloat(const Material& material, const char* name, float fallback) 
 
 void RayTracePass::Collect(CollectContext& ctx) {
     enabled_ = false;
+    const bool was_enabled = was_enabled_;
+    was_enabled_ = false;
 
     const auto* settings = ctx.engine.TryGet<RenderSettings>();
     if (settings == nullptr || !settings->ray_trace)
@@ -85,7 +94,94 @@ void RayTracePass::Collect(CollectContext& ctx) {
 
     draws_.assign(queue.begin(), queue.end());
     BuildTables();
+
+    // The history buffer is a persistent image-sized buffer, not a graph transient: it is the
+    // tracer's accumulation target. Reallocating it (a viewport resize) resets the history.
+    // The device is not an engine system: it belongs to the app and the graph holds it.
+    EnsureHistory(ctx.graph.GetDevice(), extent_.width, extent_.height);
+    if (!history_valid_)
+        return;
+
+    const uint64_t key = HistoryKey();
+    if (!was_enabled || key != history_key_) {
+        history_key_ = key;
+        history_sample_ = 0;
+    }
+    was_enabled_ = true;
     enabled_ = true;
+}
+
+RayTracePass::~RayTracePass() {
+    DestroyHistory();
+}
+
+void RayTracePass::EnsureHistory(VulkanDevice& device, uint32_t width, uint32_t height) {
+    if (width == 0 || height == 0)
+        return;
+    if (history_valid_ && width == history_width_ && height == history_height_)
+        return;
+
+    DestroyHistory();
+
+    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    info.size = static_cast<VkDeviceSize>(width) * static_cast<VkDeviceSize>(height) * sizeof(das::float4);
+    info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+    VmaAllocationCreateInfo allocation_info{};
+    allocation_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+
+    history_allocator_ = device.GetAllocator();
+    if (vmaCreateBuffer(history_allocator_, &info, &allocation_info, &history_buffer_, &history_allocation_, nullptr) !=
+        VK_SUCCESS) {
+        LogError(LogCategory::Graphics, "RayTrace: failed to allocate the accumulation buffer ({}x{})", width, height);
+        history_buffer_ = VK_NULL_HANDLE;
+        history_allocation_ = VK_NULL_HANDLE;
+        return;
+    }
+
+    VkBufferDeviceAddressInfo address_info{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    address_info.buffer = history_buffer_;
+    history_address_ = vkGetBufferDeviceAddress(device.GetDevice(), &address_info);
+    history_width_ = width;
+    history_height_ = height;
+    history_sample_ = 0;
+    history_valid_ = true;
+}
+
+void RayTracePass::DestroyHistory() {
+    if (history_buffer_ != VK_NULL_HANDLE && history_allocator_ != VK_NULL_HANDLE)
+        vmaDestroyBuffer(history_allocator_, history_buffer_, history_allocation_);
+    history_buffer_ = VK_NULL_HANDLE;
+    history_allocation_ = VK_NULL_HANDLE;
+    history_address_ = 0;
+    history_width_ = 0;
+    history_height_ = 0;
+    history_valid_ = false;
+}
+
+uint64_t RayTracePass::HistoryKey() const {
+    // FNV-1a over everything a still camera leaves unchanged: the camera, the sun and the
+    // draw list. Any change invalidates the accumulated image.
+    uint64_t hash = 1469598103934665603ull;
+    const auto mix = [&hash](const void* data, size_t size) {
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        for (size_t i = 0; i < size; ++i) {
+            hash ^= bytes[i];
+            hash *= 1099511628211ull;
+        }
+    };
+
+    mix(&camera_, sizeof(camera_));
+    mix(&sun_, sizeof(sun_));
+    const uint32_t count = static_cast<uint32_t>(draws_.size());
+    mix(&count, sizeof(count));
+    for (const MeshDrawCall& draw : draws_) {
+        mix(&draw.mesh, sizeof(draw.mesh));
+        mix(&draw.material, sizeof(draw.material));
+        mix(&draw.model_matrix, sizeof(draw.model_matrix));
+    }
+    return hash;
 }
 
 void RayTracePass::BuildTables() {
@@ -165,6 +261,8 @@ void RayTracePass::Execute(RGExecuteContext& ctx) {
     scene.max_bounces = kMaxBounces;
     scene.sun_shadows = sun_.cast_shadows > 0.5f ? 1u : 0u;
     scene.seed = frame_index_;
+    scene.history = history_address_;
+    scene.history_sample = history_sample_;
 
     const size_t instance_bytes = sizeof(InstanceRecord) * instances_.size();
     const size_t material_bytes = sizeof(MaterialRecord) * materials_.size();
@@ -177,6 +275,14 @@ void RayTracePass::Execute(RGExecuteContext& ctx) {
     scene.instance_count = static_cast<uint32_t>(instances_.size());
     scene.material_count = static_cast<uint32_t>(materials_.size());
     TransientAllocation scene_alloc = ctx.AllocateTransient(&scene, sizeof(scene), alignof(SceneRecord));
+
+    // The history buffer is written and read by the fragment shader across submissions; a
+    // memory barrier orders this frame's access after the previous one in queue order.
+    VkMemoryBarrier history_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    history_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+    history_barrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(ctx.cmd_buffer, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         0, 1, &history_barrier, 0, nullptr, 0, nullptr);
 
     RGColorAttachment color_attachment{};
     color_attachment.handle = color_;
@@ -230,6 +336,9 @@ void RayTracePass::Execute(RGExecuteContext& ctx) {
     vkCmdDraw(ctx.cmd_buffer, 3, 1, 0, 0);
 
     ctx.EndRendering();
+
+    if (history_sample_ < kMaxHistorySamples)
+        ++history_sample_;
 }
 
 }  // namespace tryengine::graphics
