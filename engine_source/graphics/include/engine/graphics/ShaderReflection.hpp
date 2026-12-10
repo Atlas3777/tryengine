@@ -89,6 +89,10 @@ struct ShaderReflectedParam {
     bool has_range = false;
     float range_min = 0.0f;
     float range_max = 0.0f;
+    //! Slider curve from the optional third `[range]` argument: the widget position is the
+    //! normalised value raised to this power. 1 is a linear slider; the stored value never
+    //! changes, so the shader and the material file stay linear.
+    float range_curve = 1.0f;
 };
 
 struct ShaderReflectedBinding {
@@ -262,6 +266,7 @@ inline void WriteReflection(eastl::vector<uint8_t>& out, const ShaderReflectionD
             WriteU32(out, p.has_range ? 1u : 0u);
             WriteF32(out, p.range_min);
             WriteF32(out, p.range_max);
+            WriteF32(out, p.range_curve);
         }
     }
 }
@@ -335,7 +340,8 @@ inline Result<void> ReadReflection(eastl::span<const uint8_t> bytes, size_t& cur
             if (!ReadU32(bytes, cursor, has_range))
                 return LogAndMakeError("buffer overflow reading param range flag");
             p.has_range = has_range != 0;
-            if (!ReadF32(bytes, cursor, p.range_min) || !ReadF32(bytes, cursor, p.range_max))
+            if (!ReadF32(bytes, cursor, p.range_min) || !ReadF32(bytes, cursor, p.range_max) ||
+                !ReadF32(bytes, cursor, p.range_curve))
                 return LogAndMakeError("buffer overflow reading param range");
         }
     }

@@ -138,23 +138,48 @@ def private BuildPrism(var m : MeshData; radius, radius2, height : float; sides 
             AddTriangle(m, i0, i1, i2)
         }
     } else {
-        // Side normals lean with the taper: n = (cos a, sin a, -dr/dz), normalized.
+        // Side normals lean with the taper: n = (cos a, sin a, -dr/dz), normalized. A corner
+        // is smoothed only when the sides meet at a shallow angle: a four-sided prism is a
+        // faceted object, and averaging its corner normals makes a mirror reflect into the
+        // neighbouring face (the tracer then sees the inside of the solid and the edge goes
+        // black). Twelve or more sides are round enough to share vertices.
         let slope = (radius2 - radius) / max(height, 0.0001f)
-        for (s in range(n + 1)) {
-            let angle = 2.0f * PI_VALUE * float(s) / float(n)
-            let c = cos(angle)
-            let sn = sin(angle)
-            let normal = normalize(float3(c, sn, -slope))
-            AddVertex(m, float3(radius * c, radius * sn, -hz), normal, float2(float(s) / float(n), 0.0f))
-            AddVertex(m, float3(radius2 * c, radius2 * sn, hz), normal, float2(float(s) / float(n), 1.0f))
-        }
-        for (s in range(n)) {
-            let a = uint(s * 2)
-            let b = a + 1u
-            let c = a + 2u
-            let d = a + 3u
-            AddTriangle(m, a, d, b)
-            AddTriangle(m, a, c, d)
+        let step = 2.0f * PI_VALUE / float(n)
+        let smooth = step < 0.55f
+        if (smooth) {
+            for (s in range(n + 1)) {
+                let angle = step * float(s)
+                let c = cos(angle)
+                let sn = sin(angle)
+                let normal = normalize(float3(c, sn, -slope))
+                AddVertex(m, float3(radius * c, radius * sn, -hz), normal, float2(float(s) / float(n), 0.0f))
+                AddVertex(m, float3(radius2 * c, radius2 * sn, hz), normal, float2(float(s) / float(n), 1.0f))
+            }
+            for (s in range(n)) {
+                let a = uint(s * 2)
+                let b = a + 1u
+                let c = a + 2u
+                let d = a + 3u
+                AddTriangle(m, a, d, b)
+                AddTriangle(m, a, c, d)
+            }
+        } else {
+            for (s in range(n)) {
+                let a0 = step * float(s)
+                let a1 = step * float(s + 1)
+                let am = (a0 + a1) * 0.5f
+                let normal = normalize(float3(cos(am), sin(am), -slope))
+                let i0 = AddVertex(m, float3(radius * cos(a0), radius * sin(a0), -hz), normal,
+                                   float2(float(s) / float(n), 0.0f))
+                let i1 = AddVertex(m, float3(radius * cos(a1), radius * sin(a1), -hz), normal,
+                                   float2(float(s + 1) / float(n), 0.0f))
+                let i2 = AddVertex(m, float3(radius2 * cos(a1), radius2 * sin(a1), hz), normal,
+                                   float2(float(s + 1) / float(n), 1.0f))
+                let i3 = AddVertex(m, float3(radius2 * cos(a0), radius2 * sin(a0), hz), normal,
+                                   float2(float(s) / float(n), 1.0f))
+                AddTriangle(m, i0, i2, i3)
+                AddTriangle(m, i0, i1, i2)
+            }
         }
     }
 

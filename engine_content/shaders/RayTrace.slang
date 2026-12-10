@@ -117,7 +117,8 @@ struct Hit
     bool   hit;
     float  t;
     float3 position;
-    float3 normal;
+    float3 normal;      //! interpolated (smooth) normal, for shading only
+    float3 geometric;   //! the hit triangle's face normal, for ray offsets and the medium side
     uint   instance;
 };
 
@@ -184,24 +185,31 @@ Hit Trace(float3 origin, float3 direction)
     float3 n2 = FetchWorldNormal(inst, i2);
     float3 normal = n0 * (1.0 - bary.x - bary.y) + n1 * bary.x + n2 * bary.y;
 
-    // A mesh without normals falls back to the geometric normal of the hit triangle.
-    if (dot(normal, normal) < 1.0e-8)
-    {
-        float3 a = FetchVertex(inst, i0);
-        float3 b = FetchVertex(inst, i1);
-        float3 c = FetchVertex(inst, i2);
-        normal = normalize(cross(b - a, c - a));
-    }
+    // The real face normal, independent of the interpolated one. The mesh winding is outward,
+    // so this is the outward normal the ray offset and the entering/leaving test need: a
+    // smoothed normal at a sharp corner points into the neighbouring face, and offsetting a
+    // ray along it starts the reflection inside the solid (a black edge).
+    float3 a = FetchVertex(inst, i0);
+    float3 b = FetchVertex(inst, i1);
+    float3 c = FetchVertex(inst, i2);
+    float3 geometric = cross(b - a, c - a);
+    if (dot(geometric, geometric) < 1.0e-16)
+        geometric = float3(0.0, 0.0, 1.0);
     else
-    {
+        geometric = normalize(geometric);
+
+    // A mesh without normals falls back to the geometric normal.
+    if (dot(normal, normal) < 1.0e-8)
+        normal = geometric;
+    else
         normal = normalize(normal);
-    }
 
     result.hit = true;
     result.t = query.CommittedRayT();
     result.position = origin + direction * result.t;
     result.instance = instanceIndex;
     result.normal = normal;
+    result.geometric = geometric;
     return result;
 }
 
@@ -249,11 +257,11 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
 
         TraceMaterial material = pc.scene->materials[pc.scene->instances[hit.instance].material];
 
-        // The mesh normal points out of the surface (the TLAS culls no faces), and its
-        // orientation tells whether the ray enters or leaves a refractive medium. Shading uses
-        // the flipped one; refraction must use the geometric side, otherwise a glass ray keeps
-        // "entering" forever and never bends on the way out.
-        bool   front  = dot(hit.normal, direction) < 0.0;
+        // The face normal points out of the surface (the TLAS culls no faces) and tells whether
+        // the ray enters or leaves a refractive medium. Shading uses the interpolated normal
+        // flipped to the ray's side; every ray offset uses the face, never the smoothed normal.
+        bool   front  = dot(hit.geometric, direction) < 0.0;
+        float3 face   = front ? hit.geometric : -hit.geometric;  // toward the incoming side
         float3 normal = front ? hit.normal : -hit.normal;
         float3 V      = -direction;
 
@@ -279,8 +287,10 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         float blur = material.roughness * material.roughness;
         if (blur > 0.0)
             reflected = normalize(reflected + randUnitVector(state) * blur);
-        if (dot(reflected, normal) < 0.0)
-            reflected = normalize(reflected - 2.0 * dot(reflected, normal) * normal);
+        // A smoothed normal near a sharp edge can send the reflection into the surface. The
+        // real mirror of the actual face is the safe direction there.
+        if (dot(reflected, face) < 0.0)
+            reflected = reflect(direction, face);
 
         float3 f_amb = FresnelSchlickRoughness(max(dot(normal, V), 1e-4), surface.f0, surface.roughness);
 
@@ -306,14 +316,19 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
                 direction = normalize(eta * direction + (eta * cosI - sqrt(k)) * normal);
                 throughput *= surface.transmission * (1.0 - f_amb) * surface.albedo;
             }
-            origin = hit.position - normal * 1.0e-3;
         }
         else
         {
             direction = reflected;
             throughput *= f_amb;
-            origin = hit.position + normal * 1.0e-3;
         }
+
+        // Start the next ray on the side it is actually travelling to: a refracted ray that
+        // leaves the glass must not start inside it, and a total-internal-reflection ray stays
+        // inside. The face normal decides the side, so a smooth normal cannot push the origin
+        // into the solid.
+        float side = dot(direction, hit.geometric) >= 0.0 ? 1.0 : -1.0;
+        origin = hit.position + hit.geometric * side * 1.0e-3;
 
         // Early out once the remaining energy cannot change the pixel.
         if (max(throughput.x, max(throughput.y, throughput.z)) < 0.01)

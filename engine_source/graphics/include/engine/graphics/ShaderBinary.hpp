@@ -14,7 +14,7 @@ namespace tryengine::graphics {
 
 constexpr uint32_t kShaderBinaryMagic = 0x44485354u;  // 'TSHD'
 // v3: the reflection may carry an acceleration structure binding (ray-query shadows).
-constexpr uint32_t kShaderBinaryVersion = 4u;
+constexpr uint32_t kShaderBinaryVersion = 5u;
 
 struct StageResourceCounts {
     uint32_t num_samplers = 0;

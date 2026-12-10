@@ -212,6 +212,15 @@ eastl::string BuildMaterialSchemaConfig(const ShaderReflectionData& reflection) 
                     max_field.type_name = "f32";
                     max_field.value = param.range_max;
                     item.fields.push_back(eastl::move(max_field));
+
+                    // The widget curve is authoring metadata too: the value itself stays linear.
+                    if (param.range_curve != 1.0f) {
+                        ConfigField curve_field;
+                        curve_field.name = "curve";
+                        curve_field.type_name = "f32";
+                        curve_field.value = param.range_curve;
+                        item.fields.push_back(eastl::move(curve_field));
+                    }
                 }
 
                 params.elements.push_back(MakeObjectElement("MaterialParam", eastl::move(item)));

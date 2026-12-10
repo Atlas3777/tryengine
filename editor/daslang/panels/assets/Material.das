@@ -63,6 +63,8 @@ struct MaterialParam {
     has_max    : bool
     min_value  : float
     max_value  : float
+    //! Slider curve from the shader's third `[range]` argument; 1 is linear.
+    curve      : float
 }
 
 var private g_tex_pick : table<string; ClickState>
@@ -282,6 +284,7 @@ def private ParseSchemaText(text : string; var out : array<MaterialParam>; var a
         p.has_max = GetField(item, "max") != null
         p.min_value = GetFloat(item, "min", 0.0f)
         p.max_value = GetFloat(item, "max", 0.0f)
+        p.curve = GetFloat(item, "curve", 1.0f)
         if (!p.name.empty()) {
             out |> push(p)
         }
@@ -475,6 +478,11 @@ def private SetParam(p : MaterialParam; var value : ConfigValue) {
 // Отрисовка
 // ---------------------------------------------------------------------------
 
+//! 0..1, also guarding a slider position derived from a value a file put outside its range.
+def private Clamp01(value : float) : float {
+    return value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value)
+}
+
 //! 0..1 widget channel to one stored byte, with rounding so a picker value round-trips.
 def private PackChannel(value : float) : int {
     let v = value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value)
@@ -504,6 +512,28 @@ def private DrawParam(p : MaterialParam) {
             var changed = false
             unsafe { changed = edit_drag_scalar(addr(v), (id = "tex", text = title, speed = 1.0f, v_min = 0ul, v_max = 0ul, format = "%llu")) }
             if (changed) { SetParam(p, ConfigValue(_uint64 = v)) }
+
+        } elif (p.value_type == "f32" && p.has_min && p.has_max && abs(p.curve - 1.0f) > 0.001f) {
+            // A curved slider: the widget travels in the normalised value raised to `curve`,
+            // so a roughness slider spends its travel where the image actually changes. The
+            // stored value stays linear — the label shows it, and the shader never sees the
+            // curve. The label carries a `##` id, otherwise a changing text would change the
+            // widget id every frame and the drag would lose its state.
+            var v = 0.0f
+            if (field.value is _float) { v = field.value as _float }
+            let span = p.max_value - p.min_value
+            var s = span > 0.0f ? pow(Clamp01((v - p.min_value) / span), p.curve) : 0.0f
+            let caption = "{p.name} = {v}##curve"
+            var changed = false
+            unsafe {
+                changed = edit_slider_scalar(addr(s), (id = "f32_curve", text = caption, v_min = 0.0f,
+                                                       v_max = 1.0f, format = " ",
+                                                       flags = ImGuiSliderFlags.NoInput))
+            }
+            if (changed && span > 0.0f) {
+                v = p.min_value + span * pow(Clamp01(s), 1.0f / p.curve)
+                SetParam(p, ConfigValue(_float = v))
+            }
 
         } elif (p.value_type == "f32") {
             var v = 0.0f

@@ -8,7 +8,7 @@ require strings
 //! The material schema that C++ writes (`BuildMaterialSchemaConfig`) has to be readable by
 //! the editor's ConfigFormat parser. `attributes` is the shader's mesh-attribute mask; the
 //! material picker compares it with the mesh. This is a pure parser check: no GPU, no Slang.
-let kSchema = "params: MaterialParam[] = [\n\t\{\n\t\tname: string = \"albedo_map\"\n\t\ttype: string = \"u64\"\n\t\tkind: string = \"texture\"\n\t\tbinding: u32 = 1\n\t\}\n\t\{\n\t\tname: string = \"albedo_color\"\n\t\ttype: string = \"u8x4\"\n\t\tkind: string = \"uniform\"\n\t\tbinding: u32 = 0\n\t\tcolor: u32 = 1\n\t\}\n\t\{\n\t\tname: string = \"transmission\"\n\t\ttype: string = \"f32\"\n\t\tkind: string = \"uniform\"\n\t\tbinding: u32 = 0\n\t\tmin: f32 = 0\n\t\tmax: f32 = 1\n\t\}\n]\nattributes: u32 = 5\n"
+let kSchema = "params: MaterialParam[] = [\n\t\{\n\t\tname: string = \"albedo_map\"\n\t\ttype: string = \"u64\"\n\t\tkind: string = \"texture\"\n\t\tbinding: u32 = 1\n\t\}\n\t\{\n\t\tname: string = \"albedo_color\"\n\t\ttype: string = \"u8x4\"\n\t\tkind: string = \"uniform\"\n\t\tbinding: u32 = 0\n\t\tcolor: u32 = 1\n\t\}\n\t\{\n\t\tname: string = \"transmission\"\n\t\ttype: string = \"f32\"\n\t\tkind: string = \"uniform\"\n\t\tbinding: u32 = 0\n\t\tmin: f32 = 0\n\t\tmax: f32 = 1\n\t\tcurve: f32 = 2\n\t\}\n]\nattributes: u32 = 5\n"
 
 [export]
 def main() : int {
@@ -39,6 +39,8 @@ def main() : int {
             let hi = elements[2]?["max"]
             ok = ok && lo != null && (lo.value is _float) && (lo.value as _float) == 0.0f
             ok = ok && hi != null && (hi.value is _float) && (hi.value as _float) == 1.0f
+            let curve = elements[2]?["curve"]
+            ok = ok && curve != null && (curve.value is _float) && (curve.value as _float) == 2.0f
         }
     }
 

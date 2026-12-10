@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
                 const auto& a = original.params[i];
                 const auto& p = packed_binding.params[i];
                 if (a.type != p.type || a.is_color != p.is_color || a.has_range != p.has_range ||
-                    a.range_min != p.range_min || a.range_max != p.range_max) {
+                    a.range_min != p.range_min || a.range_max != p.range_max || a.range_curve != p.range_curve) {
                     params_match = false;
                     break;
                 }
@@ -158,8 +158,11 @@ int main(int argc, char** argv) {
                     meta.append(a.name.c_str());
                     if (a.is_color)
                         meta.append(":color");
-                    if (a.has_range)
+                    if (a.has_range) {
                         tryengine::fmt::format_append(meta, ":{:g}..{:g}", a.range_min, a.range_max);
+                        if (a.range_curve != 1.0f)
+                            tryengine::fmt::format_append(meta, "^{:g}", a.range_curve);
+                    }
                 }
             }
         }

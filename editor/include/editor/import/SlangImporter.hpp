@@ -40,8 +40,9 @@ public:
     // Поднимай при изменении того, что попадает в артефакты: все шейдеры переимпортируются.
     // 5: рефлексия знает acceleration structure (ShaderBinary v3, ray-query тени).
     // 6: у параметра материала есть `[color]` и `[range]` (ShaderBinary v4).
+    // 7: третий аргумент `[range]` — кривая слайдера (ShaderBinary v5).
     [[nodiscard]] uint32_t GetVersion() const override {
-        return 6;
+        return 7;
     }
 
     [[nodiscard]] tryengine::async::Task<ImportResult> Import(ImportContext ctx) const override;

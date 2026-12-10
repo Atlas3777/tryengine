@@ -119,6 +119,42 @@ def main() : int {
     let octa = BuildAndCheck(ProceduralMesh(shape = SHAPE_OCTAHEDRON, radius = 1.0f), "octahedron")
     Check(octa == 8, "octahedron: 8 faces")
 
+    // A sharp prism must be flat shaded. Averaging the corner normals of a four-sided prism
+    // makes a mirror reflect into the neighbouring face, and the tracer then sees the inside
+    // of the solid: the edge goes black.
+    var faceted <- MeshData()
+    Check(BuildMesh(ProceduralMesh(shape = SHAPE_PRISM, radius = 0.7f, radius2 = 0.35f,
+                                   size = float3(1.0f, 1.0f, 1.0f), sides = 4u), faceted),
+          "four-sided prism builds")
+    var faceted_flat = true
+    for (triangle in range(length(faceted.indices) / 3)) {
+        let t = triangle * 3
+        let n0 = faceted.normals[int(faceted.indices[t])]
+        let n1 = faceted.normals[int(faceted.indices[t + 1])]
+        let n2 = faceted.normals[int(faceted.indices[t + 2])]
+        if (dot(n0, n1) < 0.9999f || dot(n0, n2) < 0.9999f) {
+            faceted_flat = false
+        }
+    }
+    Check(faceted_flat, "four-sided prism: every face is flat shaded")
+
+    // The round end of the same builder stays smooth: a 12-sided prism shares its corner
+    // normals, so at least one side triangle interpolates between two different ones.
+    var rounded <- MeshData()
+    Check(BuildMesh(ProceduralMesh(shape = SHAPE_PRISM, radius = 0.5f, radius2 = 0.5f,
+                                   size = float3(1.0f, 1.0f, 1.0f), sides = 12u), rounded),
+          "twelve-sided prism builds")
+    var rounded_smooth = false
+    for (triangle in range(length(rounded.indices) / 3)) {
+        let t = triangle * 3
+        let n0 = rounded.normals[int(rounded.indices[t])]
+        let n1 = rounded.normals[int(rounded.indices[t + 1])]
+        if (dot(n0, n1) < 0.999f) {
+            rounded_smooth = true
+        }
+    }
+    Check(rounded_smooth, "twelve-sided prism: side normals are smoothed")
+
     var unknown <- MeshData()
     Check(!BuildMesh(ProceduralMesh(shape = 0u8), unknown), "unknown shape ids are rejected")
 

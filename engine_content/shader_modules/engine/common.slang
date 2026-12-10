@@ -40,9 +40,15 @@ public struct DirectionalLight
 public struct colorAttribute {}
 
 //! `[range(min, max)]` on a float or int uniform: the editor shows a bounded widget.
+//!
+//! The optional third argument is the widget's curve: the slider position travels as
+//! `(value - min) / (max - min)` raised to that power, while the stored value stays linear for
+//! the shader. Roughness uses 2, because the eye sees `alpha = roughness²`, so a linear slider
+//! spends most of its travel in a range that barely changes the image.
 [__AttributeUsage(_AttributeTargets.Var)]
 public struct rangeAttribute
 {
     public float min;
     public float max;
+    public float curve = 1.0;
 };

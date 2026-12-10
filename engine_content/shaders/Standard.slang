@@ -24,8 +24,8 @@ cbuffer MaterialUBO
 {
     [color]
     uint   albedo_color;   // packed sRGB RGBA8: tint (rgb) + opacity (a)
-    [range(0.0, 1.0)]
-    float  roughness;      // 0 = mirror, 1 = fully rough
+    [range(0.0, 1.0, 2.0)]
+    float  roughness;      // 0 = mirror, 1 = fully rough; the widget travels as roughness²
     [range(0.0, 1.0)]
     float  metallic;       // 0 = dielectric, 1 = metal
     [range(0.0, 1.0)]

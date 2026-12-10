@@ -424,7 +424,9 @@ bool ApplyFieldAttributes(slang::VariableLayoutReflection* field, ShaderReflecte
         if (eastl::string_view(name) == "range") {
             float min_value = 0.0f;
             float max_value = 0.0f;
-            if (attribute->getArgumentCount() != 2 || SLANG_FAILED(attribute->getArgumentValueFloat(0, &min_value)) ||
+            // Slang fills a defaulted attribute argument, so a two-argument `[range]` already
+            // reports three; only a shorter list is malformed.
+            if (attribute->getArgumentCount() < 2 || SLANG_FAILED(attribute->getArgumentValueFloat(0, &min_value)) ||
                 SLANG_FAILED(attribute->getArgumentValueFloat(1, &max_value))) {
                 LogWarn(LogCategory::Importer, "Slang: '[range]' on '{}.{}' expects two numbers", binding_name,
                         param.name.c_str());
@@ -438,6 +440,18 @@ bool ApplyFieldAttributes(slang::VariableLayoutReflection* field, ShaderReflecte
             param.has_range = true;
             param.range_min = min_value;
             param.range_max = max_value;
+            // The optional third argument curves the widget: the slider position is the
+            // normalised value raised to it. The stored value stays linear, so the shader and
+            // the material file do not know about the curve.
+            if (attribute->getArgumentCount() >= 3) {
+                float curve = 1.0f;
+                if (SLANG_SUCCEEDED(attribute->getArgumentValueFloat(2, &curve)) && curve > 0.0f) {
+                    param.range_curve = curve;
+                } else {
+                    LogWarn(LogCategory::Importer, "Slang: '[range]' curve on '{}.{}' must be positive", binding_name,
+                            param.name.c_str());
+                }
+            }
         }
     }
     return true;
@@ -530,8 +544,11 @@ void DumpStageSection(eastl::string& out, const char* stage_title, const ShaderR
                               param.offset, param.size, ParamTypeToString(param.type));
                 if (param.is_color)
                     format_append(out, " | Color");
-                if (param.has_range)
+                if (param.has_range) {
                     format_append(out, " | Range: {}..{}", param.range_min, param.range_max);
+                    if (param.range_curve != 1.0f)
+                        format_append(out, " | Curve: {}", param.range_curve);
+                }
                 format_append(out, "\n");
             }
         }
