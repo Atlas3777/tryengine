@@ -258,11 +258,13 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
 
         // Direct sun with a hard shadow ray, plus a flat ambient so unlit sides do not go
         // black (the raster path relies on the sun and environment heuristics for the same).
-        float ndl = max(dot(normal, -pc.scene->sunDirection), 0.0);
+        // `sunDirection` already points from the surface toward the light (the same convention
+        // Standard.slang uses), so it is L itself; negating it lit the undersides instead.
+        float ndl = max(dot(normal, pc.scene->sunDirection), 0.0);
         if (ndl > 0.0)
         {
             bool blocked = pc.scene->sunShadows != 0u &&
-                           Occluded(hit.position + normal * 1.0e-3, -pc.scene->sunDirection);
+                           Occluded(hit.position + normal * 1.0e-3, pc.scene->sunDirection);
             if (!blocked)
                 radiance += throughput * albedo * pc.scene->sunColor * pc.scene->sunIntensity * ndl;
         }

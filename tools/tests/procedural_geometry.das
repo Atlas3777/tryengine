@@ -58,6 +58,24 @@ def BuildAndCheck(shape : ProceduralMesh; title : string) : int {
     }
     Check(finite, "{title}: positions are finite")
 
+    // Every triangle must be wound the way its vertex normals face, otherwise back-face culling
+    // drops it and the surface looks full of holes (the tube had exactly this bug).
+    var flipped = 0
+    for (triangle in range(length(mesh.indices) / 3)) {
+        let t = triangle * 3
+        let i0 = int(mesh.indices[t])
+        let i1 = int(mesh.indices[t + 1])
+        let i2 = int(mesh.indices[t + 2])
+        let edge1 = mesh.positions[i1] - mesh.positions[i0]
+        let edge2 = mesh.positions[i2] - mesh.positions[i0]
+        let geometric = cross(edge1, edge2)
+        let shading = mesh.normals[i0] + mesh.normals[i1] + mesh.normals[i2]
+        if (dot(geometric, shading) <= 0.0f) {
+            flipped++
+        }
+    }
+    Check(flipped == 0, "{title}: every triangle faces its normals ({flipped} flipped)")
+
     return length(mesh.indices) / 3
 }
 

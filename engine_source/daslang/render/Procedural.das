@@ -293,8 +293,11 @@ def private SweepPolyline(var m : MeshData; points : array<float3>; radius : flo
             let b = a + 1u
             let c = a + uint(k + 1)
             let d = c + 1u
-            AddTriangle(m, a, b, c)
-            AddTriangle(m, a, c, d)
+            // The ring runs along +j and the path along +i, so the outward face is a-b-d-c:
+            // cross(ring, path) points away from the tube. The a-b-c order used by the sphere
+            // and torus is inward here, which left every other triangle culled.
+            AddTriangle(m, a, b, d)
+            AddTriangle(m, a, d, c)
         }
     }
 }

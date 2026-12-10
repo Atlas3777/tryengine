@@ -159,7 +159,7 @@ void RayTracePass::Execute(RGExecuteContext& ctx) {
                                                : das::float3(0.0f, 0.0f, 1.0f);
     scene.sun_color = das::float3(sun_.color_intensity.x, sun_.color_intensity.y, sun_.color_intensity.z);
     scene.sun_intensity = sun_.color_intensity.w;
-    scene.ambient = das::float3(0.06f, 0.065f, 0.075f);
+    scene.ambient = das::float3(0.1f, 0.1f, 0.1f);
     scene.screen_width = static_cast<float>(extent_.width);
     scene.screen_height = static_cast<float>(extent_.height);
     scene.samples = kSamplesPerPixel;
