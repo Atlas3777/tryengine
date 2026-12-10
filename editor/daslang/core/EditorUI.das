@@ -33,6 +33,9 @@ require tryeditor/panels/debug/LogWindow
 require tryeditor/panels/scene/Gizmo
 require tryeditor/panels/scene/ProBuilder
 require tryeditor/panels/scene/Primitives
+require tryeditor/panels/scene/Shapes
+require tryengine/render/Procedural
+require tryResources
 require tryeditor/panels/debug/ColliderDebug
 require tryeditor/panels/debug/SkeletonDebug
 require tryeditor/panels/scene/AnimationPreview
@@ -312,12 +315,60 @@ def DrawMainMenu() {
             if (menu_label(CREATE_PLANE, (text = "Plane"))) {
                 Primitives::CreatePlane()
             }
+            menu(CREATE_SHAPE_MENU, (text = "Generated", enabled = true)) {
+                if (menu_label(CREATE_SHAPE_BOX, (text = "Box"))) {
+                    Shapes::Create(Procedural::SHAPE_BOX)
+                }
+                if (menu_label(CREATE_SHAPE_PYRAMID, (text = "Pyramid"))) {
+                    Shapes::Create(Procedural::SHAPE_PRISM, 0.7f, 0.0f, 4u)
+                }
+                if (menu_label(CREATE_SHAPE_FRUSTUM, (text = "Truncated pyramid"))) {
+                    Shapes::Create(Procedural::SHAPE_PRISM, 0.7f, 0.35f, 4u)
+                }
+                if (menu_label(CREATE_SHAPE_CONE, (text = "Cone"))) {
+                    Shapes::Create(Procedural::SHAPE_PRISM, 0.5f, 0.0f, 24u)
+                }
+                if (menu_label(CREATE_SHAPE_CYLINDER, (text = "Cylinder"))) {
+                    Shapes::Create(Procedural::SHAPE_PRISM)
+                }
+                if (menu_label(CREATE_SHAPE_SPHERE, (text = "Sphere"))) {
+                    Shapes::Create(Procedural::SHAPE_SPHERE)
+                }
+                if (menu_label(CREATE_SHAPE_TORUS, (text = "Torus"))) {
+                    Shapes::Create(Procedural::SHAPE_TORUS)
+                }
+                if (menu_label(CREATE_SHAPE_TUBE, (text = "Tube / cable"))) {
+                    Shapes::Create(Procedural::SHAPE_TUBE)
+                }
+                if (menu_label(CREATE_SHAPE_TETRA, (text = "Tetrahedron"))) {
+                    Shapes::Create(Procedural::SHAPE_TETRAHEDRON)
+                }
+                if (menu_label(CREATE_SHAPE_OCTA, (text = "Octahedron"))) {
+                    Shapes::Create(Procedural::SHAPE_OCTAHEDRON)
+                }
+                if (menu_label(CREATE_SHAPE_HELIX, (text = "Helix / spring"))) {
+                    Shapes::Create(Procedural::SHAPE_HELIX, 0.5f, 0.08f, 8u)
+                }
+            }
             separator(CREATE_SEP_1)
             if (menu_label(CREATE_LIGHT, (text = "Point Light"))) {
                 Primitives::CreatePointLight()
             }
             if (menu_label(CREATE_SUN, (text = "Directional Light"))) {
                 Primitives::CreateDirectionalLight()
+            }
+        }
+
+        menu(VIEW_MENU, (text = "View", enabled = true)) {
+            // The toggle is engine state; the widget only mirrors it, so a script reload or a
+            // second window cannot desync the menu from what the opaque pass draws.
+            VIEW_WIREFRAME.value = WireframeEnabled()
+            if (menu_item(VIEW_WIREFRAME, (text = "Wireframe"))) {
+                SetWireframeEnabled(VIEW_WIREFRAME.value)
+            }
+            VIEW_RAY_TRACE.value = RayTraceEnabled()
+            if (menu_item(VIEW_RAY_TRACE, (text = "Ray tracing"))) {
+                SetRayTraceEnabled(VIEW_RAY_TRACE.value)
             }
         }
 

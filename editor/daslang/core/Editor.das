@@ -24,6 +24,7 @@ require tryengine/core/Time
 require tryengine/ecs/TransformSystem
 require tryengine/ui/Ui
 require tryengine/ecs/Types
+require tryengine/render/Procedural
 require tryengine/core/Input
 // The live host only exists in the development hosts (the editor, the CLI gate and
 // the probes). The game pak is compiled without it, so these modules stay clean of
@@ -142,6 +143,9 @@ def EditorUpdate(){
         // GameUpdate owns the player loop and its single world transform pass.
         GameUpdate()
     } else {
+        // Generated geometry (shape recipes, cables) syncs before the world pass so the frame
+        // renders this update rather than the previous one.
+        Procedural::Update()
         Ui::Begin()
         Ui::End()
         // Edit mode has no player loop, but the editor camera and gizmos still move the world:

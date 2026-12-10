@@ -22,6 +22,7 @@ require tryengine/core/Time
 require tryengine/ecs/Schedule
 require tryengine/ecs/TransformSystem
 require tryengine/physics/Physics
+require tryengine/render/Procedural
 require tryengine/render/Render
 require tryengine/ui/Ui
 require tryengine/world/Scene
@@ -113,6 +114,8 @@ def private GameUiFrame() {
 [export, profile]
 def GameUpdate() {
     UpdateSession()
+    // Runtime geometry: recipe components own the meshes, the game host only keeps them in sync.
+    Procedural::Update()
 
     if (CanRun()) {
         Ecs::RunSystems("input")
