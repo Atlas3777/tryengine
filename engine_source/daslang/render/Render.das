@@ -39,10 +39,10 @@ def get_lights() : array<PointLightGPU>? {
     return unsafe(addr(lights))
 }
 
-//! The scene's sun. `direction` points from the surface toward the light; `direction.w` says
-//! whether the scene has one at all, `color_intensity.w` is the intensity and `params.x` is
-//! the shadow flag. `DirectionalLightGPU` on the C++ side mirrors this layout.
-//! Mirrors DirectionalLightGPU in RenderCommon.hpp: 28 bytes in Slang's natural layout.
+//! The scene's sun. `direction` points from the surface toward the light and `direction.w`
+//! says whether the scene has one at all; `color` is the packed sRGB RGBA8 word, `intensity`
+//! is the radiance multiplier and `cast_shadows` is the ray-query shadow flag. Mirrors
+//! DirectionalLightGPU in RenderCommon.hpp: 28 bytes in Slang's natural layout.
 [cpp_layout]
 struct DirectionalLightC {
     direction    : float4
