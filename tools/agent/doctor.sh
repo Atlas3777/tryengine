@@ -79,6 +79,13 @@ for mod in "${DAS_MODULES[@]}"; do
     fi
 done
 
+log "==> game project"
+if [[ -f "$ROOT/game/scripts/Game.das" ]]; then
+    ok "game project game/scripts/Game.das"
+else
+    warn "no game project: the editor needs game/scripts/Game.das (cp -r game.example game)"
+fi
+
 log "==> search tooling"
 if have sg; then
     # `sg` prints a deprecation banner on stderr; the version line is the first stdout line.
