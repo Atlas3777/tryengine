@@ -234,6 +234,10 @@ float3 SkyRadiance(float3 direction, float3 toLight, float3 sunRadiance)
     return SkyGradient(direction) + SkyGlow(direction, toLight, sunRadiance);
 }
 
+//! Roughness up to which a reflection is a ray and not a lobe. GGX uses `roughness` squared
+//! as its width, so 0.15 is a few degrees: narrower than that the mirror ray is the lobe.
+static const float MIRROR_ROUGHNESS = 0.15;
+
 float3 TracePath(float3 origin, float3 direction, inout uint state)
 {
     float3 radiance = float3(0.0, 0.0, 0.0);
@@ -279,23 +283,15 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         // term, so it is not added twice.
         radiance += throughput * AmbientDiffuse(surface, SkyAmbient(normal));
 
-        // The reflection is drawn from the material's own GGX lobe (a cone of uniform
-        // directions around the mirror ray lands where the lobe is nearly zero, so every rough
-        // surface turned into a noise field) and weighted by the material's reflectance.
-        //
-        // The weight is `f0`, not the Fresnel of the sampled half-vector. At the roughness that
-        // fills the frame `V·H` is small most of the time, so that Fresnel sits near one: it
-        // added a bright grazing sheen to every surface, which washed the image out and — since
-        // the weight multiplies a single stochastic sample — modulated the sampling noise by the
-        // view angle, so the noise itself drew rings around the camera axis.
-        float3 H = SampleGGXHalfVector(normal, rand01(state), rand01(state), surface.roughness);
-        float3 reflected = reflect(direction, H);
-        // A lobe sample can point back into the surface when the half-vector leans far away
-        // from the normal; flipping it about the normal keeps it on the visible side.
-        if (dot(reflected, normal) < 0.0)
-            reflected = normalize(reflected - 2.0 * dot(reflected, normal) * normal);
-        float3 reflection_weight = surface.f0;
-
+        // A lobe wide enough to blur the room is not something four rays can integrate: a
+        // stochastic sample of a high-contrast room lands either on the bright side or on the
+        // dark one, so the reflection collapses into the five levels k/4 and follows the
+        // scene's edges as rings on walls and streaks along floors. It also flickers while
+        // the camera moves. The raster path answers the same question analytically
+        // (`AmbientSpecular`), so a surface past the mirror roughness takes that stand-in and
+        // the path ends there, while a mirror keeps one sharp ray. Nothing in the reflection
+        // is stochastic any more.
+        float3 reflected = reflect(direction, normal);
         float3 f_amb = FresnelSchlickRoughness(max(dot(normal, V), 1e-4), surface.f0, surface.roughness);
 
         if (surface.transmissive)
@@ -321,10 +317,18 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
                 throughput *= surface.transmission * (1.0 - f_amb) * surface.albedo;
             }
         }
+        else if (surface.roughness < MIRROR_ROUGHNESS)
+        {
+            // The weight is `f0`, not the Fresnel of a sampled half-vector: at the roughness
+            // that fills a room `V·H` sits near zero most of the time and that Fresnel sits
+            // near one, which washed every surface out with a grazing sheen.
+            direction = reflected;
+            throughput *= surface.f0;
+        }
         else
         {
-            direction = reflected;
-            throughput *= reflection_weight;
+            radiance += throughput * AmbientSpecular(surface, normal, V);
+            break;
         }
 
         // Start the next ray on the side it is actually travelling to: a refracted ray that

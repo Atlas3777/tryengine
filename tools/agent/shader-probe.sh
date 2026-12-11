@@ -14,21 +14,29 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/env.sh"
 ensure_tmp
 need_tool g++
 
-libs=()
-lib_flags=()
+# Take the tree that was built last, not a fixed order. Both trees keep their own
+# libengine_resources.a, and one left behind by an older revision moves `ConfigValue` to a
+# different mangled `GetObject` than the header this probe compiles against: the link then
+# fails on a symbol the archive does contain.
+tree=""
+newest=0
 for dir in "$RELEASE_DIR" "$DEBUG_DIR"; do
-    core="$dir/engine_source/core/libengine_core.a"
     resources="$dir/engine_source/resources/libengine_resources.a"
-    eastl="$dir/_deps/eastl-build/libEASTL.a"
-    if [[ -f "$core" && -f "$resources" && -f "$eastl" ]]; then
-        libs=("$core" "$resources" "$eastl")
-        # core::Error has an extra checked_ member without NDEBUG; the probe TU must use the
-        # same layout as the library it links or std::expected misreads the result.
-        if [[ "$dir" == "$RELEASE_DIR" ]]; then lib_flags=(-DNDEBUG); fi
-        break
+    [[ -f "$dir/engine_source/core/libengine_core.a" && -f "$resources" &&
+        -f "$dir/_deps/eastl-build/libEASTL.a" ]] || continue
+    stamp="$(stat -c %Y "$resources")"
+    if [[ "$stamp" -gt "$newest" ]]; then
+        newest="$stamp"
+        tree="$dir"
     fi
 done
-[[ ${#libs[@]} -gt 0 ]] || die "engine_core/EASTL not found: run tools/agent/build.sh editor first"
+[[ -n "$tree" ]] || die "engine_core/EASTL not found: run tools/agent/build.sh editor first"
+libs=("$tree/engine_source/core/libengine_core.a" "$tree/engine_source/resources/libengine_resources.a"
+      "$tree/_deps/eastl-build/libEASTL.a")
+lib_flags=()
+# core::Error has an extra checked_ member without NDEBUG; the probe TU must use the same
+# layout as the library it links or std::expected misreads the result.
+if [[ "$tree" == "$RELEASE_DIR" ]]; then lib_flags=(-DNDEBUG); fi
 
 slang_lib="$(find "$ROOT/3rdparty/slang" -maxdepth 3 -name libslang.so | head -1)"
 [[ -n "$slang_lib" ]] || die "libslang.so is missing from 3rdparty/slang"

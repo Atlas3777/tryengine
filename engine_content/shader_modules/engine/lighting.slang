@@ -65,32 +65,6 @@ public float DistributionGGX(float NdotH, float rough)
     return a2 / max(PI_VALUE * d * d, 1e-7);
 }
 
-//! Orthonormal basis around the unit vector `n` (Duff et al., "Building an Orthonormal Basis,
-//! Revisited"): no branch, no stored tangent, no degenerate case at the poles.
-public float3x3 TangentFrame(float3 n)
-{
-    float s = n.z >= 0.0 ? 1.0 : -1.0;
-    float a = -1.0 / (s + n.z);
-    float b = n.x * n.y * a;
-    return float3x3(float3(1.0 + s * n.x * n.x * a, s * b, -s * n.x), float3(s * b, s + n.y * n.y * a, -n.y), n);
-}
-
-//! A half-vector drawn from the GGX lobe, for the ray tracer's stochastic reflection.
-//!
-//! Perturbing the mirror direction uniformly instead spends almost every sample where the
-//! BRDF is tiny: a rough surface needs hundreds of samples to stop sparkling, and the
-//! leftover noise forms visible patterns instead of an even blur.
-public float3 SampleGGXHalfVector(float3 normal, float u1, float u2, float roughness)
-{
-    float a = roughness * roughness;
-    float a2 = a * a;
-    float phi = 2.0 * PI_VALUE * u1;
-    float cosTheta = sqrt(max((1.0 - u2) / (1.0 + (a2 - 1.0) * u2), 0.0));
-    float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
-    float3 local = float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
-    return normalize(mul(local, TangentFrame(normal)));
-}
-
 public float GeometrySchlickGGX(float NdotX, float k)
 {
     return NdotX / (NdotX * (1.0 - k) + k);
