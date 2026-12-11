@@ -7,6 +7,7 @@ require imgui
 require imgui/imgui_widgets_builtin
 require imgui/imgui_containers_builtin
 require imgui/imgui_layout_builtin
+require imgui/imgui_scope_builtin
 require imgui/imgui_id_builtin
 require imgui/imgui_boost_runtime
 require imgui/imgui_boost_v2
@@ -785,7 +786,12 @@ def private draw_schema_field(ptr : void?; field : InspectField; ui : FieldUi; i
                 draw_struct_fields(ptr, EcsComponentIndexByName(field.typeName), "{id_prefix}_{field.name}")
             }
         } else {
-            draw_leaf(ptr, field.typeName, field.name, "{id_prefix}_{field.name}", ui)
+            // Поле не растягивается на всю ширину панели: инспектор сужают до колонки рядом с
+            // вьюпортом, а виджет во всю строку оставлял бы в узкой панели одно имя. Потолок
+            // один на все поля, иначе «position» и «segments» считались бы по-разному.
+            with_item_width(clamp(GetContentRegionAvail().x - 90.0f, 60.0f, 140.0f)) {
+                draw_leaf(ptr, field.typeName, field.name, "{id_prefix}_{field.name}", ui)
+            }
         }
     }
 }

@@ -489,17 +489,38 @@ def private PackChannel(value : float) : int {
     return int(v * 255.0f + 0.5f)
 }
 
-//! A scalar whose label is hidden no longer prints its own value, so its row prints the
-//! number after the widget. A vector, a colour or a texture widget already shows its
-//! components, and a second copy of the same numbers is noise.
-def private IsScalarParam(p : MaterialParam) : bool {
-    if (p.kind == "texture" || p.color) {
-        return false
+//! Width of the editable value at the end of a row, and the ceiling for the bar in front of
+//! it. A material panel is docked beside the viewport and has to survive being narrow, so a
+//! row never grows wider than this: a 400-pixel bar just squeezes the panel's other columns.
+def private ValueBoxWidth() : float {
+    return 76.0f
+}
+
+def private BarWidth() : float {
+    return clamp(GetContentRegionAvail().x - ValueBoxWidth() - 12.0f, 60.0f, 150.0f)
+}
+
+//! The float a slider travels over is also a number to type, so the row ends with a small
+//! input field. It writes through `SetParam` like every other widget, and `%.3f` keeps the
+//! row from growing a digit — a raw float prints seven significant digits.
+def private DrawFloatValueBox(p : MaterialParam) {
+    let field = GetParamField(p)
+    if (field == null) {
+        return
     }
-    if (p.value_type == "i64" || p.value_type == "u64") {
-        return true
+    var v = 0.0f
+    if (field.value is _float) { v = field.value as _float }
+    var changed = false
+    unsafe {
+        changed = edit_input_scalar(addr(v), (id = "value", text = "##value", step = 0.0f, step_fast = 0.0f,
+                                               format = "%.3f"))
     }
-    return p.value_type == "f32" || p.value_type == "i32" || p.value_type == "u32"
+    if (!changed) {
+        return
+    }
+    if (p.has_min && v < p.min_value) { v = p.min_value }
+    if (p.has_max && v > p.max_value) { v = p.max_value }
+    SetParam(p, ConfigValue(_float = v))
 }
 
 def private DrawParam(p : MaterialParam) {
@@ -520,12 +541,12 @@ def private DrawParam(p : MaterialParam) {
         if (material_readonly) {
             text("{title} = {ValueToString(field.value)}")
         } else {
-            // Одна строка на параметр: имя, виджет, для скаляра — значение. Имя стоит перед
+            // Одна строка на параметр: имя, виджет, для float — поле ввода. Имя стоит перед
             // виджетом и не меняется, поэтому виджет не сдвигается, пока значение растёт на
-            // цифру: ImGui ставит `same_line`-виджет по выводу предыдущего. Само значение
-            // рисуется после виджета, поэтому его ширина уже ничего не двигает.
+            // цифру: ImGui ставит `same_line`-виджет по выводу предыдущего.
             text("{title}")
             same_line()
+            PushItemWidth(BarWidth())
             if (p.kind == "texture") {
                 var v = 0ul
                 if (field.value is _uint64) { v = field.value as _uint64 }
@@ -573,35 +594,35 @@ def private DrawParam(p : MaterialParam) {
                 var v = 0.0f
                 if (field.value is _float) { v = field.value as _float }
                 var changed = false
-                unsafe { changed = edit_drag_scalar(addr(v), (id = "f32", text = "##f32", speed = 0.01f, v_min = 0.0f, v_max = 0.0f, format = " ")) }
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "f32", text = "##f32", speed = 0.01f, v_min = 0.0f, v_max = 0.0f)) }
                 if (changed) { SetParam(p, ConfigValue(_float = v)) }
 
             } elif (p.value_type == "i32") {
                 var v = 0
                 if (field.value is _int) { v = field.value as _int }
                 var changed = false
-                unsafe { changed = edit_drag_scalar(addr(v), (id = "i32", text = "##i32", speed = 1.0f, v_min = 0, v_max = 0, format = " ")) }
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "i32", text = "##i32", speed = 1.0f, v_min = 0, v_max = 0)) }
                 if (changed) { SetParam(p, ConfigValue(_int = v)) }
 
             } elif (p.value_type == "u32") {
                 var v = 0u
                 if (field.value is _uint) { v = field.value as _uint }
                 var changed = false
-                unsafe { changed = edit_drag_scalar(addr(v), (id = "u32", text = "##u32", speed = 1.0f, v_min = 0u, v_max = 0u, format = " ")) }
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "u32", text = "##u32", speed = 1.0f, v_min = 0u, v_max = 0u)) }
                 if (changed) { SetParam(p, ConfigValue(_uint = v)) }
 
             } elif (p.value_type == "i64") {
                 var v = 0l
                 if (field.value is _int64) { v = field.value as _int64 }
                 var changed = false
-                unsafe { changed = edit_drag_scalar(addr(v), (id = "i64", text = "##i64", speed = 1.0f, v_min = 0l, v_max = 0l, format = " ")) }
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "i64", text = "##i64", speed = 1.0f, v_min = 0l, v_max = 0l, format = "%lld")) }
                 if (changed) { SetParam(p, ConfigValue(_int64 = v)) }
 
             } elif (p.value_type == "u64") {
                 var v = 0ul
                 if (field.value is _uint64) { v = field.value as _uint64 }
                 var changed = false
-                unsafe { changed = edit_drag_scalar(addr(v), (id = "u64", text = "##u64", speed = 1.0f, v_min = 0ul, v_max = 0ul, format = " ")) }
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "u64", text = "##u64", speed = 1.0f, v_min = 0ul, v_max = 0ul, format = "%llu")) }
                 if (changed) { SetParam(p, ConfigValue(_uint64 = v)) }
 
             } elif (p.value_type == "f32x2") {
@@ -673,9 +694,12 @@ def private DrawParam(p : MaterialParam) {
             } else {
                 text("no editor for this type")
             }
-            if (IsScalarParam(p)) {
+            PopItemWidth()
+            if (p.value_type == "f32") {
                 same_line()
-                text("{ValueToString(field.value)}")
+                with_item_width(ValueBoxWidth()) {
+                    DrawFloatValueBox(p)
+                }
             }
         }
     }
@@ -856,7 +880,7 @@ def private SyncFromSelected() : bool {
 def private ValueToString(val : ConfigValue) : string {
     // Three decimals: a raw float prints seven significant digits, and a row that reads
     // "roughness 0.33333334" is noise in a panel that is meant to show a knob.
-    if (val is _float) { return "{round((val as _float) * 1000.0f) * 0.001f}" }
+    if (val is _float) { return "{round((val as _float) * 1000.0f) / 1000.0f}" }
     if (val is _int) { return "{val as _int}" }
     if (val is _uint) { return "{val as _uint:d}" }
     if (val is _int64) { return "{val as _int64:d}" }
