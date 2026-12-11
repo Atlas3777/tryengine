@@ -89,7 +89,6 @@ void RayTracePass::Collect(CollectContext& ctx) {
 
     camera_ = *camera;
     extent_ = *extent;
-    frame_index_ = ctx.frame_index;
     sun_ = CollectDirectionalLight(ctx.engine);
 
     draws_.assign(queue.begin(), queue.end());
@@ -181,6 +180,10 @@ uint64_t RayTracePass::HistoryKey() const {
         mix(&draw.material, sizeof(draw.material));
         mix(&draw.model_matrix, sizeof(draw.model_matrix));
     }
+    // The material coefficients are part of the image, and their pointer in the draw list is
+    // not: editing roughness in the Inspector writes into the same material. Without them the
+    // edit only ever reached the pixel with the 1/(n+1) blend weight, i.e. not at all.
+    mix(materials_.data(), materials_.size() * sizeof(MaterialRecord));
     return hash;
 }
 
@@ -260,7 +263,11 @@ void RayTracePass::Execute(RGExecuteContext& ctx) {
     scene.samples = kSamplesPerPixel;
     scene.max_bounces = kMaxBounces;
     scene.sun_shadows = sun_.cast_shadows > 0.5f ? 1u : 0u;
-    scene.seed = frame_index_;
+    // A fresh sample set per accumulated frame: the pass reuses the accumulation index as the
+    // seed, so the noise of frame N is not the noise of frame N - 1 and the history actually
+    // averages. Seeding from the frame slot instead repeated the same few paths forever, which
+    // froze their noise into the image instead of converging.
+    scene.seed = history_sample_;
     scene.history = history_address_;
     scene.history_sample = history_sample_;
 

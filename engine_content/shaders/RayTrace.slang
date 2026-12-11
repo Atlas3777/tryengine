@@ -102,13 +102,6 @@ float rand01(inout uint state)
     return float(state) * (1.0 / 4294967295.0);
 }
 
-float3 randUnitVector(inout uint state)
-{
-    float z = rand01(state) * 2.0 - 1.0;
-    float a = rand01(state) * 6.28318530718;
-    float r = sqrt(max(0.0, 1.0 - z * z));
-    return float3(r * cos(a), r * sin(a), z);
-}
 
 // ============================================================================
 // SCENE QUERIES
@@ -283,19 +276,20 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
 
         // Diffuse sky light. The specular half is the traced reflection below, not a separate
         // term, so it is not added twice.
-        radiance += throughput * AmbientDiffuse(surface, normal, V, SkyAmbient(normal));
+        radiance += throughput * AmbientDiffuse(surface, SkyAmbient(normal));
 
-        float3 reflected = reflect(direction, normal);
-        // The blur cone follows the authored roughness squared (the GGX alpha), not the clamped
-        // one: the clamp only keeps the sun highlight above a pixel, and treating it as a real
-        // roughness smeared a mirror (0.02 became 0.045 -> a noisy reflection at 4 samples).
-        float blur = material.roughness * material.roughness;
-        if (blur > 0.0)
-            reflected = normalize(reflected + randUnitVector(state) * blur);
-        // The jitter must not push the reflection under the surface; flipping about the
-        // shading normal keeps it on the visible side without a per-pixel switch to the face.
+        // The reflection is drawn from the material's own GGX lobe and carries the Fresnel of
+        // the sampled half-vector, the same weight the raster path gives its environment
+        // reflection. A cone of uniform directions around the mirror ray looked similar on
+        // average but turned every rough surface into a noise field: its samples land where
+        // the lobe is nearly zero, and the surviving noise formed rings on grazing surfaces.
+        float3 H = SampleGGXHalfVector(normal, rand01(state), rand01(state), surface.roughness);
+        float3 reflected = reflect(direction, H);
+        // A lobe sample can point back into the surface when the half-vector leans far away
+        // from the normal; flipping it about the normal keeps it on the visible side.
         if (dot(reflected, normal) < 0.0)
             reflected = normalize(reflected - 2.0 * dot(reflected, normal) * normal);
+        float3 reflection_weight = FresnelSchlick(max(dot(V, H), 1e-4), surface.f0);
 
         float3 f_amb = FresnelSchlickRoughness(max(dot(normal, V), 1e-4), surface.f0, surface.roughness);
 
@@ -325,7 +319,7 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         else
         {
             direction = reflected;
-            throughput *= f_amb;
+            throughput *= reflection_weight;
         }
 
         // Start the next ray on the side it is actually travelling to: a refracted ray that
@@ -394,8 +388,14 @@ float4 fsMain(float4 position : SV_Position) : SV_Target
         pc.scene->history[index] = float4(color, 1.0);
     }
 
-    // Reinhard tone map and gamma: the traced radiance is unbounded, the target is UNORM.
-    color = color / (1.0 + color);
-    color = pow(color, float3(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));
+    // The target is 8 bits: a large smooth gradient (the sky, the ambient falloff) has fewer
+    // levels than steps and reads as bands. One least-significant-bit of noise breaks the steps
+    // up, and the accumulation averages it away, so it costs nothing in the converged image.
+    color += (rand01(state) - 0.5) / 255.0;
+
+    // Written as linear radiance, exactly like the raster path writes Standard.slang's output:
+    // SceneColor is the same 8-bit target and the viewport converts it once on display. Tone
+    // mapping here would convert it a second time, which washed the traced image out and
+    // squeezed the gradients into so few of the 255 levels that they stepped into bands.
     return float4(color, 1.0);
 }

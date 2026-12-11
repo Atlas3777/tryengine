@@ -108,7 +108,6 @@ public:
     CameraData camera_{};
     DirectionalLightGPU sun_{};
     VkExtent2D extent_{};
-    uint32_t frame_index_ = 0;
 
     VmaAllocation history_allocation_ = VK_NULL_HANDLE;
     VmaAllocator history_allocator_ = VK_NULL_HANDLE;

@@ -105,7 +105,7 @@ float4 fsMain(PBRVSOutput input) : SV_Target
     // ---- 2. Sky light ----
     // The sun's diffuse and specular lobes are the same BRDF the point lights use; only the
     // radiance is occluded by a shadow ray.
-    float3 color = AmbientDiffuse(surface, N, V, SkyAmbient(N)) + AmbientSpecular(surface, N, V);
+    float3 color = AmbientDiffuse(surface, SkyAmbient(N)) + AmbientSpecular(surface, N, V);
 
     // ---- 3. Point lights ----
     for (uint i = 0; i < pc.fragment->lightCount; i++)
