@@ -30,7 +30,7 @@ Linux; сборка — CMake + Ninja с GCC 15, `ccache` и `mold`.
 | `editor/daslang` | редакторские скрипты (`require tryeditor/...`): `EntryPoint.das` остаётся в корне, остальное — `core/` и `panels/{assets,build,scene,debug}/` |
 | `game_client` | рантайм-приложение (читает `./script_pak`, `.das` не компилирует) |
 | `game_server` | headless-заглушка; в сборку пока не добавлена |
-| `game/scripts`, `game/assets`, `game/shaders`, `game/shader_modules`, `game/artifacts` | игровая логика (`scripts/`: `Game.das` в корне, `core/`, `screens/`, `ui/`, `gameplay/`), контент, шейдеры, их модули и артефакты |
+| `game/` | **проект игры, а не часть движка**: свой репозиторий, движок его не отслеживает (`.gitignore`). Логика (`scripts/`), контент, шейдеры, артефакты. Шаблон — `game.example/`, копируется в `game/` при развёртывании |
 | `engine_content` | поставляемый с движком контент: `assets`, `shaders`, `shader_modules` и их артефакты |
 | `modules/` | по папке на daslang-модуль: дескриптор `.das_module` (в git) и собранный `.shared_module` |
 | `build-debug`, `build-release` | каталоги сборки CMake (генерируются) |
@@ -177,6 +177,10 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - Запуск: `tools/agent/test.sh [имя ...]`, `--list`, `-j N`, `-v`; логи в
   `tools/agent/.tmp/tests/`. Нужны собранные `modules/`, как и гейту.
 - Новый тест кладётся в `tools/tests/<тема>.das`; раннер находит его сам.
+- Сюита не знает про игру: тестовые ассеты (мета-файлы, сцена, префаб) лежат в
+  `tools/tests/fixtures/` и принадлежат тесту. Тест, которому нужен файл, читает фикстуру, а
+  не `game/` — иначе `test.sh` перестаёт работать на чекауте без проекта игры. Тестов,
+  требующих `require trygame/...`, в движке нет: игровая логика проверяется в проекте игры.
 
 ### `script_pak`
 
@@ -557,7 +561,7 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 ## 8. Границы
 
 Никогда не изменяй и не коммить: `3rdparty/`, `build-*/`, `.idea/`,
-`script_pak`, `content/`, `engine_content/artifacts`, `game/artifacts`,
+`script_pak`, `content/`, `engine_content/artifacts`, `game/`,
 `*.shared_module`, `*.das_module.manifest`, `.cache/`.
 
 Никогда не запускай: `git push --force`, `git reset --hard` в общей ветке, `rm -rf` вне
