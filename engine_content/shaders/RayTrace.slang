@@ -71,6 +71,7 @@ public struct TraceScene
     public float4*  history;        // one linear radiance value per pixel, accumulated across frames
     public TraceInstance* instances;
     public TraceMaterial* materials;
+    public uint     historyEnabled;  // 0 = no buffer this frame: do not touch `history`
 };
 
 struct RayTracePushConstants
@@ -379,10 +380,13 @@ float4 fsMain(float4 position : SV_Position) : SV_Target
     // blends into a history buffer instead, and the pass resets the sample index when the
     // camera or the scene changes; while the camera moves the image is just the current
     // frame, and a still image converges.
+    // The buffer exists only in accumulate mode. The flag guards the write as well as the read:
+    // the pass does not allocate a buffer otherwise, and writing through the null pointer took
+    // the whole device down.
     uint2 pixel = uint2(position.xy);
     uint width = uint(pc.scene->screenWidth);
     uint height = uint(pc.scene->screenHeight);
-    if (pixel.x < width && pixel.y < height)
+    if (pc.scene->historyEnabled != 0u && pixel.x < width && pixel.y < height)
     {
         uint index = pixel.y * width + pixel.x;
         // Sample 0 writes the first value; reading it before would mix in uninitialised

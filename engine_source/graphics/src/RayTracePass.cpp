@@ -21,6 +21,7 @@ static_assert(sizeof(RayTracePass::InstanceRecord) == 192, "InstanceRecord must 
 static_assert(sizeof(RayTracePass::SceneRecord) == 240, "SceneRecord must match TraceScene");
 static_assert(offsetof(RayTracePass::SceneRecord, history) == 208, "TraceScene.history offset");
 static_assert(offsetof(RayTracePass::SceneRecord, history_sample) == 200, "TraceScene.historySample offset");
+static_assert(offsetof(RayTracePass::SceneRecord, history_enabled) == 232, "TraceScene.historyEnabled offset");
 
 //! Samples per pixel per frame. Two keeps the preview interactive on a laptop GPU; the image
 //! is still traced at full resolution, so this is the only quality knob the lab needs.
@@ -277,7 +278,8 @@ void RayTracePass::Execute(RGExecuteContext& ctx) {
     scene.seed = history_sample_;
     scene.history = history_address_;
     // A reset frame: the shader ignores the history and writes the current frame's value.
-    scene.history_sample = accumulate_ ? history_sample_ : 0u;
+    scene.history_sample = history_sample_;
+    scene.history_enabled = accumulate_ ? 1u : 0u;
 
     const size_t instance_bytes = sizeof(InstanceRecord) * instances_.size();
     const size_t material_bytes = sizeof(MaterialRecord) * materials_.size();

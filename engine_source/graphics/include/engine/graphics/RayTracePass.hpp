@@ -87,6 +87,9 @@ public:
         VkDeviceAddress history = 0;  // one float4 of linear radiance per pixel
         VkDeviceAddress instances = 0;
         VkDeviceAddress materials = 0;
+        //! The history buffer exists only while the pass accumulates; the shader guards both
+        //! its read and its write with this flag.
+        uint32_t history_enabled = 0;
     };
 
     void BuildTables();
