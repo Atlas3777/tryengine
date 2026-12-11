@@ -489,6 +489,19 @@ def private PackChannel(value : float) : int {
     return int(v * 255.0f + 0.5f)
 }
 
+//! A scalar whose label is hidden no longer prints its own value, so its row prints the
+//! number after the widget. A vector, a colour or a texture widget already shows its
+//! components, and a second copy of the same numbers is noise.
+def private IsScalarParam(p : MaterialParam) : bool {
+    if (p.kind == "texture" || p.color) {
+        return false
+    }
+    if (p.value_type == "i64" || p.value_type == "u64") {
+        return true
+    }
+    return p.value_type == "f32" || p.value_type == "i32" || p.value_type == "u32"
+}
+
 def private DrawParam(p : MaterialParam) {
     EnsureParam(p)
     let field = GetParamField(p)
@@ -506,154 +519,164 @@ def private DrawParam(p : MaterialParam) {
     with_id(p.name) {
         if (material_readonly) {
             text("{title} = {ValueToString(field.value)}")
-        } elif (p.kind == "texture") {
-            var v = 0ul
-            if (field.value is _uint64) { v = field.value as _uint64 }
-            var changed = false
-            unsafe { changed = edit_drag_scalar(addr(v), (id = "tex", text = title, speed = 1.0f, v_min = 0ul, v_max = 0ul, format = "%llu")) }
-            if (changed) { SetParam(p, ConfigValue(_uint64 = v)) }
-
-        } elif (p.value_type == "f32" && p.has_min && p.has_max && abs(p.curve - 1.0f) > 0.001f) {
-            // A curved slider: the widget travels in the normalised value raised to `curve`,
-            // so a roughness slider spends its travel where the image actually changes. The
-            // stored value stays linear — the label shows it, and the shader never sees the
-            // curve. The label carries a `##` id, otherwise a changing text would change the
-            // widget id every frame and the drag would lose its state.
-            var v = 0.0f
-            if (field.value is _float) { v = field.value as _float }
-            let span = p.max_value - p.min_value
-            var s = span > 0.0f ? pow(Clamp01((v - p.min_value) / span), p.curve) : 0.0f
-            // The value is drawn as text, not inside the label: ImGui hashes the whole label
-            // for the widget id, so a label carrying the value would get a new id every frame
-            // and the drag would never stay active. `##` only hides text, it does not strip it
-            // from the id.
-            text("{p.name} = {v}")
-            same_line()
-            var changed = false
-            unsafe {
-                changed = edit_slider_scalar(addr(s), (id = "f32_curve", text = "##f32_curve", v_min = 0.0f,
-                                                       v_max = 1.0f, format = " ",
-                                                       flags = ImGuiSliderFlags.NoInput))
-            }
-            if (changed && span > 0.0f) {
-                v = p.min_value + span * pow(Clamp01(s), 1.0f / p.curve)
-                SetParam(p, ConfigValue(_float = v))
-            }
-
-        } elif (p.value_type == "f32") {
-            var v = 0.0f
-            if (field.value is _float) { v = field.value as _float }
-            var changed = false
-            if (p.has_min && p.has_max) {
-                var lo = p.min_value
-                var hi = p.max_value
-                unsafe { changed = edit_drag_scalar(addr(v), (id = "f32", text = title, speed = 0.01f, v_min = lo, v_max = hi)) }
-            } else {
-                unsafe { changed = edit_drag_scalar(addr(v), (id = "f32", text = title, speed = 0.01f)) }
-            }
-            if (changed) {
-                // Ctrl+Click input bypasses the widget bounds, so a typed value is clamped here.
-                if (p.has_min && v < p.min_value) { v = p.min_value }
-                if (p.has_max && v > p.max_value) { v = p.max_value }
-                SetParam(p, ConfigValue(_float = v))
-            }
-
-        } elif (p.value_type == "i32") {
-            var v = 0
-            if (field.value is _int) { v = field.value as _int }
-            var changed = false
-            unsafe { changed = edit_drag_scalar(addr(v), (id = "i32", text = title, speed = 1.0f)) }
-            if (changed) { SetParam(p, ConfigValue(_int = v)) }
-
-        } elif (p.value_type == "u32") {
-            var v = 0u
-            if (field.value is _uint) { v = field.value as _uint }
-            var changed = false
-            unsafe { changed = edit_drag_scalar(addr(v), (id = "u32", text = title, speed = 1.0f)) }
-            if (changed) { SetParam(p, ConfigValue(_uint = v)) }
-
-        } elif (p.value_type == "i64") {
-            var v = 0l
-            if (field.value is _int64) { v = field.value as _int64 }
-            var changed = false
-            unsafe { changed = edit_drag_scalar(addr(v), (id = "i64", text = title, speed = 1.0f, v_min = 0l, v_max = 0l, format = "%lld")) }
-            if (changed) { SetParam(p, ConfigValue(_int64 = v)) }
-
-        } elif (p.value_type == "u64") {
-            var v = 0ul
-            if (field.value is _uint64) { v = field.value as _uint64 }
-            var changed = false
-            unsafe { changed = edit_drag_scalar(addr(v), (id = "u64", text = title, speed = 1.0f, v_min = 0ul, v_max = 0ul, format = "%llu")) }
-            if (changed) { SetParam(p, ConfigValue(_uint64 = v)) }
-
-        } elif (p.value_type == "f32x2") {
-            var v = float2(0.0f)
-            if (field.value is _float2) { v = field.value as _float2 }
-            var changed = false
-            unsafe { changed = edit_drag_float2(addr(v), (id = "f32x2", text = title, speed = 0.01f)) }
-            if (changed) { SetParam(p, ConfigValue(_float2 = v)) }
-
-        } elif (p.value_type == "f32x3") {
-            var v = float3(0.0f)
-            if (field.value is _float3) { v = field.value as _float3 }
-            var changed = false
-            unsafe { changed = edit_drag_float3(addr(v), (id = "f32x3", text = title, speed = 0.01f)) }
-            if (changed) { SetParam(p, ConfigValue(_float3 = v)) }
-
-        } elif (p.value_type == "f32x4") {
-            var v = float4(0.0f)
-            if (field.value is _float4) { v = field.value as _float4 }
-            var changed = false
-            unsafe { changed = edit_drag_float4(addr(v), (id = "f32x4", text = title, speed = 0.01f)) }
-            if (changed) { SetParam(p, ConfigValue(_float4 = v)) }
-
-        } elif (p.value_type == "u8x4" && p.color) {
-            var bytes = ubyte4(255, 255, 255, 255)
-            if (field.value is _ubyte4) { bytes = field.value as _ubyte4 }
-            var v = float4(float(bytes.x), float(bytes.y), float(bytes.z), float(bytes.w)) * (1.0f / 255.0f)
-            var changed = false
-            unsafe { changed = edit_color_edit4(addr(v), (id = "u8x4", text = title)) }
-            if (changed) {
-                SetParam(p, ConfigValue(_ubyte4 = ubyte4(PackChannel(v.x), PackChannel(v.y), PackChannel(v.z), PackChannel(v.w))))
-            }
-
-        } elif (p.value_type == "u8x3" && p.color) {
-            var bytes = ubyte3(255, 255, 255)
-            if (field.value is _ubyte3) { bytes = field.value as _ubyte3 }
-            var v = float3(float(bytes.x), float(bytes.y), float(bytes.z)) * (1.0f / 255.0f)
-            var changed = false
-            unsafe { changed = edit_color_edit3(addr(v), (id = "u8x3", text = title)) }
-            if (changed) {
-                SetParam(p, ConfigValue(_ubyte3 = ubyte3(PackChannel(v.x), PackChannel(v.y), PackChannel(v.z))))
-            }
-
-        } elif (p.value_type == "i32x2") {
-            var v = int2(0)
-            if (field.value is _int2) { v = field.value as _int2 }
-            var changed = false
-            unsafe { changed = edit_drag_int2(addr(v), (id = "i32x2", text = title, speed = 1.0f)) }
-            if (changed) { SetParam(p, ConfigValue(_int2 = v)) }
-
-        } elif (p.value_type == "i32x3") {
-            var v = int3(0)
-            if (field.value is _int3) { v = field.value as _int3 }
-            var changed = false
-            unsafe { changed = edit_drag_int3(addr(v), (id = "i32x3", text = title, speed = 1.0f)) }
-            if (changed) { SetParam(p, ConfigValue(_int3 = v)) }
-
-        } elif (p.value_type == "i32x4") {
-            var v = int4(0)
-            if (field.value is _int4) { v = field.value as _int4 }
-            var changed = false
-            unsafe { changed = edit_drag_int4(addr(v), (id = "i32x4", text = title, speed = 1.0f)) }
-            if (changed) { SetParam(p, ConfigValue(_int4 = v)) }
-
-        } elif (p.value_type == "f32m3x3" || p.value_type == "f32m3x4" || p.value_type == "f32m4x4") {
-            text("{title}: matrix editing is not implemented yet")
-        } elif (p.value_type == "u32x2" || p.value_type == "u32x3" || p.value_type == "u32x4") {
-            text("{title}: uint vector editing is not implemented yet")
         } else {
-            text("{title}: no editor for this type")
+            // Одна строка на параметр: имя, виджет, для скаляра — значение. Имя стоит перед
+            // виджетом и не меняется, поэтому виджет не сдвигается, пока значение растёт на
+            // цифру: ImGui ставит `same_line`-виджет по выводу предыдущего. Само значение
+            // рисуется после виджета, поэтому его ширина уже ничего не двигает.
+            text("{title}")
+            same_line()
+            if (p.kind == "texture") {
+                var v = 0ul
+                if (field.value is _uint64) { v = field.value as _uint64 }
+                var changed = false
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "tex", text = "##tex", speed = 1.0f, v_min = 0ul, v_max = 0ul, format = "%llu")) }
+                if (changed) { SetParam(p, ConfigValue(_uint64 = v)) }
+
+            } elif (p.value_type == "f32" && p.has_min && p.has_max && abs(p.curve - 1.0f) <= 0.001f) {
+                // A float the shader bounds is a slider, so the travel of the widget is the
+                // range the shader accepts and the value cannot leave it by dragging.
+                var v = 0.0f
+                if (field.value is _float) { v = field.value as _float }
+                var changed = false
+                unsafe {
+                    changed = edit_slider_scalar(addr(v), (id = "f32", text = "##f32", v_min = p.min_value,
+                                                           v_max = p.max_value, format = " "))
+                }
+                if (changed) {
+                    // Ctrl+Click input bypasses the widget bounds, so a typed value is clamped.
+                    if (v < p.min_value) { v = p.min_value }
+                    if (v > p.max_value) { v = p.max_value }
+                    SetParam(p, ConfigValue(_float = v))
+                }
+
+            } elif (p.value_type == "f32" && p.has_min && p.has_max) {
+                // A curved slider travels in the normalised value raised to `curve`, so a
+                // roughness slider spends its travel where the image actually changes. The
+                // stored value stays linear; the shader never sees the curve.
+                var v = 0.0f
+                if (field.value is _float) { v = field.value as _float }
+                let span = p.max_value - p.min_value
+                var s = span > 0.0f ? pow(Clamp01((v - p.min_value) / span), p.curve) : 0.0f
+                var changed = false
+                unsafe {
+                    changed = edit_slider_scalar(addr(s), (id = "f32_curve", text = "##f32_curve", v_min = 0.0f,
+                                                           v_max = 1.0f, format = " ",
+                                                           flags = ImGuiSliderFlags.NoInput))
+                }
+                if (changed && span > 0.0f) {
+                    v = p.min_value + span * pow(Clamp01(s), 1.0f / p.curve)
+                    SetParam(p, ConfigValue(_float = v))
+                }
+
+            } elif (p.value_type == "f32") {
+                var v = 0.0f
+                if (field.value is _float) { v = field.value as _float }
+                var changed = false
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "f32", text = "##f32", speed = 0.01f, v_min = 0.0f, v_max = 0.0f, format = " ")) }
+                if (changed) { SetParam(p, ConfigValue(_float = v)) }
+
+            } elif (p.value_type == "i32") {
+                var v = 0
+                if (field.value is _int) { v = field.value as _int }
+                var changed = false
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "i32", text = "##i32", speed = 1.0f, v_min = 0, v_max = 0, format = " ")) }
+                if (changed) { SetParam(p, ConfigValue(_int = v)) }
+
+            } elif (p.value_type == "u32") {
+                var v = 0u
+                if (field.value is _uint) { v = field.value as _uint }
+                var changed = false
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "u32", text = "##u32", speed = 1.0f, v_min = 0u, v_max = 0u, format = " ")) }
+                if (changed) { SetParam(p, ConfigValue(_uint = v)) }
+
+            } elif (p.value_type == "i64") {
+                var v = 0l
+                if (field.value is _int64) { v = field.value as _int64 }
+                var changed = false
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "i64", text = "##i64", speed = 1.0f, v_min = 0l, v_max = 0l, format = " ")) }
+                if (changed) { SetParam(p, ConfigValue(_int64 = v)) }
+
+            } elif (p.value_type == "u64") {
+                var v = 0ul
+                if (field.value is _uint64) { v = field.value as _uint64 }
+                var changed = false
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "u64", text = "##u64", speed = 1.0f, v_min = 0ul, v_max = 0ul, format = " ")) }
+                if (changed) { SetParam(p, ConfigValue(_uint64 = v)) }
+
+            } elif (p.value_type == "f32x2") {
+                var v = float2(0.0f)
+                if (field.value is _float2) { v = field.value as _float2 }
+                var changed = false
+                unsafe { changed = edit_drag_float2(addr(v), (id = "f32x2", text = "##f32x2", speed = 0.01f)) }
+                if (changed) { SetParam(p, ConfigValue(_float2 = v)) }
+
+            } elif (p.value_type == "f32x3") {
+                var v = float3(0.0f)
+                if (field.value is _float3) { v = field.value as _float3 }
+                var changed = false
+                unsafe { changed = edit_drag_float3(addr(v), (id = "f32x3", text = "##f32x3", speed = 0.01f)) }
+                if (changed) { SetParam(p, ConfigValue(_float3 = v)) }
+
+            } elif (p.value_type == "f32x4") {
+                var v = float4(0.0f)
+                if (field.value is _float4) { v = field.value as _float4 }
+                var changed = false
+                unsafe { changed = edit_drag_float4(addr(v), (id = "f32x4", text = "##f32x4", speed = 0.01f)) }
+                if (changed) { SetParam(p, ConfigValue(_float4 = v)) }
+
+            } elif (p.value_type == "u8x4" && p.color) {
+                var bytes = ubyte4(255, 255, 255, 255)
+                if (field.value is _ubyte4) { bytes = field.value as _ubyte4 }
+                var v = float4(float(bytes.x), float(bytes.y), float(bytes.z), float(bytes.w)) * (1.0f / 255.0f)
+                var changed = false
+                unsafe { changed = edit_color_edit4(addr(v), (id = "u8x4", text = "##u8x4")) }
+                if (changed) {
+                    SetParam(p, ConfigValue(_ubyte4 = ubyte4(PackChannel(v.x), PackChannel(v.y), PackChannel(v.z), PackChannel(v.w))))
+                }
+
+            } elif (p.value_type == "u8x3" && p.color) {
+                var bytes = ubyte3(255, 255, 255)
+                if (field.value is _ubyte3) { bytes = field.value as _ubyte3 }
+                var v = float3(float(bytes.x), float(bytes.y), float(bytes.z)) * (1.0f / 255.0f)
+                var changed = false
+                unsafe { changed = edit_color_edit3(addr(v), (id = "u8x3", text = "##u8x3")) }
+                if (changed) {
+                    SetParam(p, ConfigValue(_ubyte3 = ubyte3(PackChannel(v.x), PackChannel(v.y), PackChannel(v.z))))
+                }
+
+            } elif (p.value_type == "i32x2") {
+                var v = int2(0)
+                if (field.value is _int2) { v = field.value as _int2 }
+                var changed = false
+                unsafe { changed = edit_drag_int2(addr(v), (id = "i32x2", text = "##i32x2", speed = 1.0f)) }
+                if (changed) { SetParam(p, ConfigValue(_int2 = v)) }
+
+            } elif (p.value_type == "i32x3") {
+                var v = int3(0)
+                if (field.value is _int3) { v = field.value as _int3 }
+                var changed = false
+                unsafe { changed = edit_drag_int3(addr(v), (id = "i32x3", text = "##i32x3", speed = 1.0f)) }
+                if (changed) { SetParam(p, ConfigValue(_int3 = v)) }
+
+            } elif (p.value_type == "i32x4") {
+                var v = int4(0)
+                if (field.value is _int4) { v = field.value as _int4 }
+                var changed = false
+                unsafe { changed = edit_drag_int4(addr(v), (id = "i32x4", text = "##i32x4", speed = 1.0f)) }
+                if (changed) { SetParam(p, ConfigValue(_int4 = v)) }
+
+            } elif (p.value_type == "f32m3x3" || p.value_type == "f32m3x4" || p.value_type == "f32m4x4") {
+                text("matrix editing is not implemented yet")
+            } elif (p.value_type == "u32x2" || p.value_type == "u32x3" || p.value_type == "u32x4") {
+                text("uint vector editing is not implemented yet")
+            } else {
+                text("no editor for this type")
+            }
+            if (IsScalarParam(p)) {
+                same_line()
+                text("{ValueToString(field.value)}")
+            }
         }
     }
 }
@@ -831,7 +854,9 @@ def private SyncFromSelected() : bool {
 
 // Значения read-only материала показываем текстом, без виджетов.
 def private ValueToString(val : ConfigValue) : string {
-    if (val is _float) { return "{val as _float}" }
+    // Three decimals: a raw float prints seven significant digits, and a row that reads
+    // "roughness 0.33333334" is noise in a panel that is meant to show a knob.
+    if (val is _float) { return "{round((val as _float) * 1000.0f) * 0.001f}" }
     if (val is _int) { return "{val as _int}" }
     if (val is _uint) { return "{val as _uint:d}" }
     if (val is _int64) { return "{val as _int64:d}" }
