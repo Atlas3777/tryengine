@@ -152,11 +152,12 @@ def main() : int {
     RenderForm(g_gltf, 3)
     RenderForm(g_slang, 3)
 
-    // Every committed .meta must round-trip through the mirror unchanged.
-    CheckMirrorKeepsFile("game/assets/lance.glb.meta")
-    CheckMirrorKeepsFile("game/assets/TestWeapon/9_mm.glb.meta")
-    CheckMirrorKeepsFile("game/assets/ui/logo.png.meta")
-    CheckMirrorKeepsFile("game/assets/fonts/GoogleSans-VariableFont_GRAD,opsz,wght.ttf.meta")
+    // Every committed .meta must round-trip through the mirror unchanged. The fixtures cover
+    // the texture, font and gltf schemas without reaching into a game project; the shader
+    // schema comes from the engine content itself.
+    CheckMirrorKeepsFile("tools/tests/fixtures/meta/texture.meta")
+    CheckMirrorKeepsFile("tools/tests/fixtures/meta/font.meta")
+    CheckMirrorKeepsFile("tools/tests/fixtures/meta/gltf.meta")
     CheckMirrorKeepsFile("engine_content/shaders/Standard.slang.meta")
 
     // The combo's labels come from the enum itself, so the panel needs no per-field list.

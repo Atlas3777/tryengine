@@ -1,0 +1,13 @@
+header: AssetMetaHeader = {
+	guid: u64 = 15124573860801234567
+	importer_type: string = "TextureImporter"
+	sub_assets: u64[] = [
+	]
+}
+settings: TextureImportSettings = {
+	format: string = "r8"
+	generate_mips: bool = false
+	max_size: u32 = 0
+	filter: string = "linear"
+	wrap: string = "repeat"
+}

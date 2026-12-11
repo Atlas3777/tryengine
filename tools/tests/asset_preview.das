@@ -78,13 +78,16 @@ def main() : int {
     imgui_headless_set_display_size(420.0f, 320.0f)
 
     // One kind per frame, repeating a few frames: the preview is a single-instance widget set.
-    RenderPreview("game/assets/ui/logo.png", ".png", 0ul, 3)
-    RenderPreview("game/assets/fonts/GoogleSans-VariableFont_GRAD,opsz,wght.ttf", ".ttf", 0ul, 2)
-    RenderPreview("game/assets/lance.glb", ".glb", 0ul, 2)
+    // The path selects the kind only: at guid 0 nothing is loaded, so the font and mesh cases
+    // do not need a real file, exactly like the texture case stops before the descriptor
+    // binding above. The scene and prefab fixtures are real and are spawned by scene_spawn.das.
+    RenderPreview("tools/tests/fixtures/assets/logo.png", ".png", 0ul, 3)
+    RenderPreview("tools/tests/fixtures/assets/preview.ttf", ".ttf", 0ul, 2)
+    RenderPreview("tools/tests/fixtures/assets/preview.glb", ".glb", 0ul, 2)
     RenderPreview("engine_content/shaders/Standard.slang", ".slang", 0ul, 3)
     RenderPreview("editor/assets/materials/grid.mat", ".mat", 0ul, 2)
-    RenderPreview("game/content/new_scene.scene", ".scene", 0ul, 2)
-    RenderPreview("game/content/box.prefab", ".prefab", 0ul, 2)
+    RenderPreview("tools/tests/fixtures/content/sample.scene", ".scene", 0ul, 2)
+    RenderPreview("tools/tests/fixtures/content/sample.prefab", ".prefab", 0ul, 2)
     RenderPreview("README.md", ".md", 0ul, 2)
     DestroyContext(null)
 

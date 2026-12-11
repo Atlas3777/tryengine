@@ -1,0 +1,10 @@
+header: AssetMetaHeader = {
+	guid: u64 = 15124573860801234569
+	importer_type: string = "GltfImporter"
+	sub_assets: u64[] = [
+	]
+}
+settings: GltfImportSettings = {
+	extract_materials: bool = false
+	up_axis: string = "Y"
+}

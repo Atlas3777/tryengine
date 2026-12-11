@@ -1,0 +1,30 @@
+version: u32 = 2
+kind: string = "prefab"
+name: string = "sample"
+nodes: Node[] = [
+	{
+		components: Component[] = [
+			Name = {
+				value: string = "Root"
+			}
+			Transform = {
+				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		components: Component[] = [
+			Name = {
+				value: string = "Child"
+			}
+			Transform = {
+				position: f32x3 = [0 0 1]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+]
+relations: Relation[] = []

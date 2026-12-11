@@ -1,0 +1,53 @@
+version: u32 = 2
+kind: string = "scene"
+name: string = "sample"
+nodes: Node[] = [
+	{
+		components: Component[] = [
+			Camera = {
+				far_plane: f32 = 1000
+				fov: f32 = 70
+				near_plane: f32 = 0.1
+			}
+			Name = {
+				value: string = "Camera"
+			}
+			Transform = {
+				position: f32x3 = [0 2 5]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		components: Component[] = [
+			DirectionalLight = {
+				direction: f32x3 = [0.5 0.35 0.8]
+				color: u8x4 = [255 247 235 255]
+				intensity: f32 = 3
+				cast_shadows: bool = true
+			}
+			Name = {
+				value: string = "Sun"
+			}
+			Transform = {
+				position: f32x3 = [0 0 8]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+	{
+		components: Component[] = [
+			Name = {
+				value: string = "Pivot"
+			}
+			Transform = {
+				position: f32x3 = [0 0 0]
+				rotation: f32x4 = [0 0 0 1]
+				scale: f32x3 = [1 1 1]
+			}
+		]
+	}
+]
+relations: Relation[] = []

@@ -89,11 +89,11 @@ def private CheckParse() {
     }
 }
 
-// The game bundle is the runtime input: if the UI material leaves it, the UI has nothing to
-// draw and no boot request may add it behind the bundle's back.
+// The template project's bundle is what a new game starts from: if the UI material leaves it,
+// the UI has nothing to draw and no boot request may add it behind the bundle's back.
 def private CheckGameBundle() {
-    let text = fread("game/bundles/game.bundle")
-    Check(!empty(text), "game/bundles/game.bundle is readable")
+    let text = fread("game.example/bundles/game.bundle")
+    Check(!empty(text), "game.example/bundles/game.bundle is readable")
 
     var error = ""
     let doc <- BundleWindow::ParseBundleDocument(text, error)

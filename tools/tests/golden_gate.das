@@ -30,7 +30,7 @@ def Check(ok : bool; what : string) {
 
 [export]
 def main() : int {
-    let text = fread("game/content/GoldenGate.prefab")
+    let text = fread("tools/tests/fixtures/golden_gate.prefab")
     Check(!empty(text), "the prefab file reads")
 
     var tpl <- EcsIO::ReadTemplate(text)

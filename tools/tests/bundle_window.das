@@ -14,6 +14,7 @@ options relaxed_assign = false
 
 require tryeditor/panels/build/BundleWindow
 
+require daslib/fio
 require imgui
 require imgui_app_headless
 require imgui/imgui_boost_runtime
@@ -47,11 +48,14 @@ def main() : int {
     imgui_headless_init_fonts()
     imgui_headless_set_display_size(1024.0f, 640.0f)
 
-    // The first frame loads game/bundles/*.bundle and selects the first bundle.
+    // The first frame loads game/bundles/*.bundle and selects the first bundle. An engine
+    // checkout without a game project has no bundles at all: the panel then renders its empty
+    // state and there is nothing to select, so only a checkout with a project reaches the
+    // selection check. The drop path is engine-side and runs either way.
     RenderBundles(2)
-
-    // The project ships one game bundle; every asset is a key row in the same list.
-    Check(BundleWindow::SelectBundle("game"), "game/bundles/game.bundle exists")
+    if (!empty(fread("game/bundles/game.bundle"))) {
+        Check(BundleWindow::SelectBundle("game"), "the project bundle is selectable")
+    }
     BundleWindow::AddDroppedAsset("game/assets/ui/drop_probe.png")
     RenderBundles(3)
 
