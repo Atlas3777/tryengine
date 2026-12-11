@@ -13,7 +13,7 @@ require daslib/async_boost
 
 require tryeditor/core/Editor
 require tryeditor/core/PlayMode
-require trygame/Game
+require game/Game
 require tryeditor/core/ReloadSession
 
 require tryeditor/panels/scene/Hierarchy

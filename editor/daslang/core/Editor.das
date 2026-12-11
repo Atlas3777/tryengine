@@ -11,7 +11,7 @@ require tryeditor/panels/scene/Gizmo
 require tryeditor/panels/scene/ProBuilder
 require tryeditor/panels/scene/Primitives
 
-require trygame/Game
+require game/Game
 
 require math
 require tryengine/ecs/Ecs

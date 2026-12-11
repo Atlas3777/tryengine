@@ -17,6 +17,7 @@ require tryengine/ecs/Ecs
 require ?live_host live_host
 require ?live_host live/live_vars
 require tryengine/content/Loader
+require tryengine/core/Input
 require tryengine/core/Log
 require tryengine/render/Model
 require tryengine/physics/Physics
@@ -24,9 +25,7 @@ require tryengine/world/Scene
 require tryengine/core/Time
 require tryengine/ecs/TransformSystem
 require TryEditor
-require trygame/Game
-require trygame/core/GameTime public
-require trygame/gameplay/Player
+require game/Game
 require tryeditor/core/Editor
 require tryeditor/panels/scene/Hierarchy
 require tryeditor/panels/scene/UndoRedo
@@ -80,7 +79,7 @@ def public EndPlay() {
     // references; the task carries its own generation and exits on the next frame.
     Loader::Abort()
     Physics::Reset()
-    Player::ReleaseMouse()
+    SetMouseCaptured(false)
 
     // Release the play scene's references, install the editor scene again, and then
     // restore the world. The resource cache keeps the meshes/materials: only the

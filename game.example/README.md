@@ -16,12 +16,13 @@ cp -r game.example game
 | Путь | Что это |
 | --- | --- |
 | `scripts/Game.das` | точка входа: `GameStart` просит бандл, `GameUpdate` крутит кадр |
-| `scripts/core/GameTime.das` | игровые клоки (`game_world_clock`) и пауза; их читает Play в редакторе |
-| `scripts/gameplay/Player.das` | `ReleaseMouse` — единственное, что редактор зовёт напрямую |
 | `scripts/ui/UiTheme.das` | `kTheme`, который `Ui::SetTheme` накладывает на дефолты движка |
 | `bundles/game.bundle` | вход сборки: документы и ассеты, из него получается `game.pak` |
 | `content/sample.scene` | стартовая сцена: камера, свет, пустой узел |
 | `data/materials/ui.mat` | базовый материал UI (ссылается на шейдер движка) |
+
+Игровых клоков здесь нет: `game_clock`/`game_world_clock` и пауза живут в
+`tryengine/core/Time`, потому что хост (Play в редакторе) их сбрасывает и останавливает.
 
 `artifacts/` не входит в шаблон: это производное, его печёт импортёр при первом открытии
 проекта, и оно в `.gitignore` игры.
@@ -43,6 +44,7 @@ cp -r game.example game
 
 ## Ограничение
 
-Редактор требует модули `trygame/Game`, `trygame/core/GameTime`, `trygame/ui/UiTheme` и
-`trygame/gameplay/Player` на этапе компиляции — поэтому шаблон их и содержит. Проект без
-`game/` редактор не запустит: скопируйте шаблон.
+Редактору нужен **один** модуль игры — точка входа `game/Game`: без него экспорты
+`GameStart`/`GameUpdate` не попадут в программу. Остальное его не интересует: клоки и
+мышь — движковые, тему игра ставит сама в `GameStart` и `RestoreUi`. Проект без `game/`
+редактор не запустит: скопируйте шаблон.

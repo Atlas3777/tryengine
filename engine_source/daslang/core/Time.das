@@ -51,6 +51,48 @@ struct RootClock : ClockTag {}
 var @live clocks : array<Clock>
 var @live root_clock = RootClock()
 
+// The game subtree lives here, not in the game: the host (editor Play mode) resets and pauses
+// `game_clock`, and the game reads `game_world_clock` for its systems. Two copies of a tag
+// would be two slots in one array, so exactly one module owns them.
+struct GameClock : ClockTag {}
+struct GameWorldClock : ClockTag {}
+struct GameUIClock : ClockTag {}
+
+var @live game_clock = GameClock()
+var @live game_world_clock = GameWorldClock()
+var @live game_ui_clock = GameUIClock()
+
+//! Attaches the game subtree: the game clock hangs off the root, the world and UI clocks off it.
+def RegisterGameTime() {
+    TimeAttach(game_clock)
+    TimeRegister(game_world_clock, game_clock)
+    TimeRegister(game_ui_clock, game_clock)
+}
+
+//! Repairs the tags on demand. GameStart calls RegisterGameTime, but a reader (a screen asking
+//! whether the game is paused) may run first; a headless probe without the root clock leaves
+//! the tags unregistered instead of asserting. TimeRegister skips a tag that already has a slot,
+//! so this also fixes a partially restored set.
+def public EnsureGameTime() {
+    if (root_clock.slot_ < 0) {
+        return
+    }
+    RegisterGameTime()
+}
+
+//! Pause state of the gameplay clock. False while the clocks do not exist yet.
+def public IsGamePaused() : bool {
+    EnsureGameTime()
+    return game_world_clock.slot_ >= 0 && TimeIsPaused(game_world_clock)
+}
+
+def public ToggleGamePaused() {
+    EnsureGameTime()
+    if (game_world_clock.slot_ >= 0) {
+        TimeTogglePaused(game_world_clock)
+    }
+}
+
 //! Upper bound for a single frame. A stall (shader compile, asset import, a breakpoint)
 //! must not become one giant integration step for everything downstream.
 let max_frame_dt = 0.25f

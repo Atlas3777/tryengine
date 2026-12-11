@@ -14,4 +14,4 @@ require tryeditor/core/Editor
 
 require tryengine/world/Scene
 require tryengine/core/Input
-require trygame/Game
+require game/Game

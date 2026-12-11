@@ -27,8 +27,8 @@ def module_get(req, from : string) : module_info {
     }
 
 
-    if (starts_with(req, "trygame/")){
-        let sub = slice(req, 8, length(req))
+    if (starts_with(req, "game/")){
+        let sub = slice(req, 5, length(req))
         let path = "{DAS_PAK_ROOT}/game/scripts/{sub}.das"
         let parts <- split(sub, "/")
         let mod_name = parts[length(parts) - 1]

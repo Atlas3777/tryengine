@@ -10,9 +10,11 @@ module Game shared public
 //! script context is up, then `GameUpdate` every frame. `GameStart` asks the loader for the one
 //! bundle; the loader reads documents and resources, and its callback applies the scene.
 //!
-//! The module requires its own files relatively (`core/GameTime`), because a game project is
-//! addressed by its own name inside the project and by `trygame/` from the editor. Both forms
-//! resolve to the same file once the project is copied to `game/`.
+//! The module requires its own files relatively (`ui/UiTheme`), because a game project is
+//! addressed by its own name inside the project and by `game/` from the editor. Both forms
+//! resolve to the same file once the project is copied to `game/`. The clocks are not the
+//! project's: `game_clock` and its subtree live in `tryengine/core/Time`, because the host
+//! resets and pauses them.
 
 require tryengine/core/AsyncTaskManager
 require tryengine/content/Loader
@@ -25,8 +27,6 @@ require tryengine/render/Render
 require tryengine/ui/Ui
 require tryengine/world/Scene
 
-require core/GameTime
-require gameplay/Player
 require ui/UiTheme
 
 let private kBundle : string = "game"
@@ -58,7 +58,7 @@ def private CanRun() : bool {
     if (Loader::IsActive() || Loader::IsFailed()) {
         return false
     }
-    return !GameTime::IsGamePaused() && TimeIsAdvancing(game_world_clock)
+    return !IsGamePaused() && TimeIsAdvancing(game_world_clock)
 }
 
 [export]
@@ -69,8 +69,10 @@ def GameStart() {
 }
 
 //! The editor calls this after a hot reload: the world came back with the engine, the UI is
-//! re-requested here.
+//! re-requested here. The theme is game state that a reload drops, so it is installed again
+//! before the screens resolve their keys.
 def public RestoreUi() {
+    Ui::SetTheme(UiTheme::kTheme)
     StartLoad(@@OnUiRestored)
 }
 
@@ -80,11 +82,11 @@ def GameUpdate() {
         return
     }
     // Session controls sit above the player loop: the pause key is not gameplay state.
-    if (pressed(Key.Escape) && (TimeIsAdvancing(game_world_clock) || GameTime::IsGamePaused())) {
-        GameTime::ToggleGamePaused()
+    if (pressed(Key.Escape) && (TimeIsAdvancing(game_world_clock) || IsGamePaused())) {
+        ToggleGamePaused()
     }
     if (!CanRun()) {
-        Player::ReleaseMouse()
+        SetMouseCaptured(false)
     }
     UpdateWorldTransforms()
 }

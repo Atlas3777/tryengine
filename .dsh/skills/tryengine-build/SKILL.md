@@ -93,7 +93,7 @@ daslang -dry-run -no-lint \
 
 Почему именно так:
 
-- `-project` резолвит `tryengine/`, `tryeditor/`, `trygame/`, `imgui/`, `llvm/`, `daslib/`.
+- `-project` резолвит `tryengine/`, `tryeditor/`, `game/`, `imgui/`, `llvm/`, `daslib/`.
   Без него проект не компилируется вообще.
 - `-load_module` всё равно нужен: нативные модули (`tryInput`, `tryRenderer`, ...)
   регистрируются дескрипторами `modules/*/.das_module`. Без него —

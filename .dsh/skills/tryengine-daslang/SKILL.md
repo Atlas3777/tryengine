@@ -42,7 +42,7 @@ description: 'Мост C++ ↔ daslang в tryengine: DECLARE_MODULE/PULL_MODULE,
 ## Точки входа и вызовы
 
 - Редактор грузит `./editor/daslang/EntryPoint.das`; тот требует `tryeditor/core/EditorUI`,
-  `trygame/Game` и т.д. То есть при старте редактора компилируется и игра.
+  `game/Game` и т.д. То есть при старте редактора компилируется и игра.
 - Игра грузит `./game/scripts/Game.das` **из `script_pak`**, а не с диска.
 - C++ вызывает функции по имени: `EngineStart`, `GameStart`, `EngineUpdate`, `GameUpdate`
   (игра), `EditorStart`, `EditorUpdate` (редактор) — через

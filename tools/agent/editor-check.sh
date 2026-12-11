@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Smoke-check the editor startup: it compiles editor/daslang/EntryPoint.das (which requires
-# trygame/Game) and prints compiler errors to the console. Needs a display: a window opens
+# game/Game) and prints compiler errors to the console. Needs a display: a window opens
 # for the duration of the run. The CLI gate (das-check.sh) covers the same sources without
 # a GUI; use this one when the editor itself is what you changed.
 #

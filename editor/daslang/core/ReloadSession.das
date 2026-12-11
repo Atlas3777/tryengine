@@ -26,9 +26,7 @@ require tryeditor/core/EditorHotkeys
 require tryengine/content/Loader
 require tryengine/core/Input
 require tryengine/core/Log
-require tryengine/ui/Ui
-require trygame/Game
-require trygame/ui/UiTheme
+require game/Game
 require live_host
 require daslib/archive
 
@@ -80,9 +78,8 @@ def private RestoreReloadUiState() {
         // Edit mode declares no game UI; the next Play calls GameStart and boots the scene.
         return
     }
-    // The theme is game policy, not engine state: re-install it before the screens resolve
-    // their font and material keys.
-    Ui::SetTheme(UiTheme::kTheme)
+    // The theme is game policy, not engine state: the game re-installs its own theme in the
+    // entry it is about to resume, so the editor does not name a theme module at all.
     if (state.load_pending) {
         // Play was reloaded before its boot load finished; the loader task died with the old
         // context, so there is no world to resume and the boot starts again.

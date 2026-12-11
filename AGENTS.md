@@ -139,7 +139,7 @@ daslang -dry-run \
 Почему важен каждый флаг:
 
 - `-project project.das_project` резолвит пути модулей `tryengine/`, `tryeditor/`,
-  `trygame/`, `imgui/`, `llvm/`, `daslib/`; без него проект не компилируется вообще.
+  `game/`, `imgui/`, `llvm/`, `daslib/`; без него проект не компилируется вообще.
 - `-load_module` всё равно нужен: нативные модули (`tryInput`, `tryRenderer`, ...)
   регистрируются дескрипторами `modules/<имя>/.das_module`, и без них `-project` даёт
   `error[20605] missing prerequisite 'tryInput'`. Список каталогов живёт в `DAS_MODULES`
@@ -180,7 +180,7 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - Сюита не знает про игру: тестовые ассеты (мета-файлы, сцена, префаб) лежат в
   `tools/tests/fixtures/` и принадлежат тесту. Тест, которому нужен файл, читает фикстуру, а
   не `game/` — иначе `test.sh` перестаёт работать на чекауте без проекта игры. Тестов,
-  требующих `require trygame/...`, в движке нет: игровая логика проверяется в проекте игры.
+  требующих `require game/...`, в движке нет: игровая логика проверяется в проекте игры.
 
 ### `script_pak`
 
@@ -243,9 +243,9 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   сцена рапортовала пустой документ. Правило держит `tools/tests/value_param.das`.
 - Язык `.das` — английский, включая комментарии и строки интерфейса (см. §7).
 - Резолвинг модулей — `project.das_project` → `module_get`: `tryengine/...` указывает на
-  `engine_source/daslang`, `tryeditor/...` — на `editor/daslang`, `trygame/...` — на
+  `engine_source/daslang`, `tryeditor/...` — на `editor/daslang`, `game/...` — на
   `game/scripts`, плюс `imgui/`, `llvm/`, `daslib/`, `live/`. `DAS_PAK_ROOT` абсолютный.
-  Модуль можно класть в подпапку любой глубины (`trygame/screens/ScreenHud`): имя модуля —
+  Модуль можно класть в подпапку любой глубины (`game/screens/ScreenHud`): имя модуля —
   последний сегмент пути, его же объявляет `module <имя>` в файле. Глубина не ограничена,
   но имена модулей общие на программу: два `Widgets.das` в разных папках — конфликт.
 - Точки входа — `[export] def Name()`; C++ вызывает их через
@@ -298,6 +298,9 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   ведёт себя как под `daslang-live`; хранилище — SDK (`live_store_bytes`/`live_load_bytes`).
 - Что помечено `@live`: массив `clocks` и `root_clock` в `Time` и **каждый** тег клока
   (`editor_clock`, `game_clock`/`game_world_clock`/`game_ui_clock`, клок `Ui`, клок физики);
+  игровые теги и `RegisterGameTime`/`IsGamePaused`/`ToggleGamePaused` живут там же, в
+  `tryengine/core/Time`: `game_clock` сбрасывает и останавливает хост (Play), а
+  `game_world_clock` читает игра — две копии тега были бы двумя слотами одного массива;
   `Scene::active_scene` и `scene_context`; снимок Play
   (`g_saved_world`/`g_saved_chunks`/`g_saved_scene`/`g_saved_selected_eid` в `PlayMode.das`); `is_playing`,
   `is_paused`, `selected_eid`. Игровое состояние — поля `[Script] PlayerScript` и
@@ -318,8 +321,9 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - `editor/daslang/core/ReloadSession.das` — только координатор того, что сериализовать нельзя:
   стек экранов игры (`ScreenRef` = указатель на функцию; каталог имён живёт в C++ и
   reload переживает). До свапа он пишет в то же хранилище `is_playing` и `load_pending`
-  (`Loader::IsActive()`), после свапа ставит тему и зовёт `GameStart`, если boot-загрузка
-  не успела, иначе `Game::RestoreUi`. Мир, сцена, ECS-куча, выделение и режим Play через
+  (`Loader::IsActive()`), после свапа зовёт `GameStart`, если boot-загрузка
+  не успела, иначе `Game::RestoreUi`. Тему не ставит: это политика игры, и она
+  переустанавливается в `RestoreUi`. Мир, сцена, ECS-куча, выделение и режим Play через
   него не идут.
 - Мир физики — C++ (Jolt), он переживает перезагрузку. Таймер и константы физики живут в
   `Physics.das`: `kFixedStep`, `FixedClock`, `BeginFixedFrame`/`NextFixedStep`/
