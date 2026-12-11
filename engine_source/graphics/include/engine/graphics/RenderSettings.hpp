@@ -14,6 +14,11 @@ struct RenderSettings {
     //! Replace the raster image with a ray-traced preview of the same scene. A full-screen
     //! trace at a low sample count: a viewing mode, not the game path.
     bool ray_trace = false;
+
+    //! Blend the traced preview into a persistent history instead of showing one frame. The
+    //! image then refines while the camera stands still, at the cost of a lag while it moves,
+    //! so it is off unless asked for: the tracer on its own is the interactive view.
+    bool ray_trace_accumulate = false;
 };
 
 }  // namespace tryengine::graphics

@@ -218,6 +218,21 @@ void SetRayTraceEnabled(bool enabled, das::Context* ctx) {
         settings->ray_trace = enabled;
 }
 
+//! Progressive accumulation of the traced preview, the View menu mirror of
+//! `RenderSettings::ray_trace_accumulate`.
+bool RayTraceAccumulateEnabled(das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    return settings ? settings->ray_trace_accumulate : false;
+}
+
+void SetRayTraceAccumulateEnabled(bool enabled, das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    if (settings)
+        settings->ray_trace_accumulate = enabled;
+}
+
 //! The key a cached runtime mesh was uploaded with; 0 for an artifact mesh or null.
 uint64_t ProceduralMeshKey(const tryengine::graphics::Mesh* mesh, das::Context* ctx) {
     auto* try_ctx = static_cast<TryengineContext*>(ctx);
@@ -588,6 +603,10 @@ public:
                                                           das::SideEffects::accessGlobal, "SetWireframeEnabled");
         das::addExtern<DAS_BIND_FUN(RayTraceEnabled)>(*this, lib, "RayTraceEnabled", das::SideEffects::accessGlobal,
                                                       "RayTraceEnabled");
+        das::addExtern<DAS_BIND_FUN(SetRayTraceAccumulateEnabled)>(
+            *this, lib, "SetRayTraceAccumulateEnabled", das::SideEffects::accessGlobal, "SetRayTraceAccumulateEnabled");
+        das::addExtern<DAS_BIND_FUN(RayTraceAccumulateEnabled)>(
+            *this, lib, "RayTraceAccumulateEnabled", das::SideEffects::accessGlobal, "RayTraceAccumulateEnabled");
         das::addExtern<DAS_BIND_FUN(SetRayTraceEnabled)>(*this, lib, "SetRayTraceEnabled",
                                                          das::SideEffects::accessGlobal, "SetRayTraceEnabled");
 

@@ -278,18 +278,22 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         // term, so it is not added twice.
         radiance += throughput * AmbientDiffuse(surface, SkyAmbient(normal));
 
-        // The reflection is drawn from the material's own GGX lobe and carries the Fresnel of
-        // the sampled half-vector, the same weight the raster path gives its environment
-        // reflection. A cone of uniform directions around the mirror ray looked similar on
-        // average but turned every rough surface into a noise field: its samples land where
-        // the lobe is nearly zero, and the surviving noise formed rings on grazing surfaces.
+        // The reflection is drawn from the material's own GGX lobe (a cone of uniform
+        // directions around the mirror ray lands where the lobe is nearly zero, so every rough
+        // surface turned into a noise field) and weighted by the material's reflectance.
+        //
+        // The weight is `f0`, not the Fresnel of the sampled half-vector. At the roughness that
+        // fills the frame `V·H` is small most of the time, so that Fresnel sits near one: it
+        // added a bright grazing sheen to every surface, which washed the image out and — since
+        // the weight multiplies a single stochastic sample — modulated the sampling noise by the
+        // view angle, so the noise itself drew rings around the camera axis.
         float3 H = SampleGGXHalfVector(normal, rand01(state), rand01(state), surface.roughness);
         float3 reflected = reflect(direction, H);
         // A lobe sample can point back into the surface when the half-vector leans far away
         // from the normal; flipping it about the normal keeps it on the visible side.
         if (dot(reflected, normal) < 0.0)
             reflected = normalize(reflected - 2.0 * dot(reflected, normal) * normal);
-        float3 reflection_weight = FresnelSchlick(max(dot(V, H), 1e-4), surface.f0);
+        float3 reflection_weight = surface.f0;
 
         float3 f_amb = FresnelSchlickRoughness(max(dot(normal, V), 1e-4), surface.f0, surface.roughness);
 
@@ -387,11 +391,6 @@ float4 fsMain(float4 position : SV_Position) : SV_Target
             color = lerp(pc.scene->history[index].rgb, color, 1.0 / float(pc.scene->historySample + 1u));
         pc.scene->history[index] = float4(color, 1.0);
     }
-
-    // The target is 8 bits: a large smooth gradient (the sky, the ambient falloff) has fewer
-    // levels than steps and reads as bands. One least-significant-bit of noise breaks the steps
-    // up, and the accumulation averages it away, so it costs nothing in the converged image.
-    color += (rand01(state) - 0.5) / 255.0;
 
     // Written as linear radiance, exactly like the raster path writes Standard.slang's output:
     // SceneColor is the same 8-bit target and the viewport converts it once on display. Tone

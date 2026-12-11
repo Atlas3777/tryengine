@@ -101,6 +101,7 @@ public:
 
     ScopeId scope_;
     bool enabled_ = false;
+    bool accumulate_ = false;
     bool load_requested_ = false;
 
     VkAccelerationStructureKHR tlas_ = VK_NULL_HANDLE;

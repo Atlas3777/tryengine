@@ -94,15 +94,22 @@ void RayTracePass::Collect(CollectContext& ctx) {
     draws_.assign(queue.begin(), queue.end());
     BuildTables();
 
-    // The history buffer is a persistent image-sized buffer, not a graph transient: it is the
-    // tracer's accumulation target. Reallocating it (a viewport resize) resets the history.
-    // The device is not an engine system: it belongs to the app and the graph holds it.
-    EnsureHistory(ctx.graph.GetDevice(), extent_.width, extent_.height);
-    if (!history_valid_)
-        return;
+    // Accumulation is a viewing mode of its own: the interactive tracer shows one frame, and
+    // the history only exists while the user asks for a converged still. Without the flag the
+    // pass never allocates the buffer and always renders a reset frame.
+    accumulate_ = settings->ray_trace_accumulate;
+    if (accumulate_) {
+        // The history buffer is a persistent image-sized buffer, not a graph transient: it is
+        // the tracer's accumulation target. Reallocating it (a viewport resize) resets the
+        // history. The device is not an engine system: it belongs to the app and the graph
+        // holds it.
+        EnsureHistory(ctx.graph.GetDevice(), extent_.width, extent_.height);
+        if (!history_valid_)
+            return;
+    }
 
     const uint64_t key = HistoryKey();
-    if (!was_enabled || key != history_key_) {
+    if (!accumulate_ || !was_enabled || key != history_key_) {
         history_key_ = key;
         history_sample_ = 0;
     }
@@ -269,7 +276,8 @@ void RayTracePass::Execute(RGExecuteContext& ctx) {
     // froze their noise into the image instead of converging.
     scene.seed = history_sample_;
     scene.history = history_address_;
-    scene.history_sample = history_sample_;
+    // A reset frame: the shader ignores the history and writes the current frame's value.
+    scene.history_sample = accumulate_ ? history_sample_ : 0u;
 
     const size_t instance_bytes = sizeof(InstanceRecord) * instances_.size();
     const size_t material_bytes = sizeof(MaterialRecord) * materials_.size();
@@ -344,7 +352,7 @@ void RayTracePass::Execute(RGExecuteContext& ctx) {
 
     ctx.EndRendering();
 
-    if (history_sample_ < kMaxHistorySamples)
+    if (accumulate_ && history_sample_ < kMaxHistorySamples)
         ++history_sample_;
 }
 

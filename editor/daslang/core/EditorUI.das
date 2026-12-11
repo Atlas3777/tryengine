@@ -370,6 +370,12 @@ def DrawMainMenu() {
             if (menu_item(VIEW_RAY_TRACE, (text = "Ray tracing"))) {
                 SetRayTraceEnabled(VIEW_RAY_TRACE.value)
             }
+            // A mode of its own: the history refines a still image but lags behind a moving
+            // camera, so the interactive preview stays one frame until this is turned on.
+            VIEW_RAY_ACCUMULATE.value = RayTraceAccumulateEnabled()
+            if (menu_item(VIEW_RAY_ACCUMULATE, (text = "Ray tracing: accumulate"))) {
+                SetRayTraceAccumulateEnabled(VIEW_RAY_ACCUMULATE.value)
+            }
         }
 
         menu(WINDOW_MENU, (text = "Window", enabled = true)) {
