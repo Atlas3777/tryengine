@@ -238,7 +238,7 @@ float3 SkyRadiance(float3 direction, float3 toLight, float3 sunRadiance)
 //! as its width, so 0.15 is a few degrees: narrower than that the mirror ray is the lobe.
 static const float MIRROR_ROUGHNESS = 0.15;
 
-float3 TracePath(float3 origin, float3 direction, inout uint state)
+float3 TracePath(float3 origin, float3 direction, float footprint, inout uint state)
 {
     float3 radiance = float3(0.0, 0.0, 0.0);
     float3 throughput = float3(1.0, 1.0, 1.0);
@@ -270,7 +270,7 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         float3 V      = -direction;
 
         Surface surface = MakeSurface(UnpackColorRgb(material.color), material.roughness, material.metallic,
-                                      material.transmission, material.ior);
+                                      material.transmission, material.ior, footprint);
 
         // Direct sun with a hard shadow ray, through the same BRDF the raster path uses.
         // `sunDirection` already points from the surface toward the light, so it is L itself.
@@ -281,7 +281,7 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         if (dot(normal, L) > 0.0 && pc.scene->sunShadows != 0u &&
             Occluded(hit.position + normal * SHADOW_BIAS, L))
             shadow = 0.0;
-        radiance += throughput * EvaluateDirect(surface, normal, V, L, sunRadiance, shadow);
+        radiance += throughput * EvaluateDirect(surface, normal, V, L, sunRadiance, shadow, SUN_DISC_EDGE);
 
         // Diffuse sky light. The specular half is the traced reflection below, not a separate
         // term, so it is not added twice.
@@ -359,6 +359,20 @@ VSOutput vsMain(uint vertexID : SV_VertexID)
     return output;
 }
 
+//! The primary ray through a pixel, for the pixel `position.xy` and for the probe rays that
+//! measure how far the surface turns from one pixel to the next.
+float3 PrimaryDirection(float2 pixel)
+{
+    float2 ndc = pixel / float2(pc.scene->screenWidth, pc.scene->screenHeight) * 2.0 - 1.0;
+    float4 farView = mul(float4(ndc, 1.0, 1.0), pc.scene->projInverse);
+    float4 farWorld = mul(farView / farView.w, pc.scene->viewInverse);
+    return normalize(farWorld.xyz / farWorld.w - pc.scene->cameraPosition);
+}
+
+// How far the surface may turn across a pixel before the pixel stops being a point. A hit on
+// another object gives a huge difference, so the measurement is capped.
+static const float MAX_FOOTPRINT = 0.3;
+
 // The ray-query capability is used unconditionally, so require it on the entry point: without
 // it Slang silently raises the target profile and warns on every import.
 [require(spirv, spvRayQueryKHR)]
@@ -367,20 +381,31 @@ float4 fsMain(float4 position : SV_Position) : SV_Target
 {
     uint state = pcgHash(uint(position.y) * uint(pc.scene->screenWidth) + uint(position.x) + pc.scene->seed);
 
+    // How far the normal turns across a pixel, measured by tracing the pixel to the right and
+    // the pixel above. A traced hit carries no derivatives, and a highlight narrower than a
+    // pixel is exactly the dotted line this is here to remove. Two extra primary rays cost far
+    // less than the four paths below, and they run once per pixel rather than per sample.
+    float footprint = 0.0;
+    Hit centre = Trace(pc.scene->cameraPosition, PrimaryDirection(position.xy));
+    if (centre.hit)
+    {
+        Hit right = Trace(pc.scene->cameraPosition, PrimaryDirection(position.xy + float2(1.0, 0.0)));
+        Hit up = Trace(pc.scene->cameraPosition, PrimaryDirection(position.xy + float2(0.0, 1.0)));
+        if (right.hit)
+            footprint = length(right.normal - centre.normal);
+        if (up.hit)
+            footprint = max(footprint, length(up.normal - centre.normal));
+        footprint = min(footprint, MAX_FOOTPRINT);
+    }
+
     float3 color = float3(0.0, 0.0, 0.0);
     for (uint sample = 0u; sample < pc.scene->samples; ++sample)
     {
-        // Sample inside the pixel, so the image is anti-aliased and the rough reflections are
-        // averaged over the frame instead of forming a visible pattern.
+        // Sample inside the pixel, so the image is anti-aliased instead of stepping along edges.
         float2 jitter = float2(rand01(state), rand01(state)) - 0.5;
-        float2 pixel = position.xy + jitter;
-        float2 ndc = pixel / float2(pc.scene->screenWidth, pc.scene->screenHeight) * 2.0 - 1.0;
+        float3 direction = PrimaryDirection(position.xy + jitter);
 
-        float4 farView = mul(float4(ndc, 1.0, 1.0), pc.scene->projInverse);
-        float4 farWorld = mul(farView / farView.w, pc.scene->viewInverse);
-        float3 direction = normalize(farWorld.xyz / farWorld.w - pc.scene->cameraPosition);
-
-        color += TracePath(pc.scene->cameraPosition, direction, state);
+        color += TracePath(pc.scene->cameraPosition, direction, footprint, state);
     }
     color /= float(max(pc.scene->samples, 1u));
 

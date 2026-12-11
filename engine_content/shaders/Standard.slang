@@ -97,10 +97,15 @@ float4 fsMain(PBRVSOutput input) : SV_Target
     float3 albedo = texel.rgb * tint.rgb;
 
     float4 mr = metallic_roughness_map.Sample(input.outTexCoord);
-    Surface surface = MakeSurface(albedo, roughness * mr.g, metallic * mr.b, transmission, ior);
 
     float3 N = normalize(input.outNormal);
     float3 V = normalize(pc.fragment->viewPos.xyz - input.outFragPos);
+
+    // How far the normal turns from one pixel to the next. A highlight narrower than that
+    // cannot be resolved, and it survives as a dotted line over a smooth metal; the fragment
+    // stage has the derivatives for free, the tracer probes the neighbouring pixels instead.
+    float footprint = max(length(ddx(N)), length(ddy(N)));
+    Surface surface = MakeSurface(albedo, roughness * mr.g, metallic * mr.b, transmission, ior, footprint);
 
     // ---- 2. Sky light ----
     // The sun's diffuse and specular lobes are the same BRDF the point lights use; only the
@@ -118,7 +123,7 @@ float4 fsMain(PBRVSOutput input) : SV_Target
         float3 L        = lightVec / max(dist, 0.0001);
 
         float3 radiance = UnpackColorRgb(light.color) * light.intensity * PointLightAttenuation(dist, radius);
-        color += EvaluateDirect(surface, N, V, L, radiance, 1.0);
+        color += EvaluateDirect(surface, N, V, L, radiance, 1.0, 0.0);
     }
 
     // ---- 4. The scene's directional light (the sun) ----
@@ -128,7 +133,7 @@ float4 fsMain(PBRVSOutput input) : SV_Target
         float3 L = normalize(sunLight.direction.xyz);
         float  shadow = sunShadow(input.outFragPos, N, L);
         float3 radiance = UnpackColorRgb(sunLight.color) * sunLight.intensity;
-        color += EvaluateDirect(surface, N, V, L, radiance, shadow);
+        color += EvaluateDirect(surface, N, V, L, radiance, shadow, SUN_DISC_EDGE);
     }
 
     return float4(color, texel.a * tint.a);  // alpha = albedo tint * texture alpha
