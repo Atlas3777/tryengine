@@ -34,24 +34,9 @@ public struct Surface
     public bool   transmissive;
 };
 
-//! Roughness a lobe needs so it is not narrower than the thing that produces it.
-//!
-//! `angle` is an angular radius in radians: the size of the light for a direct highlight, or
-//! how far the surface normal turns from one pixel to the next. GGX stores the lobe width as
-//! `alpha = roughness²`, so the two widenings add in `alpha²` and the result goes back through
-//! the square root. Without this a highlight covers a fraction of a pixel, lights one sample
-//! out of four, and a streak of light on a smooth object reads as a dotted line.
-public float WidenRoughness(float roughness, float angle)
-{
-    float alpha = roughness * roughness;
-    return sqrt(sqrt(alpha * alpha + angle * angle));
-}
-
 //! Resolves the material inputs. `albedo` is linear (textures are sampled through an sRGB
-//! format, the packed tint is decoded by the caller). `footprint` is how far the normal turns
-//! across one pixel, from `ddx`/`ddy` in the raster path and from probe rays in the tracer.
-public Surface MakeSurface(float3 albedo, float roughness, float metallic, float transmission, float ior,
-                           float footprint)
+//! format, the packed tint is decoded by the caller).
+public Surface MakeSurface(float3 albedo, float roughness, float metallic, float transmission, float ior)
 {
     Surface s;
     s.metallic = saturate(metallic);
@@ -59,7 +44,7 @@ public Surface MakeSurface(float3 albedo, float roughness, float metallic, float
     s.ior = ior;
     s.albedo = albedo;
     s.f0 = lerp(float3(DIELECTRIC_F0), albedo, s.metallic);
-    s.roughness = min(WidenRoughness(clamp(roughness, MIN_ROUGHNESS, 1.0), footprint), 1.0);
+    s.roughness = clamp(roughness, MIN_ROUGHNESS, 1.0);
     // An IOR of one or less is "not a refractive medium"; the glass default never applies.
     s.transmissive = s.transmission > 0.001 && ior > 1.0;
     return s;
@@ -103,13 +88,11 @@ public float GeometrySmith(float NdotV, float NdotL, float rough)
 }
 
 //! Direct light at a point: `radiance` is the light colour times its intensity and any
-//! distance falloff; `shadow` is 0 or 1; `light_angle` is the angular radius of the light
-//! (zero for a point light, `SUN_DISC_EDGE` for the sun).
+//! distance falloff; `shadow` is 0 or 1.
 //!
 //! The diffuse lobe loses the energy the specular one reflects, metal scatters no diffuse at
 //! all, and a transmissive surface passes the diffuse part through instead of scattering it.
-public float3 EvaluateDirect(Surface s, float3 N, float3 V, float3 L, float3 radiance, float shadow,
-                             float light_angle)
+public float3 EvaluateDirect(Surface s, float3 N, float3 V, float3 L, float3 radiance, float shadow)
 {
     float NdotL = dot(N, L);
     if (NdotL <= 0.0 || shadow <= 0.0)
@@ -121,10 +104,8 @@ public float3 EvaluateDirect(Surface s, float3 N, float3 V, float3 L, float3 rad
     float NdotH = saturate(dot(N, H));
     float VdotH = saturate(dot(V, H));
 
-    // The source has a size, so it cannot draw a highlight sharper than itself.
-    float rough = WidenRoughness(s.roughness, light_angle);
     float3 F = FresnelSchlick(VdotH, s.f0);
-    float3 specular = DistributionGGX(NdotH, rough) * GeometrySmith(NdotV, NdotL, rough) * F /
+    float3 specular = DistributionGGX(NdotH, s.roughness) * GeometrySmith(NdotV, NdotL, s.roughness) * F /
                       max(4.0 * NdotV * NdotL, 1e-4);
     float3 kD = (1.0 - F) * (1.0 - s.metallic) * (1.0 - s.transmission);
     return radiance * shadow * NdotL * (kD * s.albedo / PI_VALUE + specular);
