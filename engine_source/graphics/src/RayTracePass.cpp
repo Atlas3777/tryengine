@@ -23,14 +23,10 @@ static_assert(offsetof(RayTracePass::SceneRecord, history) == 208, "TraceScene.h
 static_assert(offsetof(RayTracePass::SceneRecord, history_sample) == 200, "TraceScene.historySample offset");
 static_assert(offsetof(RayTracePass::SceneRecord, history_enabled) == 232, "TraceScene.historyEnabled offset");
 
-//! Rays per pixel per frame.
-//!
-//! Four quantize the reflection of a hard edge into the five levels k/4, and a mirror pointing
-//! at a room has such an edge in almost every pixel as soon as the mirror is small on screen:
-//! the five levels follow the edge and read as bands around it, which is what looks like rings
-//! on the far walls. Sixteen turns the same edge into seventeen steps, small enough to read as
-//! noise. The cost is linear, and the image is traced at full resolution either way.
-constexpr uint32_t kSamplesPerPixel = 16;
+//! Ray budget of one trace. The sample count itself is a `RenderSettings` field, so the View
+//! menu can trade it against the frame time without a rebuild.
+constexpr uint32_t kMinSamples = 1;
+constexpr uint32_t kMaxSamples = 64;
 constexpr uint32_t kMaxBounces = 4;
 
 //! Stop accumulating after this many frames: the blend weight is already tiny, and the
@@ -104,6 +100,7 @@ void RayTracePass::Collect(CollectContext& ctx) {
     // the history only exists while the user asks for a converged still. Without the flag the
     // pass never allocates the buffer and always renders a reset frame.
     accumulate_ = settings->ray_trace_accumulate;
+    samples_ = std::clamp(settings->ray_trace_samples, kMinSamples, kMaxSamples);
     if (accumulate_) {
         // The history buffer is a persistent image-sized buffer, not a graph transient: it is
         // the tracer's accumulation target. Reallocating it (a viewport resize) resets the
@@ -273,7 +270,7 @@ void RayTracePass::Execute(RGExecuteContext& ctx) {
     scene.sun_intensity = sun_.intensity;
     scene.screen_width = static_cast<float>(extent_.width);
     scene.screen_height = static_cast<float>(extent_.height);
-    scene.samples = kSamplesPerPixel;
+    scene.samples = samples_;
     scene.max_bounces = kMaxBounces;
     scene.sun_shadows = sun_.cast_shadows > 0.5f ? 1u : 0u;
     // A fresh sample set per accumulated frame: the pass reuses the accumulation index as the

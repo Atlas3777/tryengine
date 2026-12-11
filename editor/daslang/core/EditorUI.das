@@ -376,6 +376,18 @@ def DrawMainMenu() {
             if (menu_item(VIEW_RAY_ACCUMULATE, (text = "Ray tracing: accumulate"))) {
                 SetRayTraceAccumulateEnabled(VIEW_RAY_ACCUMULATE.value)
             }
+            // The pass traces the whole image at full resolution; the ray count only trades
+            // frame time against the noise that is left, so it is a choice, not a quality mode.
+            let rays = RayTraceSamples()
+            if (menu_label(VIEW_RAY_SAMPLES_4, (text = "Ray tracing: 4 rays", selected = rays == 4))) {
+                SetRayTraceSamples(4)
+            }
+            if (menu_label(VIEW_RAY_SAMPLES_16, (text = "Ray tracing: 16 rays", selected = rays == 16))) {
+                SetRayTraceSamples(16)
+            }
+            if (menu_label(VIEW_RAY_SAMPLES_64, (text = "Ray tracing: 64 rays", selected = rays == 64))) {
+                SetRayTraceSamples(64)
+            }
         }
 
         menu(WINDOW_MENU, (text = "Window", enabled = true)) {

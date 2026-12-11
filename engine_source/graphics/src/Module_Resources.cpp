@@ -233,6 +233,22 @@ void SetRayTraceAccumulateEnabled(bool enabled, das::Context* ctx) {
         settings->ray_trace_accumulate = enabled;
 }
 
+//! Rays per pixel of the traced preview, the View menu mirror of
+//! `RenderSettings::ray_trace_samples`. An `int` rather than a `uint32_t`: the script passes a
+//! plain integer literal, and the menu only offers the few values the pass accepts.
+int RayTraceSamples(das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    return settings ? static_cast<int>(settings->ray_trace_samples) : 4;
+}
+
+void SetRayTraceSamples(int samples, das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    if (settings)
+        settings->ray_trace_samples = samples > 0 ? static_cast<uint32_t>(samples) : 1u;
+}
+
 //! The key a cached runtime mesh was uploaded with; 0 for an artifact mesh or null.
 uint64_t ProceduralMeshKey(const tryengine::graphics::Mesh* mesh, das::Context* ctx) {
     auto* try_ctx = static_cast<TryengineContext*>(ctx);
@@ -607,6 +623,10 @@ public:
             *this, lib, "SetRayTraceAccumulateEnabled", das::SideEffects::accessGlobal, "SetRayTraceAccumulateEnabled");
         das::addExtern<DAS_BIND_FUN(RayTraceAccumulateEnabled)>(
             *this, lib, "RayTraceAccumulateEnabled", das::SideEffects::accessGlobal, "RayTraceAccumulateEnabled");
+        das::addExtern<DAS_BIND_FUN(RayTraceSamples)>(*this, lib, "RayTraceSamples", das::SideEffects::accessGlobal,
+                                                      "RayTraceSamples");
+        das::addExtern<DAS_BIND_FUN(SetRayTraceSamples)>(*this, lib, "SetRayTraceSamples",
+                                                         das::SideEffects::accessGlobal, "SetRayTraceSamples");
         das::addExtern<DAS_BIND_FUN(SetRayTraceEnabled)>(*this, lib, "SetRayTraceEnabled",
                                                          das::SideEffects::accessGlobal, "SetRayTraceEnabled");
 

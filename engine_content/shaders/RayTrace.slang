@@ -409,11 +409,5 @@ float4 fsMain(float4 position : SV_Position) : SV_Target
     // mapping here would convert it a second time, which washed the traced image out and
     // squeezed the gradients into so few of the 255 levels that they stepped into bands.
     //
-    // Linear radiance in 8 bits is coarse where the eye is sharp, though: a mirror that
-    // compresses the sky into a few pixels crosses several of those levels per pixel, and the
-    // steps read as rings around the reflected horizon. A triangular dither of one level
-    // scatters each step into noise the eye does not resolve, which is the whole point of
-    // dithering a quantizer.
-    float dither = (rand01(state) + rand01(state) - 1.0) / 255.0;
-    return float4(color + dither, 1.0);
+    return float4(color, 1.0);
 }

@@ -106,6 +106,8 @@ public:
     bool enabled_ = false;
     bool accumulate_ = false;
     bool load_requested_ = false;
+    //! Rays per pixel this frame, from `RenderSettings::ray_trace_samples`.
+    uint32_t samples_ = 4;
 
     VkAccelerationStructureKHR tlas_ = VK_NULL_HANDLE;
     resources::ResourceHandle<Shader> shader_;
