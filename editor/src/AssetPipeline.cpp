@@ -1,5 +1,8 @@
 #include "editor/AssetPipeline.hpp"
 
+#include <filesystem>
+#include <system_error>
+
 #include "../../engine_source/resources/include/engine/resources/Json.hpp"
 #include "editor/UiTree.hpp"
 #include "editor/import/IAssetImporter.hpp"
@@ -25,6 +28,23 @@ using tryengine::core::StringTable;
 using tryengine::core::ToView;
 
 const char* meta_ext = ".meta";
+
+namespace {
+
+//! Корни доменов — входные данные, а не производные события: шаблон проекта приносит game/*,
+//! движковые каталоги идут с движком, корни артефактов заполняет импортёр. Пустой каталог git
+//! не хранит, поэтому после клона корня может не быть — это норма проекта, а не ошибка. Один
+//! проход при создании конвейера дешевле проверки на каждом сканировании.
+void EnsureStorageRoots() {
+    for (const StorageRoot& root : kStorageRoots) {
+        std::error_code error;
+        std::filesystem::create_directories(root.dir, error);
+        if (root.artifacts_dir)
+            std::filesystem::create_directories(root.artifacts_dir, error);
+    }
+}
+
+}  // namespace
 
 const StorageRoot& RootOf(StorageDomain domain) {
     for (const StorageRoot& root : kStorageRoots)
