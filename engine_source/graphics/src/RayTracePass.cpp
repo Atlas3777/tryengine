@@ -23,9 +23,14 @@ static_assert(offsetof(RayTracePass::SceneRecord, history) == 208, "TraceScene.h
 static_assert(offsetof(RayTracePass::SceneRecord, history_sample) == 200, "TraceScene.historySample offset");
 static_assert(offsetof(RayTracePass::SceneRecord, history_enabled) == 232, "TraceScene.historyEnabled offset");
 
-//! Samples per pixel per frame. Two keeps the preview interactive on a laptop GPU; the image
-//! is still traced at full resolution, so this is the only quality knob the lab needs.
-constexpr uint32_t kSamplesPerPixel = 4;
+//! Rays per pixel per frame.
+//!
+//! Four quantize the reflection of a hard edge into the five levels k/4, and a mirror pointing
+//! at a room has such an edge in almost every pixel as soon as the mirror is small on screen:
+//! the five levels follow the edge and read as bands around it, which is what looks like rings
+//! on the far walls. Sixteen turns the same edge into seventeen steps, small enough to read as
+//! noise. The cost is linear, and the image is traced at full resolution either way.
+constexpr uint32_t kSamplesPerPixel = 16;
 constexpr uint32_t kMaxBounces = 4;
 
 //! Stop accumulating after this many frames: the blend weight is already tiny, and the
