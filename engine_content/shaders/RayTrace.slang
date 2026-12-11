@@ -259,9 +259,10 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
 
         // The face normal points out of the surface (the TLAS culls no faces) and tells whether
         // the ray enters or leaves a refractive medium. Shading uses the interpolated normal
-        // flipped to the ray's side; every ray offset uses the face, never the smoothed normal.
-        bool   front  = dot(hit.geometric, direction) < 0.0;
-        float3 face   = front ? hit.geometric : -hit.geometric;  // toward the incoming side
+        // flipped to the ray's side; a bounce ray is offset along the face, because a smoothed
+        // normal at a sharp corner leans into the neighbouring face and starts the ray inside
+        // the solid.
+        bool front = dot(hit.geometric, direction) < 0.0;
         // Shading is oriented by the interpolated normal itself: the hit's face can disagree
         // with it at a grazing angle, and flipping the smooth normal by the face turns that
         // disagreement into per-pixel dark speckles.
@@ -273,9 +274,12 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
 
         // Direct sun with a hard shadow ray, through the same BRDF the raster path uses.
         // `sunDirection` already points from the surface toward the light, so it is L itself.
+        // The origin is offset along the shading normal by the same `SHADOW_BIAS` the raster
+        // path uses: the shadow ray is grazing exactly where the smooth normal and the facets
+        // disagree, and the shorter face-normal offset let it hit its own triangle.
         float shadow = 1.0;
         if (dot(normal, L) > 0.0 && pc.scene->sunShadows != 0u &&
-            Occluded(hit.position + face * 2.0e-3, L))
+            Occluded(hit.position + normal * SHADOW_BIAS, L))
             shadow = 0.0;
         radiance += throughput * EvaluateDirect(surface, normal, V, L, sunRadiance, shadow);
 

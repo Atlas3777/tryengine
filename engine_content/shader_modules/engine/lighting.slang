@@ -13,6 +13,15 @@ public static const float PI_VALUE = 3.14159265358979;
 public static const float MIN_ROUGHNESS = 0.045;  // below this the highlight falls under a pixel
 public static const float DIELECTRIC_F0 = 0.04;
 
+//! How far a shadow ray starts above the surface, along the normal it is shaded with.
+//!
+//! Both paths must use this number. Below ~1 cm a ray at a grazing angle skims the triangle
+//! it started on: the smooth normal of a tessellated curve says "lit" while the facets below
+//! it stick out into the ray, so the shadow flips between the surface and the sky per sample
+//! and the terminator turns into a dithered band. The raster path had 2 cm and stayed clean;
+//! the tracer's 2 mm along the *face* normal is what made it speckle.
+public static const float SHADOW_BIAS = 0.02;
+
 //! A shaded point: the material resolved to the values the BRDF needs.
 public struct Surface
 {

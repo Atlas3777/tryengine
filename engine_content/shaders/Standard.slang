@@ -60,7 +60,7 @@ float sunShadow(float3 worldPos, float3 normal, float3 toLight)
         return 1.0;
 
     RayDesc ray;
-    ray.Origin    = worldPos + normal * 0.02;
+    ray.Origin    = worldPos + normal * SHADOW_BIAS;
     ray.Direction = toLight;
     ray.TMin      = 0.0;
     ray.TMax      = 1.0e4;
