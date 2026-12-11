@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "engine/async/Executor.hpp"
+#include "engine/platform/Directory.hpp"
 
 namespace tryengine::resources {
 enum class TaskStatus : uint8_t { Unused, Pending, Completed, Failed };
@@ -629,39 +630,20 @@ private:
         return path.substr(0, last_slash);
     }
 
+    //! Каталог родителя до записи. Кэш — по полному пути родителя: повторные записи в один
+    //! каталог не трогают ФС, а сам сегментный обход живёт в `filesystem::CreateDirectories`,
+    //! единственном месте создания каталогов.
     void EnsureDirectoriesExist(eastl::string_view dir_path) {
         if (dir_path.empty())
             return;
 
-        char buffer[512];
-        if (dir_path.size() >= sizeof(buffer))
-            return;
-
-        eastl::copy(dir_path.begin(), dir_path.end(), buffer);
-        buffer[dir_path.size()] = '\0';
-
         std::lock_guard lock(dirs_mutex_);
-
-        for (char* p = buffer + 1; *p; ++p) {
-            if (*p == '/' || *p == '\\') {
-                const char save = *p;
-                *p = '\0';
-                mkdir_if_new(buffer, static_cast<size_t>(p - buffer));
-                *p = save;
-            }
-        }
-
-        mkdir_if_new(buffer, dir_path.size());
-    }
-
-    void mkdir_if_new(const char* buffer, size_t len) {
-        eastl::string_view segment(buffer, len);
-        if (known_dirs_.find(eastl::string(segment.data(), segment.size())) != known_dirs_.end())
+        eastl::string key(dir_path.data(), dir_path.size());
+        if (known_dirs_.find(key) != known_dirs_.end())
             return;
-
-        const int res = ::mkdir(buffer, 0755);
-        if (res == 0 || errno == EEXIST)
-            known_dirs_.emplace(segment.data(), segment.size());
+        if (!filesystem::CreateDirectories(dir_path))
+            return;  // каталог не встал — следующая запись попробует снова
+        known_dirs_.emplace(eastl::move(key));
     }
 
     FileHandle OpenAsyncImpl(eastl::string_view path, int flags, mode_t mode, PathOwnership ownership) {

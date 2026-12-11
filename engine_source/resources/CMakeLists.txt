@@ -15,6 +15,7 @@ target_include_directories(engine_resources PUBLIC include PRIVATE src)
 target_link_libraries(engine_resources PUBLIC
         engine::core
         engine::async
+        engine::platform_api
         glaze::glaze
 )
 

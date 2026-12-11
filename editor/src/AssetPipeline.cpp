@@ -1,8 +1,5 @@
 #include "editor/AssetPipeline.hpp"
 
-#include <filesystem>
-#include <system_error>
-
 #include "../../engine_source/resources/include/engine/resources/Json.hpp"
 #include "editor/UiTree.hpp"
 #include "editor/import/IAssetImporter.hpp"
@@ -15,6 +12,7 @@
 #include "engine/core/FormatUtils.h"
 #include "engine/core/MakeError.hpp"
 #include "engine/core/strings/Hash.hpp"
+#include "engine/platform/Directory.hpp"
 #include "engine/resources/AssetRegistry.hpp"
 #include "engine/resources/ReadFullFile.hpp"
 
@@ -37,10 +35,9 @@ namespace {
 //! проход при создании конвейера дешевле проверки на каждом сканировании.
 void EnsureStorageRoots() {
     for (const StorageRoot& root : kStorageRoots) {
-        std::error_code error;
-        std::filesystem::create_directories(root.dir, error);
+        tryengine::filesystem::CreateDirectories(root.dir);
         if (root.artifacts_dir)
-            std::filesystem::create_directories(root.artifacts_dir, error);
+            tryengine::filesystem::CreateDirectories(root.artifacts_dir);
     }
 }
 

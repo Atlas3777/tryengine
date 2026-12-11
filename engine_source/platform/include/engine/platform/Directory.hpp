@@ -3,6 +3,7 @@
 // Слой 1: ReadDirectory — один уровень.  Слой 2: Walk — рекурсивный обход, путь живёт в стековом буфере.
 
 #include <EASTL/string_view.h>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 
@@ -102,6 +103,43 @@ bool ReadDirectory(const char* path, F&& on_entry) {
 
 namespace detail {
 
+//! Каталог и все недостающие родители, по одному сегменту за раз. «Уже существует» — не
+//! ошибка: вызывающий спрашивает, есть ли каталог, а не создал ли его он сам.
+inline bool MakeDirectories(char* buffer, size_t len) {
+#if defined(_WIN32)
+    wchar_t wpath[kMaxPath + 4];
+    const int n = MultiByteToWideChar(CP_UTF8, 0, buffer, static_cast<int>(len), wpath, static_cast<int>(kMaxPath));
+    if (n <= 0)
+        return false;
+    wpath[n] = 0;
+    for (size_t i = 1; i <= static_cast<size_t>(n); ++i) {
+        if (i != static_cast<size_t>(n) && wpath[i] != L'/' && wpath[i] != L'\\')
+            continue;
+        const wchar_t save = wpath[i];
+        wpath[i] = 0;
+        const BOOL ok = CreateDirectoryW(wpath, nullptr);
+        const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+        wpath[i] = save;
+        if (!ok && error != ERROR_ALREADY_EXISTS)
+            return false;
+    }
+    return true;
+#else
+    for (size_t i = 1; i <= len; ++i) {
+        if (i != len && buffer[i] != '/' && buffer[i] != '\\')
+            continue;
+        const char save = buffer[i];
+        buffer[i] = 0;
+        const int result = ::mkdir(buffer, 0755);
+        const int error = errno;
+        buffer[i] = save;
+        if (result != 0 && error != EEXIST)
+            return false;
+    }
+    return true;
+#endif
+}
+
 template <class Visitor>
 void WalkImpl(char* buf, size_t len, Visitor& v) {
     buf[len] = 0;
@@ -126,6 +164,20 @@ void WalkImpl(char* buf, size_t len, Visitor& v) {
 }
 
 }  // namespace detail
+
+//! Создаёт каталог path и всех недостающих родителей (0755, как у записи файла). true —
+//! каталог существует; хвостовые слэши отрезаются. Единственное место создания каталогов:
+//! остальной код зовёт его, а не системный вызов напрямую.
+inline bool CreateDirectories(eastl::string_view path) {
+    while (path.size() > 1 && (path.back() == '/' || path.back() == '\\'))
+        path.remove_suffix(1);
+    if (path.empty() || path.size() >= kMaxPath)
+        return false;
+    char buffer[kMaxPath];
+    std::memcpy(buffer, path.data(), path.size());
+    buffer[path.size()] = 0;
+    return detail::MakeDirectories(buffer, path.size());
+}
 
 // Visitor:
 //   bool OnDirectoryEnter(eastl::string_view full_path, eastl::string_view name);  // false => не заходить

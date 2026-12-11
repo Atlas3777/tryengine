@@ -211,6 +211,13 @@ transform pass, префабы, сцены, undo). Гейт компиляции
 - Заголовки лежат в `<lib>/include/engine/<lib>/*.hpp`, исходники — в `<lib>/src/*.cpp`,
   include пишется как `"engine/core/Engine.hpp"`.
 - `engine_core` не должен зависеть от Vulkan, SDL и ImGui: headless-сервер линкует его.
+- Файловая система — только через слой платформы: `engine/platform/Directory.hpp`
+  (`ReadDirectory`, `Walk`, `CreateDirectories`) и `AsyncFileManager` для ввода-вывода.
+  `std::filesystem` в новом коде не появляется. Ресурсы видят платформенные заголовки через
+  interface-цель `engine::platform_api` (реализацию окна и ввода она не втягивает), поэтому
+  ОС-примитивы заводятся в `engine_source/platform`, а не в `resources`. Оставшиеся
+  исключения — `LogFileSink`, `ProfilerLog` (mtime файлов) и `ShaderCompilerSystem`
+  (пути Slang) — технический долг, а не пример для подражания.
 - Стиль принудительный: `.clang-format` (Google, 120 колонок, 4 пробела, указатель слева) и
   `.clang-tidy` (bugprone и performance, readability отключён).
 
