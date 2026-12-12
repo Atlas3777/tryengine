@@ -301,6 +301,7 @@ void OpaquePass::Execute(RGExecuteContext& ctx) {
     SetViewportScissor(ctx.cmd_buffer, viewport_);
     RasterState raster{};
     raster.polygon_mode = wireframe_ ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
+    raster.color_attachments = 2;  // SceneColor + SceneMotion
     ApplyRasterState(ctx.cmd_buffer, raster);
 
     {

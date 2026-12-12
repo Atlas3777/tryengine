@@ -127,7 +127,8 @@ void SkyPass::Execute(RGExecuteContext& ctx) {
     ApplyRasterState(ctx.cmd_buffer, {.cull_mode = VK_CULL_MODE_NONE,
                                       .depth_test = true,
                                       .depth_write = false,
-                                      .depth_compare = VK_COMPARE_OP_LESS_OR_EQUAL});
+                                      .depth_compare = VK_COMPARE_OP_LESS_OR_EQUAL,
+                                      .color_attachments = 2});
 
     VkShaderStageFlagBits stages[] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
     VkShaderEXT shaders[] = {shader->vertex_shader, shader->fragment_shader};

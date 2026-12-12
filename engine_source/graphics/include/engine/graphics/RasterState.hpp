@@ -22,6 +22,10 @@ struct RasterState {
     VkBlendFactor dst_color = VK_BLEND_FACTOR_ZERO;
     VkBlendFactor src_alpha = VK_BLEND_FACTOR_ONE;
     VkBlendFactor dst_alpha = VK_BLEND_FACTOR_ZERO;
+    //! Сколько цветовых таргетов пишет проход. Состояние бленда и записи задаётся на все:
+    //! при MRT невыставленный второй таргет остаётся неопределённым, и валидация ругается
+    //! VUID-vkCmdDraw-firstAttachment-07476/07478 и attachmentCount-07750.
+    uint32_t color_attachments = 1;
 };
 
 inline void ApplyRasterState(VkCommandBuffer cmd, const RasterState& s = {}) {
@@ -48,9 +52,6 @@ inline void ApplyRasterState(VkCommandBuffer cmd, const RasterState& s = {}) {
     vkCmdSetAlphaToCoverageEnableEXT(cmd, VK_FALSE);
 
     const VkBool32 blend_enable = s.blend_enable ? VK_TRUE : VK_FALSE;
-    vkCmdSetColorBlendEnableEXT(cmd, 0, 1, &blend_enable);
-    vkCmdSetColorWriteMaskEXT(cmd, 0, 1, &s.color_write_mask);
-
     const VkColorBlendEquationEXT blend_equation{
         .srcColorBlendFactor = s.src_color,
         .dstColorBlendFactor = s.dst_color,
@@ -59,10 +60,27 @@ inline void ApplyRasterState(VkCommandBuffer cmd, const RasterState& s = {}) {
         .dstAlphaBlendFactor = s.dst_alpha,
         .alphaBlendOp = VK_BLEND_OP_ADD,
     };
-    vkCmdSetColorBlendEquationEXT(cmd, 0, 1, &blend_equation);
 
-    constexpr VkBool32 write_enable = VK_TRUE;
-    vkCmdSetColorWriteEnableEXT(cmd, 1, &write_enable);
+    // Потолок движка — два цвета (SceneColor + SceneMotion); массивы под состояние
+    // фиксированные, потому что вызовы принимают указатель, а не одно значение.
+    constexpr uint32_t kMaxColorAttachments = 2;
+    const uint32_t count = s.color_attachments < kMaxColorAttachments ? s.color_attachments : kMaxColorAttachments;
+
+    VkBool32 blend_enables[kMaxColorAttachments];
+    VkColorComponentFlags write_masks[kMaxColorAttachments];
+    VkColorBlendEquationEXT blend_equations[kMaxColorAttachments];
+    for (uint32_t i = 0; i < count; ++i) {
+        blend_enables[i] = blend_enable;
+        write_masks[i] = s.color_write_mask;
+        blend_equations[i] = blend_equation;
+    }
+
+    vkCmdSetColorBlendEnableEXT(cmd, 0, count, blend_enables);
+    vkCmdSetColorWriteMaskEXT(cmd, 0, count, write_masks);
+    vkCmdSetColorBlendEquationEXT(cmd, 0, count, blend_equations);
+
+    constexpr VkBool32 write_enables[kMaxColorAttachments] = {VK_TRUE, VK_TRUE};
+    vkCmdSetColorWriteEnableEXT(cmd, count, write_enables);
 }
 
 inline void SetViewportScissor(VkCommandBuffer cmd, VkExtent2D extent) {
