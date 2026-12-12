@@ -108,6 +108,40 @@ cmake --build build-debug --target editor -j "$(nproc)"
 - `.shared_module` и `.das_module.manifest` генерируются и не хранятся в git. После
   свежего клона один раз запусти `tools/agent/build.sh modules`.
 
+### Сборка с ASAN
+
+Отдельный каталог `build-asan` (он в `.gitignore`) — для поиска порчи памяти; `build-debug` и
+`build-release` не трогает:
+
+```bash
+cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+      -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DUSE_ASAN=ON \
+      -DCMAKE_CXX_FLAGS="-fsanitize-recover=address" -DCMAKE_C_FLAGS="-fsanitize-recover=address"
+cmake --build build-asan --target editor -j 8
+```
+
+`-fsanitize-recover=address` не даёт ASAN умереть на первом найденном чтении: он печатает
+ошибку и идёт дальше, пока не дойдёт до той, из-за которой затеян поиск.
+
+Драйвер NVIDIA под ASAN не создаёт устройство: ASAN резервирует диапазоны адресов, и
+`vkCreateDevice` возвращает ошибку. Рабочий запуск — только такой:
+
+```bash
+setarch "$(uname -m)" -R env \
+  ASAN_OPTIONS=detect_leaks=0:protect_shadow_gap=0:halt_on_error=0 \
+  LD_LIBRARY_PATH=/tmp/fakengx ./build-asan/bin/editor > logs/asan.log 2>&1
+```
+
+- `setarch -R` — без рандомизации адресов, иначе устройство не создаётся;
+- `protect_shadow_gap=0` — разрешает драйверу маппиться в «зазор» раскладки ASAN;
+- `detect_leaks=0` — приложение течёт по построению, отчёты об утечках только мешают;
+- `LD_LIBRARY_PATH` на каталог с пустышкой `libnvidia-ngx.so.1` выключает NGX, иначе в лог идёт
+  шум из драйверной библиотеки.
+
+Подавления в ASAN от GCC не помогут: поддерживаются только `interceptor_*`, `odr_violation` и
+`alloc_dealloc_mismatch`, `global-buffer-overflow` подавить нельзя — ради этого и нужен
+`-fsanitize-recover`.
+
 ## 4. Проверка изменений
 
 Единая точка входа:
