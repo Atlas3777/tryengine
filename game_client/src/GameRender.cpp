@@ -3,10 +3,12 @@
 #include "engine/core/Engine.hpp"
 #include "engine/core/Profiler.hpp"
 #include "engine/graphics/BlitPass.hpp"
+#include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/PresentPass.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/SkyPass.hpp"
+#include "engine/graphics/SsaoPass.hpp"
 #include "engine/graphics/TaaPass.hpp"
 #include "engine/graphics/TlasPass.hpp"
 #include "engine/graphics/TonemapPass.hpp"
@@ -22,6 +24,11 @@ GameRender::GameRender(tryengine::graphics::VulkanDevice& device, tryengine::gra
                        tryengine::graphics::VulkanSwapchain& swapchain, tryengine::graphics::FrameSync& frame_sync)
     : rg_(render_graph), swapchain_(swapchain), frame_sync_(frame_sync) {
     rg_.AddNode<tryengine::graphics::TlasPass>(kMainScope);
+    // Depth and world normals are final before anything is shaded: SSAO needs the
+    // pair, and the opaque pass only shades the pixels this pass already owns.
+    rg_.AddNode<tryengine::graphics::DepthPrepass>(kMainScope);
+    rg_.AddNode<tryengine::graphics::SsaoPass>(kMainScope);
+    rg_.AddNode<tryengine::graphics::SsaoBlurPass>(kMainScope);
     rg_.AddNode<tryengine::graphics::OpaquePass>(kMainScope);
     // The sky is the background of the scene colour: it goes right after the pass that owns
     // that colour/depth pair, and before the UI overlay.
@@ -97,8 +104,12 @@ void GameRender::Render(tryengine::core::Engine& engine, tryengine::graphics::Vu
     auto& render_settings = engine.Get<tryengine::graphics::RenderSettings>();
     // Экспозиция приходит из сцены, поле настроек — транспорт для тонмаппинга.
     auto look_res = script.SimpleReturnUnsafe<"GetSceneSettings", tryengine::graphics::SceneSettingsData*>();
-    if (look_res.has_value() && *look_res != nullptr)
+    if (look_res.has_value() && *look_res != nullptr) {
         render_settings.exposure = (*look_res)->exposure;
+        render_settings.ssao = (*look_res)->ssao != 0;
+        render_settings.ssao_radius = (*look_res)->ssao_radius;
+        render_settings.ssao_intensity = (*look_res)->ssao_intensity;
+    }
     if (render_settings.version != last_settings_version_) {
         last_settings_version_ = render_settings.version;
         rg_.Invalidate();

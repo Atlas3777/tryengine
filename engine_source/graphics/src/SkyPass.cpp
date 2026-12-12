@@ -60,10 +60,12 @@ void SkyPass::Collect(CollectContext& ctx) {
 }
 
 void SkyPass::Setup(RenderGraphBuilder& builder) {
-    // Same attachments as the opaque pass of this scope: the sky is the background of that
-    // colour/depth pair and is ordered after it by registration.
+    // Same attachments as the opaque pass of this scope, but the depth is only tested: the
+    // sky emits SV_Depth = 1 and the pipeline has depth writes off, so declaring a write would
+    // make this pass the producer of `SceneDepth` and order every depth reader after the sky
+    // instead of after the geometry. `DepthStencilAttachmentRead` says exactly what happens.
     color_ = builder.Write(RGTag_v<"SceneColor">, RGUsageHint::ColorAttachment);
-    depth_ = builder.Write(RGTag_v<"SceneDepth">, RGUsageHint::DepthStencilAttachment);
+    depth_ = builder.Read(RGTag_v<"SceneDepth">, RGUsageHint::DepthStencilAttachmentRead);
     // The sky's own motion vectors land in the target the opaque pass cleared: the background
     // is not static when the camera turns, and an upscaler that believes it is will smear it.
     motion_ = builder.Write(RGTag_v<"SceneMotion">, RGUsageHint::ColorAttachment);

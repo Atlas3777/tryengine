@@ -41,8 +41,9 @@ public:
     // 5: рефлексия знает acceleration structure (ShaderBinary v3, ray-query тени).
     // 6: у параметра материала есть `[color]` и `[range]` (ShaderBinary v4).
     // 7: третий аргумент `[range]` — кривая слайдера (ShaderBinary v5).
+    // 8: push constants больше не попадают в рефлексию как uniform-буфер set 0.
     [[nodiscard]] uint32_t GetVersion() const override {
-        return 7;
+        return 8;
     }
 
     [[nodiscard]] tryengine::async::Task<ImportResult> Import(ImportContext ctx) const override;

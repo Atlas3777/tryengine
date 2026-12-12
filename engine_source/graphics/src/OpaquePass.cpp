@@ -6,6 +6,7 @@
 #include "engine/core/Engine.hpp"
 #include "engine/core/Profiler.hpp"
 #include "engine/core/ScriptSystem.hpp"
+#include "engine/graphics/OpaqueData.hpp"
 #include "engine/graphics/ProceduralMesh.hpp"
 #include "engine/graphics/RasterState.hpp"
 #include "engine/graphics/RayTracing.hpp"
@@ -13,6 +14,7 @@
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/ShaderReflection.hpp"
 #include "engine/graphics/UpscalePass.hpp"
+#include "engine/graphics/VulkanDevice.hpp"
 #include "engine/graphics/rg/RenderGraph.hpp"
 
 namespace tryengine::graphics {
@@ -32,58 +34,6 @@ struct DaslangDrawCall {
 };
 
 static_assert(sizeof(DaslangDrawCall) == 176);
-
-struct GeometryPointers {
-    VkDeviceAddress positions;   // BDA: Массив позиций (12 байт / вершина)
-    VkDeviceAddress attributes;  // BDA: Сырой байтовый буфер упакованных атрибутов
-    uint32_t attribute_flags;    // Битовая маска MeshAttributeFlags
-    uint32_t attribute_stride;   // Полный размер атрибутов вершины (в байтах)
-};
-
-struct alignas(16) GPUObjectData {
-    das::float4x4 model;
-    das::float4x4 prev_model;
-    das::float4x4 normalMatrix;
-    GeometryPointers pointers;
-    VkDeviceAddress palette;  // BDA: палитра скелета, 0 у жёсткого меша
-    VkDeviceAddress prev_palette;
-    uint32_t joint_count;
-    uint32_t _pad;
-};
-
-// Оба поля-указателя выравнивают структуру на 8, а `GeometryPointers` занимает 24 байта, а не
-// 16: два адреса и две uint32. Смещения ниже — те же, что у Slang в `ObjectData`, поэтому
-// раскладка совпадает целиком, а не только до первого несовпадения.
-static_assert(sizeof(GPUObjectData) == 240, "GPUObjectData size must match ObjectData in engine/geometry.slang");
-static_assert(offsetof(GPUObjectData, prev_model) == 64);
-static_assert(offsetof(GPUObjectData, normalMatrix) == 128);
-static_assert(offsetof(GPUObjectData, pointers) == 192);
-static_assert(offsetof(GPUObjectData, palette) == 216);
-static_assert(offsetof(GPUObjectData, prev_palette) == 224);
-static_assert(offsetof(GPUObjectData, joint_count) == 232);
-
-struct alignas(16) FragmentDataGPU {
-    VkDeviceAddress camera;  // BDA на CameraGPU
-    VkDeviceAddress lights;  // BDA на массив PointLightGPU
-    uint32_t light_count;
-    uint32_t _pad[3];
-    das::float4 ambient_color;
-    das::float4 view_pos;
-    // Хвост блока: шейдер, собранный до directional light'а, его не читает, а добавление
-    // в конец не сдвигает ни одного поля, которое он уже видит.
-    DirectionalLightGPU sun;
-    //! Отрицательный сдвиг выборки мипа при рендере ниже целевого разрешения. Лежит в хвосте
-    //! за `sun` (смещение 92), поэтому размер блока не изменился.
-    float mip_bias = 0.0f;
-};
-
-static_assert(sizeof(FragmentDataGPU) == 96, "FragmentDataGPU must match FragmentData in engine/opaque.slang");
-static_assert(offsetof(FragmentDataGPU, mip_bias) == 92);
-
-struct PushConstants {
-    VkDeviceAddress objects;   // BDA массив объектов GPUObjectData
-    VkDeviceAddress fragment;  // BDA указатель на FragmentData (Camera, Lights)
-};
 
 //! Отрицательный сдвиг уровня мипа для рендера ниже целевого разрешения: аппаратные
 //! производные в меньшем таргете крупнее, поэтому выборка уезжает на более грубый мип и
@@ -214,6 +164,10 @@ void OpaquePass::Collect(CollectContext& ctx) {
         procedural->Purge(ctx.frame_index);
     if (auto* settings = ctx.engine.TryGet<RenderSettings>())
         wireframe_ = settings->wireframe;
+    // Published by `DepthPrepass::Collect`, which runs earlier in the node order.
+    const auto* prepass = ctx.cpu_bb.GetAs<bool>(RGTag_v<"PrepassActive">);
+    prepass_ = prepass != nullptr && *prepass;
+    ao_sampler_ = ctx.graph.GetDevice().GetDefaultWhiteTexture().sampler;
     {
         TRY_PROFILE_SCOPE("Opaque.SceneRead");
         draw_queue_ = CollectDrawable(ctx.engine, procedural, ctx.frame_index);
@@ -246,15 +200,6 @@ void OpaquePass::Setup(RenderGraphBuilder& builder) {
         .aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT,
         .debug_name = "SceneColor"};
 
-    RGTextureDesc scene_depth_desc{.width = viewport_.width,
-                                   .height = viewport_.height,
-                                   .layers = 1,
-                                   .mips = 1,
-                                   .format = VK_FORMAT_D32_SFLOAT,
-                                   .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                                   .aspect_mask = VK_IMAGE_ASPECT_DEPTH_BIT,
-                                   .debug_name = "SceneDepth"};
-
     // Векторы движения: пара float на пиксель, в NDC. Второй цветовой таргет того же прохода —
     // единственное место, где они ещё дёшевы: отдельный проход стоил бы повторной отрисовки
     // всей сцены.
@@ -268,18 +213,21 @@ void OpaquePass::Setup(RenderGraphBuilder& builder) {
                                     .debug_name = "SceneMotion"};
 
     RGResourceHandle color_rt = builder.CreateTexture("SceneColor", scene_color_desc);
-    RGResourceHandle depth_rt = builder.CreateTexture("SceneDepth", scene_depth_desc);
     RGResourceHandle motion_rt = builder.CreateTexture("SceneMotion", scene_motion_desc);
 
     color_ = builder.Write(color_rt, RGUsageHint::ColorAttachment);
-    depth_ = builder.Write(depth_rt, RGUsageHint::DepthStencilAttachment);
     motion_ = builder.Write(motion_rt, RGUsageHint::ColorAttachment);
+    // `SceneDepth` belongs to `DepthPrepass`: it cleared it and wrote the geometry there.
+    // This pass tests against that depth (EQUAL) and leaves it untouched.
+    depth_ = builder.Write(RGTag_v<"SceneDepth">, RGUsageHint::DepthStencilAttachment);
+    // `SceneAO` is resolved between the prepass and this pass; every material with the
+    // `ao_map` binding reads it, and `Standard` multiplies its ambient term by it.
+    ao_ = builder.Read(RGTag_v<"SceneAO">, RGUsageHint::ShaderRead);
 
     // Экспортируем именно тот тег, который пишут остальные проходы сцены (небо, сетка,
     // гизмо): апскейл читает его и отдаёт в `ForwardColor` уже в целевом разрешении.
     builder.Export(RGTag_v<"SceneColor">, color_);
     builder.Export(RGTag_v<"SceneMotion">, motion_);
-    builder.Export(RGTag_v<"SceneDepth">, depth_);
 }
 
 void OpaquePass::Execute(RGExecuteContext& ctx) {
@@ -299,7 +247,11 @@ void OpaquePass::Execute(RGExecuteContext& ctx) {
 
     RGDepthStencilAttachment depth_attachment{};
     depth_attachment.handle = depth_;
-    depth_attachment.depth_load_op = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    // With a live prepass it already cleared depth and wrote every visible surface, so loading
+    // it is what lets the EQUAL test below discard hidden fragments before shading. Without
+    // one (SSAO off, or its shader missing) this pass owns the depth buffer again — the
+    // forward path keeps its old CLEAR + LESS behavior and pays no prepass.
+    depth_attachment.depth_load_op = prepass_ ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
     depth_attachment.depth_store_op = VK_ATTACHMENT_STORE_OP_STORE;
     depth_attachment.clear_value.depthStencil = {1.0f, 0};
 
@@ -311,6 +263,13 @@ void OpaquePass::Execute(RGExecuteContext& ctx) {
     RasterState raster{};
     raster.polygon_mode = wireframe_ ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
     raster.color_attachments = 2;  // SceneColor + SceneMotion
+    // EQUAL, not LESS: the prepass produced the exact SV_Position this draw produces, so a
+    // fragment either has its depth written or was hidden behind one that does. Depth writes
+    // are off, because the buffer already holds the final value the sky and TAA read. With no
+    // live prepass this is the forward path again: clear, LESS, and write the depth back.
+    raster.depth_test = true;
+    raster.depth_write = !prepass_;
+    raster.depth_compare = prepass_ ? VK_COMPARE_OP_EQUAL : VK_COMPARE_OP_LESS;
     ApplyRasterState(ctx.cmd_buffer, raster);
 
     {
@@ -347,6 +306,7 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
                               .view_pos = light_ubo->view_pos,
                               .sun = sun_,
                               .mip_bias = MipBias(viewport_, target_)};
+    frag_data.screen_size = das::float2(static_cast<float>(viewport_.width), static_cast<float>(viewport_.height));
     TransientAllocation frag_alloc =
         ctx.AllocateTransient(&frag_data, sizeof(FragmentDataGPU), alignof(FragmentDataGPU));
 
@@ -377,8 +337,13 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
 
     Shader* current_shader = nullptr;
     const Material* current_material = nullptr;
-    // Binding of the shader's acceleration structure (set 0), null for shaders without one.
+    // Bindings of the shader's pass set (set 0): the acceleration structure and the resolved
+    // ambient occlusion. Both are null for shaders that do not declare them.
     const ShaderReflectedBinding* current_as_binding = nullptr;
+    const ShaderReflectedBinding* current_ao_binding = nullptr;
+    VkAccelerationStructureKHR bound_tlas = VK_NULL_HANDLE;
+    const VkImageView ao_view = ctx.GetImageView(ao_);
+    VkImageView bound_ao = VK_NULL_HANDLE;
 
     // What the frame's opaque work comes down to: a draw per object, the triangles those draws
     // cover and the descriptor sets written on their way. Counted per frame, not per pass.
@@ -416,6 +381,9 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
             current_shader = &shader;
             current_material = nullptr;
             current_as_binding = nullptr;
+            current_ao_binding = shader.reflection.FindBinding("ao_map");
+            bound_tlas = VK_NULL_HANDLE;
+            bound_ao = VK_NULL_HANDLE;
             for (const ShaderReflectedBinding& binding : shader.reflection.bindings) {
                 if (binding.kind == ShaderResourceKind::AccelerationStructure) {
                     current_as_binding = &binding;
@@ -427,6 +395,8 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
         // A draw whose shader reads the acceleration structure cannot run without it: an
         // unbound push descriptor is a read of whatever the GPU finds at that address.
         if (current_as_binding && tlas == VK_NULL_HANDLE)
+            continue;
+        if (current_ao_binding && (ao_view == VK_NULL_HANDLE || ao_sampler_ == VK_NULL_HANDLE))
             continue;
 
         // Привязка материала
@@ -444,7 +414,7 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
         GPUObjectData& obj = mapped_objects[i];
         obj.model = cmd.model_matrix;
         obj.prev_model = cmd.prev_model_matrix;
-        obj.normalMatrix = das::float4x4_transpose(das::float4x4_inverse(cmd.model_matrix));
+        obj.normal_matrix = das::float4x4_transpose(das::float4x4_inverse(cmd.model_matrix));
         obj.pointers = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
                         (uint32_t) cmd.mesh->attribute_flags, cmd.mesh->attribute_stride};
         obj.palette = 0;
@@ -471,7 +441,10 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
         vkCmdPushConstants(ctx.cmd_buffer, shader.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(PushConstants), &pc);
 
-        if (current_as_binding) {
+        // Both frame-wide descriptors are pushed only when the shader or the view changes:
+        // they are the same for every draw of the shader, and a push per object was the bulk
+        // of the `opaque.descriptors` counter.
+        if (current_as_binding && bound_tlas != tlas) {
             VkWriteDescriptorSetAccelerationStructureKHR as_info{
                 VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
             as_info.accelerationStructureCount = 1;
@@ -485,6 +458,24 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
 
             vkCmdPushDescriptorSet(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader.layout,
                                    current_as_binding->set, 1, &write);
+            bound_tlas = tlas;
+            ++descriptors;
+        }
+        if (current_ao_binding && bound_ao != ao_view) {
+            VkDescriptorImageInfo image_info{};
+            image_info.sampler = ao_sampler_;
+            image_info.imageView = ao_view;
+            image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstBinding = current_ao_binding->binding;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.pImageInfo = &image_info;
+
+            vkCmdPushDescriptorSet(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader.layout,
+                                   current_ao_binding->set, 1, &write);
+            bound_ao = ao_view;
             ++descriptors;
         }
 

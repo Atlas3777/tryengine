@@ -154,6 +154,21 @@ struct SceneSettings {
     @min = 0.05
     @max = 16.0
     exposure : float = 1.0f
+    //! Screen-space ambient occlusion for this scene. It belongs to the scene, not to the
+    //! RenderSettings transport: the editor viewport and the game must show the same picture,
+    //! and a debug switch on one process would be a lie about what the scene looks like.
+    ssao         : bool = true
+    //! Hemisphere radius in meters. This is the knob that decides how far a hanging object
+    //! reaches down: a large radius paints a blob under something that does not touch the
+    //! ground, a small one keeps the effect in real creases and contacts.
+    @min = 0.05
+    @max = 5.0
+    ssao_radius  : float = 0.75f
+    //! Occlusion multiplier before the contrast curve. 0 disables the effect without changing
+    //! the pass graph, 1 is the authored default.
+    @min = 0.0
+    @max = 2.0
+    ssao_intensity : float = 1.0f
 }
 
 [Component]

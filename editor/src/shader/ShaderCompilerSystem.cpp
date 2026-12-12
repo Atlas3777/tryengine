@@ -465,6 +465,14 @@ ShaderReflectionData ExtractReflection(slang::ProgramLayout* layout) {
     const uint32_t param_count = layout->getParameterCount();
     for (uint32_t i = 0; i < param_count; ++i) {
         slang::VariableLayoutReflection* var = layout->getParameterByIndex(i);
+        // Push constants are not a descriptor: they are set with vkCmdPushConstants and the
+        // pipeline layout always reserves the same 128-byte range. Slang still reports the
+        // block as a parameter, and it lands at set 0, binding 0 — the same slot a shader's
+        // first sampled texture uses. Whichever comes first in the reflection list then wins
+        // the layout dedup, so a `Sampler2D` could be laid out as a uniform buffer.
+        if (var->getCategory() == slang::ParameterCategory::PushConstantBuffer)
+            continue;
+
         slang::TypeLayoutReflection* type_layout = var->getTypeLayout();
         slang::TypeReflection* type = type_layout->getType();
 

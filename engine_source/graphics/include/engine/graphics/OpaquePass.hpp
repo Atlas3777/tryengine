@@ -40,6 +40,10 @@ private:
     RayTracingScene* ray_tracing_ = nullptr;
     //! View mode of this frame, read once in `Collect`: `RGExecuteContext` has no engine.
     bool wireframe_ = false;
+    //! Whether this frame has the depth prepass in front of it. With SSAO off, or with the
+    //! prepass shader not resident, the prepass draws nothing, so this pass clears depth
+    //! itself and tests with LESS — the forward path.
+    bool prepass_ = false;
     uint32_t frame_index_ = 0;
     //! Номер кадра по порядку, а не слот кадра в полёте: сдвиг проекции обязан идти по
     //! последовательности, а слот повторяется каждые `kMaxFramesInFlight` кадров.
@@ -57,6 +61,12 @@ private:
     RGResourceHandle color_;
     RGResourceHandle depth_;
     RGResourceHandle motion_;
+    //! Ambient occlusion resolved by `SsaoBlurPass` before this pass; sampled by materials
+    //! that declare the `ao_map` pass binding.
+    RGResourceHandle ao_;
+    //! Linear clamp sampler of the white texture: AO is read with bilinear filtering and the
+    //! 1x1 white fallback is the disabled path.
+    VkSampler ao_sampler_ = VK_NULL_HANDLE;
 };
 
 }  // namespace tryengine::graphics

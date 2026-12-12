@@ -44,11 +44,17 @@ struct alignas(16) CameraGPU {
     das::float4x4 prev_view_proj;
 };
 
-//! Зеркало `SceneSettingsC` в Render.das: что сцена говорит о своём виде. Читает только
-//! тонмаппинг; компоновка — 16 байт, как у скриптовой структуры.
+//! Зеркало `SceneSettingsC` в Render.das: что сцена говорит о своём виде. Читают тонмаппинг
+//! (экспозиция) и проходы сцены (SSAO); компоновка — 16 байт, как у скриптовой структуры.
 struct SceneSettingsData {
     float exposure = 1.0f;
-    float _pad[3] = {0.0f, 0.0f, 0.0f};
+    //! Ненулевое значение — сцена хочет SSAO. Слово, а не `bool`: daslang-структура держит
+    //! поле в четыре байта, и C++-зеркало обязано совпасть побайтно.
+    uint32_t ssao = 1;
+    //! Радиус полусферы в метрах и множитель затенения. Это авторские ручки сцены: радиус
+    //! решает, достанет ли AO от висящего объекта до пола.
+    float ssao_radius = 0.75f;
+    float ssao_intensity = 1.0f;
 };
 
 static_assert(sizeof(SceneSettingsData) == 16, "SceneSettingsData must match SceneSettingsC in Render.das");

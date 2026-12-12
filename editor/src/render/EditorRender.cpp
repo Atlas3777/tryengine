@@ -8,11 +8,13 @@
 #include "engine/core/Assert.hpp"
 #include "engine/core/Engine.hpp"
 #include "engine/core/Profiler.hpp"
+#include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/PresentPass.hpp"
 #include "engine/graphics/RayTracePass.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/SkyPass.hpp"
+#include "engine/graphics/SsaoPass.hpp"
 #include "engine/graphics/TaaPass.hpp"
 #include "engine/graphics/TlasPass.hpp"
 #include "engine/graphics/TonemapPass.hpp"
@@ -52,6 +54,11 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     // The acceleration structure is built once per frame, before the draws that bind it; it
     // is a node of its own so its price is not folded into `Opaque`.
     rg_.AddNode<tryengine::graphics::TlasPass>(kEditorScope);
+    // Depth and world normals are final before anything is shaded: SSAO needs the
+    // pair, and the opaque pass only shades the pixels this pass already owns.
+    rg_.AddNode<tryengine::graphics::DepthPrepass>(kEditorScope);
+    rg_.AddNode<tryengine::graphics::SsaoPass>(kEditorScope);
+    rg_.AddNode<tryengine::graphics::SsaoBlurPass>(kEditorScope);
     rg_.AddNode<tryengine::graphics::OpaquePass>(kEditorScope);
     // Небо — фон SceneColor/SceneDepth этого scope: сразу после пасса, которому принадлежит
     // эта пара, и до оверлеев.
@@ -72,6 +79,11 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     // depth-тест на аттачменте здесь невозможен, глубина нарисована в разрешении рендера.
     rg_.AddNode<GridPass>(kEditorScope, *grid_shader);
     rg_.AddNode<tryengine::graphics::TlasPass>(kGameScope);
+    // Depth and world normals are final before anything is shaded: SSAO needs the
+    // pair, and the opaque pass only shades the pixels this pass already owns.
+    rg_.AddNode<tryengine::graphics::DepthPrepass>(kGameScope);
+    rg_.AddNode<tryengine::graphics::SsaoPass>(kGameScope);
+    rg_.AddNode<tryengine::graphics::SsaoBlurPass>(kGameScope);
     rg_.AddNode<tryengine::graphics::OpaquePass>(kGameScope);
     rg_.AddNode<tryengine::graphics::SkyPass>(kGameScope);
     // Тот же проход и в игровом scope: вьюпорт и игра обязаны показывать одну картинку.
@@ -192,8 +204,12 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
     // Экспозиция — свойство сцены (компонент `SceneSettings`), а поле в настройках только
     // транспорт для тонмаппинга. Без компонента ничего не трогаем: остаётся умолчание 1.
     auto look_res = script.SimpleReturnUnsafe<"GetSceneSettings", tryengine::graphics::SceneSettingsData*>();
-    if (look_res.has_value() && *look_res != nullptr)
+    if (look_res.has_value() && *look_res != nullptr) {
         render_settings.exposure = (*look_res)->exposure;
+        render_settings.ssao = (*look_res)->ssao != 0;
+        render_settings.ssao_radius = (*look_res)->ssao_radius;
+        render_settings.ssao_intensity = (*look_res)->ssao_intensity;
+    }
     if (render_settings.version != last_settings_version_) {
         last_settings_version_ = render_settings.version;
         rg_.Invalidate();

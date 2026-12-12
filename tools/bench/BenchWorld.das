@@ -152,13 +152,13 @@ def public PoolCount() : int {
     return length(g_pool)
 }
 
-//! The scene's look. Exposure is the only authoring field here, and it lives in the component
-//! the tonemap actually reads: the app copies `SceneSettings` into `RenderSettings` every frame,
-//! so a number set from the environment never reaches the screen without this entity.
-def public BuildSettings(exposure : float) : void {
+//! The scene's look. Exposure and SSAO are authored here, in the component the renderer
+//! actually reads: the app copies `SceneSettings` into `RenderSettings` every frame, so a
+//! number set from the environment never reaches the screen without this entity.
+def public BuildSettings(exposure : float; ssao : bool) : void {
     let eid = Spawn()
     EcsSet(eid, Name(value = "Scene Settings"))
-    EcsSet(eid, SceneSettings(exposure = exposure))
+    EcsSet(eid, SceneSettings(exposure = exposure, ssao = ssao))
 }
 
 //! The sun. Shadows are a ray query built against the same TLAS the meshes feed, so this is

@@ -79,7 +79,12 @@ enum class RGUsageHint : uint32_t {
     StorageReadWrite = StorageRead | StorageWrite,
     TransferSrc = 1 << 6,
     TransferDst = 1 << 7,
-    Present = 1 << 8
+    Present = 1 << 8,
+    //! Depth attachment that is only tested against, never written. Distinct from
+    //! `DepthStencilReadOnly` (sampled as a texture) and from `DepthStencilAttachment`
+    //! (written): the layout is the attachment one, but the pass does not become the
+    //! producer of the depth, so the graph orders it after the actual writer.
+    DepthStencilAttachmentRead = 1 << 9
 };
 
 inline constexpr RGUsageHint operator|(RGUsageHint a, RGUsageHint b) {

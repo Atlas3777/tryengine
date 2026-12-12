@@ -12,8 +12,9 @@ struct Shader;
 //!
 //! It is a full-screen triangle with no vertices, no material and no texture: the ray of each
 //! pixel is reconstructed from the camera and shaded as a gradient with the sun disc of the
-//! scene's directional light. A fragment writes the far depth, so the depth test keeps it
-//! behind geometry that the opaque pass already drew.
+//! scene's directional light. A fragment emits the far depth for the test, so only the pixels
+//! the opaque pass left at the far plane are shaded; depth writes are off, and the graph
+//! records this attachment as a read so the sky does not become the producer of `SceneDepth`.
 //!
 //! The shader is an engine asset (`engine_content/shaders/Sky.slang`), resolved by its guid:
 //! the editor reads the engine artifact, the game its pak. Until it is resident the pass draws

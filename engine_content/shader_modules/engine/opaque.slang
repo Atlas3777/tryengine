@@ -33,6 +33,11 @@ public struct FragmentData
     // the hardware picks a coarser mip and the upscaler gets detail that is already gone;
     // log2(render / target) puts the level back where it was at native resolution.
     public float       mipBias;
+    // Resolution of the scene render target, in pixels. Screen-space effects that belong to
+    // the material (ambient occlusion) address their textures by normalized screen
+    // coordinates, and SV_Position is in these pixels.
+    public float2      screenSize;
+    public float2      _tail;
 };
 
 public struct DrawPushConstants<TFragmentData>

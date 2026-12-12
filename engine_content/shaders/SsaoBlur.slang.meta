@@ -1,0 +1,8 @@
+header: AssetMetaHeader = {
+	guid: u64 = 6371005185195048523
+	importer_type: string = "SlangImporter"
+	sub_assets: u64[] = [
+	]
+}
+settings: SlangImportSettings = {
+}

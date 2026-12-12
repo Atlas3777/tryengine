@@ -11,10 +11,12 @@
 #include "engine/core/ScriptSystem.hpp"
 #include "engine/graphics/BlitPass.hpp"
 #include "engine/graphics/DeferredGpuDelete.hpp"
+#include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/RenderCommon.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/SkyPass.hpp"
+#include "engine/graphics/SsaoPass.hpp"
 #include "engine/graphics/TaaPass.hpp"
 #include "engine/graphics/TlasPass.hpp"
 #include "engine/graphics/TonemapPass.hpp"
@@ -40,6 +42,11 @@ OffscreenRender::OffscreenRender(RenderGraph& render_graph, FrameSync& frame_syn
     // Правка порядка в одном месте без другого развалит композит: `UiPass` обязан быть
     // последним писателем `ForwardColor`, `BlitPass` — читателем.
     rg_.AddNode<TlasPass>(kMainScope);
+    // Depth and world normals are final before anything is shaded: SSAO needs the
+    // pair, and the opaque pass only shades the pixels this pass already owns.
+    rg_.AddNode<DepthPrepass>(kMainScope);
+    rg_.AddNode<SsaoPass>(kMainScope);
+    rg_.AddNode<SsaoBlurPass>(kMainScope);
     rg_.AddNode<OpaquePass>(kMainScope);
     rg_.AddNode<SkyPass>(kMainScope);
     rg_.AddNode<TaaPass>(kMainScope);
@@ -103,8 +110,12 @@ void OffscreenRender::Render(Engine& engine, VulkanDevice& device) {
     auto& render_settings = engine.Get<tryengine::graphics::RenderSettings>();
     // Экспозиция: из сцены, если скрипт её объявил; иначе остаётся то, что задал бенчмарк.
     auto look_res = script.SimpleReturnUnsafe<"GetSceneSettings", SceneSettingsData*>();
-    if (look_res.has_value() && *look_res != nullptr)
+    if (look_res.has_value() && *look_res != nullptr) {
         render_settings.exposure = (*look_res)->exposure;
+        render_settings.ssao = (*look_res)->ssao != 0;
+        render_settings.ssao_radius = (*look_res)->ssao_radius;
+        render_settings.ssao_intensity = (*look_res)->ssao_intensity;
+    }
     if (render_settings.version != last_settings_version_) {
         last_settings_version_ = render_settings.version;
         rg_.Invalidate();

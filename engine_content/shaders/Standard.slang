@@ -51,6 +51,14 @@ Sampler2D metallic_roughness_map;
 [[vk::binding(0, 0)]]
 RaytracingAccelerationStructure tlas;
 
+// Screen-space ambient occlusion of the frame, resolved at half resolution by `SsaoPass` and
+// `SsaoBlurPass` before this draw. It attenuates the sky term only: direct light is already
+// a shadowed quantity, and multiplying it by AO would darken a lamp-lit wall for no reason.
+// This is a pass resource (set 0) pushed once per shader, like the TLAS; a shader without
+// the binding simply gets no AO.
+[[vk::binding(1, 0)]]
+Sampler2D ao_map;
+
 // One shadow ray from the shaded point toward the sun. The instances in the TLAS are built
 // without face culling, so a closed mesh blocks the ray from every side; the surface offset
 // keeps the ray from immediately hitting the triangle it starts on.
@@ -114,8 +122,14 @@ PBRFragOutput fsMain(PBRVSOutput input)
 
     // ---- 2. Sky light ----
     // The sun's diffuse and specular lobes are the same BRDF the point lights use; only the
-    // radiance is occluded by a shadow ray.
-    float3 color = AmbientDiffuse(surface, SkyAmbient(N)) + AmbientSpecular(surface, N, V);
+    // radiance is occluded by a shadow ray. The ambient term is where the screen-space AO
+    // belongs: it stands for the sky that the prepass showed is not reachable from here.
+    // `screenSize` is the scene render target, so this addresses the AO target even when the
+    // frame is rendered below the display resolution.
+    float2 screenUv = input.position.xy / pc.fragment->screenSize;
+    float ao = ao_map.Sample(screenUv).r;
+    float3 ambient = AmbientDiffuse(surface, SkyAmbient(N)) + AmbientSpecular(surface, N, V);
+    float3 color = ambient * ao;
 
     // ---- 3. Point lights ----
     for (uint i = 0; i < pc.fragment->lightCount; i++)
