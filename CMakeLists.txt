@@ -66,6 +66,7 @@ endif()
 add_subdirectory(engine_source)
 add_subdirectory(editor)
 add_subdirectory(game_client)
+add_subdirectory(bench)
 
 # Все shared-биндинги daslang разом: cmake --build <dir> --target das_modules
 tryengine_add_das_module_all()

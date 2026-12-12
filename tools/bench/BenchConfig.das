@@ -1,0 +1,125 @@
+options gen2
+options relaxed_assign = false
+
+module BenchConfig shared public
+
+//! One benchmark run, described by environment variables so the shell script owns the sweep:
+//! `TRY_BENCH_LIGHTS=10 TRY_BENCH_SHADOWS=false tools/bench.sh`.
+//!
+//! One scene, no presets: a basin that bodies are dropped into for the whole run, a sun and a
+//! ring of point lights above it. What a run turns off is a knob, not a scene name, so two runs
+//! differ by exactly what the command line said and the report can name it.
+//!
+//! Two clocks, and the default is the player's one. In real time (`frames = 0`) the simulation
+//! steps at `kFixedStep` while the frame loop renders as fast as the machine can: `seconds` is
+//! wall-clock seconds, exactly like a session with vsync off. In the fixed mode
+//! (`TRY_BENCH_FRAMES > 0`, used by `--video` and by A/B runs) one frame is one `steps` step and
+//! the window is counted in frames, so the run is identical on every machine — the machine is
+//! then just slower than real time and nothing on screen matches the player's speed.
+
+require strings
+require math
+require daslib/env_registry
+
+struct public BenchConfig {
+    //! Wall-clock seconds of the measured window. The scene runs at 1x, so this is the real
+    //! duration of the run and the frame count falls out of the machine's speed.
+    seconds    : float = 20.0
+    //! Wall-clock seconds before the window: fill caches, let the pile settle.
+    warmup_s   : float = 2.0
+    //! Frames the profiler capture covers in the fixed mode; `0` selects real time.
+    frames     : int = 0
+    //! Warmup frames in the fixed mode (real time counts `warmup_s` instead).
+    warmup     : int = 60
+    //! Bodies dropped per simulation step and the total cap. `spawn = 0` builds the empty basin:
+    //! that is the "nothing falls" run, not a different scene.
+    spawn      : int = 1
+    bodies     : int = 600
+    //! Basin half width and wall height, metres.
+    basin      : float = 4.0
+    lights     : int = 24
+    sun        : bool = true
+    shadows    : bool = true
+    //! `orbit` moves the camera along the spline, `fixed` keeps it still.
+    camera     : string = "orbit"
+    //! Physics steps per rendered frame in the fixed mode. Real time takes it from the clock.
+    steps      : int = 1
+    //! Capture budget in megabytes; the frame log is capped by it.
+    capture_mb : int = 64
+}
+
+def private EnvText(name : string) : string {
+    // `env_registry` is the documented accessor; an unset variable comes back empty, which is
+    // the same as "not given" for every knob here.
+    return env_value_of(name)
+}
+
+def private EnvInt(name : string; fallback : int) : int {
+    let text = EnvText(name)
+    return empty(text) ? fallback : to_int(text)
+}
+
+def private EnvFlag(name : string; fallback : bool) : bool {
+    let text = EnvText(name)
+    if (empty(text)) {
+        return fallback
+    }
+    return text == "1" || text == "true" || text == "on"
+}
+
+def public Parse() : BenchConfig {
+    var cfg = BenchConfig()
+    let seconds = EnvText("TRY_BENCH_SECONDS")
+    if (!empty(seconds)) {
+        cfg.seconds = max(0.1, to_float(seconds))
+    }
+    let warmup_s = EnvText("TRY_BENCH_WARMUP_S")
+    if (!empty(warmup_s)) {
+        cfg.warmup_s = max(0.0, to_float(warmup_s))
+    }
+    // No `TRY_BENCH_FRAMES` is the player-facing mode; a number selects the fixed one.
+    cfg.frames = max(0, EnvInt("TRY_BENCH_FRAMES", cfg.frames))
+    cfg.warmup = max(0, EnvInt("TRY_BENCH_WARMUP", cfg.warmup))
+    cfg.spawn = max(0, EnvInt("TRY_BENCH_SPAWN", cfg.spawn))
+    cfg.bodies = max(0, EnvInt("TRY_BENCH_BODIES", cfg.bodies))
+    let basin = EnvText("TRY_BENCH_BASIN")
+    if (!empty(basin)) {
+        cfg.basin = to_float(basin)
+    }
+    cfg.lights = max(0, EnvInt("TRY_BENCH_LIGHTS", cfg.lights))
+    cfg.sun = EnvFlag("TRY_BENCH_SUN", cfg.sun)
+    cfg.shadows = EnvFlag("TRY_BENCH_SHADOWS", cfg.shadows)
+    cfg.steps = max(1, EnvInt("TRY_BENCH_STEPS", cfg.steps))
+    cfg.capture_mb = max(1, EnvInt("TRY_BENCH_CAPTURE_MB", cfg.capture_mb))
+
+    let camera = EnvText("TRY_BENCH_CAMERA")
+    if (!empty(camera)) {
+        cfg.camera = camera
+    }
+
+    return cfg
+}
+
+//! One line for the log: the report is compared across runs, so the settings a run used must
+//! be recoverable from its own log.
+def public Describe(cfg : BenchConfig) : string {
+    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} shadows={cfg.shadows} camera={cfg.camera} steps={cfg.steps}"
+}
+
+//! What was actually built, in one line: defaults fill in what the command line did not say, and
+//! "is the sun on here?" is the first question a number raises.
+def public DescribeScene(cfg : BenchConfig) : string {
+    var text : string
+    if (cfg.spawn > 0) {
+        text = "basin {cfg.basin * 2.0} m wide, {cfg.spawn} body per step up to {cfg.bodies}, balls and cubes"
+    } else {
+        text = "basin {cfg.basin * 2.0} m wide, empty"
+    }
+    text += cfg.lights > 0 ? ", {cfg.lights} point lights" : ", no point lights"
+    if (cfg.sun) {
+        text += cfg.shadows ? ", sun with ray-query shadows" : ", sun without shadows"
+    } else {
+        text += ", no sun"
+    }
+    return text
+}

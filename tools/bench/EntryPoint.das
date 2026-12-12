@@ -1,0 +1,193 @@
+options gen2
+options gc = true
+options persistent_heap
+options intern_strings
+options relaxed_assign = false
+options rtti = true
+
+//! The benchmark host script. The `bench` app compiles this file from disk and calls the same
+//! entry points as a game: `GameStart` once, `GameUpdate` every frame.
+//!
+//! Real time is the default, because the question is what a player sees: physics advances on
+//! its own fixed clock (as many `kFixedStep` steps as the frame delta allows, capped) while the
+//! frame loop renders as fast as the machine can with vsync off — the game's loop. The window is
+//! wall-clock seconds, so a 20 s run takes 20 s and the frame count is whatever the machine
+//! managed. The render pose is interpolated between the last two steps by `FixedAlpha`, which is
+//! how a 60 Hz simulation looks smooth on a 350 Hz display.
+//!
+//! `TRY_BENCH_FRAMES > 0` switches to the fixed mode: one frame is `steps` simulation steps and
+//! the window is counted in frames. Nothing on screen matches the player's speed there — a fast
+//! machine plays it fast-forward — but every run does exactly the same work, which is what A/B
+//! comparison, the frame log and `--video` need.
+//!
+//! In both modes the scene is a function of simulation steps, never of frame time: the spawn
+//! schedule, the camera path and the pile's shape at step N are the same on every machine.
+
+require math
+require daslib/math_boost
+require tryengine/core/Engine
+require tryengine/core/Input
+require tryengine/core/Log
+require tryengine/core/Profiling
+require tryengine/core/Time
+require tryengine/ecs/Ecs
+require tryengine/ecs/Interpolation
+require tryengine/ecs/TransformSystem
+require tryengine/physics/Physics
+require tryengine/render/Render
+require tryengine/ui/Ui
+require bench/BenchConfig
+require bench/BenchSpline
+require bench/BenchWorld
+
+let private kGroundHalf : float = 60.0
+//! The pool: walls high enough to hold a first layer or two, so the pile spills over the rim
+//! during the run instead of only filling up. Bodies are dropped from `kDropHeight`.
+let private kBasinHeight : float = 1.6
+let private kDropHeight : float = 9.0
+
+var private g_config = BenchConfig()
+var private g_camera : EntityId
+var private g_path : SplinePath
+//! Simulation steps since the scene exists, and frames rendered while the capture is open.
+var private g_step : int
+var private g_frame : int
+var private g_measured : int
+//! Simulation step the measured window started at: the camera's loop is counted from here, so
+//! the measured frames cover exactly one path loop whatever the warmup was.
+var private g_capture_step : int
+var private g_capturing : bool
+var private g_built : bool
+//! Wall clock (seconds since `TimeInit`) when the scene became ready and when the window opened.
+var private g_ready_at : double
+var private g_capture_at : double
+
+//! Where the camera looks: the middle of the pile, a little above the ground.
+let private kTarget : float3 = float3(0.0, 0.0, 2.5)
+
+[export]
+def GameStart() {
+    g_config = BenchConfig::Parse()
+    LogInfo(LogCategory.Script, "benchmark {BenchConfig::Describe(g_config)}")
+    g_path <- BenchSpline::Ring(float3(0.0, 0.0, 0.0), 22.0, 10.0, 6)
+}
+
+def private BuildScene() {
+    BenchWorld::BuildGround(kGroundHalf)
+    // The basin fills itself while the run goes; lights and the sun are knobs on top of it, so a
+    // run differs from another only by what the command line asked for.
+    BenchWorld::BuildBasin(float3(0.0, 0.0, 0.0), g_config.basin, kBasinHeight)
+    if (g_config.sun) {
+        BenchWorld::BuildSun(g_config.shadows)
+    }
+    BenchWorld::BuildPointLights(float3(0.0, 0.0, 0.0), g_config.lights)
+
+    let start = BenchSpline::Sample(g_path, 0.0)
+    g_camera = BenchWorld::BuildCamera(start, BenchSpline::LookRotation(start, kTarget))
+    g_built = true
+    LogInfo(LogCategory.Script, "benchmark scene: {BenchConfig::DescribeScene(g_config)}")
+}
+
+def private IsFixedFrames() : bool => g_config.frames > 0
+
+//! Simulation steps the camera spline spans: one loop covers the whole measured window, so a
+//! quick run and a long one exercise the same path.
+def private SceneSteps() : int {
+    if (IsFixedFrames()) {
+        return max(1, g_config.frames * g_config.steps)
+    }
+    return max(1, int(g_config.seconds * 60.0))
+}
+
+//! Camera position for a simulation step. `fixed` keeps the first spline point, so a run can
+//! measure the frame without the shadow-ray and culling noise a moving camera brings.
+def private CameraAt(step : int) : float3 {
+    if (g_config.camera == "fixed") {
+        return BenchSpline::Sample(g_path, 0.0)
+    }
+    return BenchSpline::Sample(g_path, float(step) / float(SceneSteps()))
+}
+
+//! One simulation step: spawn what is due at this scene time, then advance the world. The spawn
+//! ordinal is the body count, so step N drops exactly the same bodies everywhere.
+def private DoStep() {
+    let remaining = max(0, g_config.bodies - BenchWorld::PoolCount())
+    for (i in range(min(g_config.spawn, remaining))) {
+        BenchWorld::SpawnPoolBody(BenchWorld::PoolCount(), g_config.basin, kDropHeight)
+    }
+    Physics::Step()
+    g_step += 1
+}
+
+[export, profile]
+def GameUpdate() {
+    // Assets stream in on the frames before the scene exists; the run clock starts after them.
+    if (!g_built) {
+        if (!BenchWorld::Prepare()) {
+            return
+        }
+        BuildScene()
+        g_ready_at = TimeTotal(root_clock)
+        return
+    }
+
+    let now = TimeTotal(root_clock)
+    if (!g_capturing) {
+        var warmed = false
+        if (IsFixedFrames()) {
+            warmed = g_frame >= g_config.warmup
+        } else {
+            warmed = float(now - g_ready_at) >= g_config.warmup_s
+        }
+        if (warmed) {
+            ProfileStartCapture(uint64(g_config.capture_mb) * 1024ul * 1024ul)
+            g_capturing = true
+            g_capture_at = now
+            g_capture_step = g_step
+            LogInfo(LogCategory.Script, "benchmark capture started at frame {g_frame}")
+        }
+    } else {
+        var over = false
+        if (IsFixedFrames()) {
+            over = g_measured >= g_config.frames
+        } else {
+            over = float(now - g_capture_at) >= g_config.seconds
+        }
+        if (over) {
+            ProfileStopCapture()
+            LogInfo(LogCategory.Script, "benchmark done: {g_measured} frames in {float(now - g_capture_at)} s")
+            RequestQuit()
+            return
+        }
+    }
+
+    // Frozen at the start of the loop during the warmup, then moving with the window: no jump
+    // when the capture opens.
+    let cam_step = g_capturing ? g_step - g_capture_step : 0
+    let position = CameraAt(cam_step)
+    BenchWorld::MoveCamera(g_camera, position, BenchSpline::LookRotation(position, kTarget))
+
+    if (IsFixedFrames()) {
+        for (i in range(g_config.steps)) {
+            DoStep()
+        }
+    } else {
+        // The game's loop: the accumulator takes the real frame delta, so physics advances by
+        // `kFixedStep` whatever the frame rate is, and a slow frame gets more steps.
+        Physics::BeginFixedFrame()
+        while (Physics::NextFixedStep()) {
+            DoStep()
+        }
+        Physics::EndFixedFrame()
+    }
+
+    UpdateWorldTransforms()
+    // Draw the pose between the last two steps, blended by the fraction of the step already
+    // elapsed: six display frames then show one 60 Hz step smoothly instead of six duplicates.
+    // The fixed mode never runs the clock, so its alpha stays 0.
+    UpdateRenderTransforms(Physics::FixedAlpha())
+    g_frame += 1
+    if (g_capturing) {
+        g_measured += 1
+    }
+}

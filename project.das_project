@@ -69,6 +69,13 @@ def module_get(req, from : string) : module_info {
         return (sub, path, "")
     }
 
+    // Benchmarks are dev tools of the engine checkout, not engine API and not game content.
+    if (starts_with(req, "bench/")) {
+        let sub = slice(req, 6, length(req))
+        let parts <- split(sub, "/")
+        return (parts[length(parts) - 1], "{DAS_PAK_ROOT}/tools/bench/{sub}.das", "")
+    }
+
     if (starts_with(req, "live/")) {
         let sub = slice(req, 5, length(req))
         let das_root = get_das_root()

@@ -34,7 +34,15 @@ if [[ ! -x "$bin" || "$src" -nt "$bin" || "$lib" -nt "$bin" ]]; then
         "$src" "$lib" -o "$bin" -lpthread
 fi
 
-target="${1:-}"
+# Options (--tsv) pass through; the single non-option argument is the capture.
+args=()
+target=""
+for a in "$@"; do
+    case "$a" in
+        --*) args+=("$a") ;;
+        *) target="$a" ;;
+    esac
+done
 if [[ -z "$target" ]]; then
     target="$(ls -t "$ROOT"/logs/*.tryprof 2>/dev/null | head -1 || true)"
     [[ -n "$target" ]] || die "no capture in logs/: start the game, or tick Capture in the Profiler"
@@ -42,4 +50,4 @@ fi
 [[ -f "$target" ]] || die "missing: $target"
 
 log "==> $(rel "$target")  ($(du -h "$target" | cut -f1), $(date -r "$target" '+%Y-%m-%d %H:%M'))"
-exec "$bin" "$target"
+exec "$bin" "${args[@]}" "$target"
