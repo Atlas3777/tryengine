@@ -28,6 +28,15 @@ public struct Camera
 // space NGX expects, so neither axis is flipped here.
 public float2 screenMotion(float4 curClip, float4 prevClip)
 {
+    // A plane that reaches behind the eye has vertices whose w is at (or across) zero. After
+    // clipping the ratio is still evaluated at the near plane, but a fragment can land on a w
+    // that is not finite; one NaN then covers the whole surface and the temporal history
+    // rejects it everywhere. A surface that cannot be projected has not moved as far as the
+    // reprojection is concerned.
+    if (curClip.x != curClip.x || curClip.y != curClip.y || curClip.w != curClip.w ||
+        prevClip.x != prevClip.x || prevClip.y != prevClip.y || prevClip.w != prevClip.w ||
+        abs(curClip.w) < 1e-6 || abs(prevClip.w) < 1e-6)
+        return float2(0.0, 0.0);
     return prevClip.xy / prevClip.w - curClip.xy / curClip.w;
 }
 

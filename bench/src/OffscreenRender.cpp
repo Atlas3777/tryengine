@@ -15,6 +15,7 @@
 #include "engine/graphics/RenderCommon.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/SkyPass.hpp"
+#include "engine/graphics/TaaPass.hpp"
 #include "engine/graphics/TlasPass.hpp"
 #include "engine/graphics/TonemapPass.hpp"
 #include "engine/graphics/UiPass.hpp"
@@ -41,6 +42,7 @@ OffscreenRender::OffscreenRender(RenderGraph& render_graph, FrameSync& frame_syn
     rg_.AddNode<TlasPass>(kMainScope);
     rg_.AddNode<OpaquePass>(kMainScope);
     rg_.AddNode<SkyPass>(kMainScope);
+    rg_.AddNode<TaaPass>(kMainScope);
     rg_.AddNode<TonemapPass>(kMainScope);
     rg_.AddNode<UpscalePass>(kMainScope);
     rg_.AddNode<UiPass>(kMainScope, kMainScope);

@@ -95,7 +95,7 @@ void BenchApp::Init(const BenchOptions& options) {
     // TLAS кадра для лучевых теней солнца; меши приносят свой BLAS из загрузчика.
     engine_->RegisterSystem<tryengine::graphics::RayTracingScene>(*vulkan_device_);
     engine_->RegisterSystem<ProceduralMeshCache>(*vulkan_device_);
-    // Режим апскейла для сравнительных прогонов: TRY_UPSCALER=quality|balanced|performance|ultra|dlaa.
+    // Режим апскейла для сравнительных прогонов: TRY_UPSCALER=taa|quality|balanced|performance|ultra|dlaa.
     // Флагом CLI это было бы частью интерфейса бенчмарка, а он пока меряет одну сцену; переменная
     // окружения не перегружает разбор аргументов, но даёт тот же замер без UI.
     {
@@ -104,23 +104,28 @@ void BenchApp::Init(const BenchOptions& options) {
             eastl::string_view mode(upscaler);
             // `dlss-quality` — путь называет префикс, качество хвост. Без снятия префикса
             // `dlss-performance` остался бы в режиме Quality, то есть не тем, что просили.
-            settings.upscaler = mode.starts_with("dlss") ? Upscaler::Dlss : Upscaler::Spatial;
-            if (mode == "dlss")
-                mode = "quality";
-            else if (mode.starts_with("dlss-"))
-                mode.remove_prefix(5);
-            if (mode == "quality")
-                settings.upscale_quality = UpscaleQuality::Quality;
-            else if (mode == "balanced")
-                settings.upscale_quality = UpscaleQuality::Balanced;
-            else if (mode == "performance")
-                settings.upscale_quality = UpscaleQuality::Performance;
-            else if (mode == "ultra")
-                settings.upscale_quality = UpscaleQuality::UltraPerformance;
-            else if (mode == "dlaa")
-                settings.upscale_quality = UpscaleQuality::Dlaa;
-            else
-                settings.upscaler = Upscaler::Off;
+            // `taa` — отдельный нативный resolve, а не пара «модель + качество».
+            if (mode == "taa") {
+                settings.upscaler = Upscaler::Taa;
+            } else {
+                settings.upscaler = mode.starts_with("dlss") ? Upscaler::Dlss : Upscaler::Spatial;
+                if (mode == "dlss")
+                    mode = "quality";
+                else if (mode.starts_with("dlss-"))
+                    mode.remove_prefix(5);
+                if (mode == "quality")
+                    settings.upscale_quality = UpscaleQuality::Quality;
+                else if (mode == "balanced")
+                    settings.upscale_quality = UpscaleQuality::Balanced;
+                else if (mode == "performance")
+                    settings.upscale_quality = UpscaleQuality::Performance;
+                else if (mode == "ultra")
+                    settings.upscale_quality = UpscaleQuality::UltraPerformance;
+                else if (mode == "dlaa")
+                    settings.upscale_quality = UpscaleQuality::Dlaa;
+                else
+                    settings.upscaler = Upscaler::Off;
+            }
             settings.version++;
         }
         // Модель DLSS для того же замера: у трансформера и свёрточной модели вдвое разная

@@ -13,6 +13,7 @@
 #include "engine/graphics/RayTracePass.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/SkyPass.hpp"
+#include "engine/graphics/TaaPass.hpp"
 #include "engine/graphics/TlasPass.hpp"
 #include "engine/graphics/TonemapPass.hpp"
 #include "engine/graphics/UiPass.hpp"
@@ -55,6 +56,10 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     // Небо — фон SceneColor/SceneDepth этого scope: сразу после пасса, которому принадлежит
     // эта пара, и до оверлеев.
     rg_.AddNode<tryengine::graphics::SkyPass>(kEditorScope);
+    // TAA resolves the HDR scene before the tone map; without it the pass is a no-op and
+    // `TonemapPass` reads `SceneColor` directly. The node is always here so the graph order
+    // (and the `TaaResolved` flag it publishes) does not depend on the menu.
+    rg_.AddNode<tryengine::graphics::TaaPass>(kEditorScope);
     // Сцена HDR-ная: тонмаппинг сводит её к дисплею до апскейла и оверлеев — те пишут
     // авторские цвета и не должны проходить через кривую.
     rg_.AddNode<tryengine::graphics::TonemapPass>(kEditorScope);
@@ -70,6 +75,7 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     rg_.AddNode<tryengine::graphics::OpaquePass>(kGameScope);
     rg_.AddNode<tryengine::graphics::SkyPass>(kGameScope);
     // Тот же проход и в игровом scope: вьюпорт и игра обязаны показывать одну картинку.
+    rg_.AddNode<tryengine::graphics::TaaPass>(kGameScope);
     rg_.AddNode<tryengine::graphics::TonemapPass>(kGameScope);
     // The game view is the temporal scope too; its own NGX feature keeps the history apart
     // from the scene view's.

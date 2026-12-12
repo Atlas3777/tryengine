@@ -167,12 +167,21 @@ void OpaquePass::Collect(CollectContext& ctx) {
     motion.prev_view_proj = prev_view_proj_.m[0].x != 0.0f ? prev_view_proj_ : motion.view_proj;
     prev_view_proj_ = motion.view_proj;
     // Сцена сдвигается только тогда, когда этот сдвиг кто-то прочитает: субпиксельная сетка
-    // нужна апскейлеру с историей, а без неё это ровно одно пиксельное дрожание всей картинки
-    // на кадр — оно и было видно как «камеру трясёт» при `--upscaler off`.
-    const das::float2 jitter =
-        TemporalUpscaleActive(ctx.engine) ? HaltonJitter(jitter_frame_++) : das::float2(0.0f, 0.0f);
+    // нужна разрешению с историей (DLSS или TAA), а без неё это ровно одно пиксельное
+    // дрожание всей картинки на кадр — оно и было видно как «камеру трясёт» при
+    // `--upscaler off`. `prev_jitter` нужен TAA: история прошлого кадра лежит в его
+    // джиттер-пространстве, и без поправки она уезжает на разницу сдвигов.
+    const bool temporal = TemporalUpscaleActive(ctx.engine);
+    const das::float2 jitter = temporal ? HaltonJitter(jitter_frame_++) : das::float2(0.0f, 0.0f);
+    if (!temporal)
+        jitter_frame_ = 0;
     motion.jitter_x = jitter.x;
     motion.jitter_y = jitter.y;
+    motion.prev_jitter_x = (temporal && had_jitter_) ? prev_jitter_x_ : 0.0f;
+    motion.prev_jitter_y = (temporal && had_jitter_) ? prev_jitter_y_ : 0.0f;
+    prev_jitter_x_ = jitter.x;
+    prev_jitter_y_ = jitter.y;
+    had_jitter_ = temporal;
     // Сдвиг проекции кладётся в саму матрицу: сцена рисуется с ним, а `view_proj` без него
     // остаётся тем, из чего шейдер считает векторы движения. Считается он здесь, потому что
     // дальше его использует ещё и небо: у неба та же картинка, и полпикселя разницы с

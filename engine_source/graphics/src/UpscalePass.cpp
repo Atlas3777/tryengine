@@ -10,10 +10,17 @@ namespace tryengine::graphics {
 
 bool TemporalUpscaleActive(const core::Engine& engine) {
     const auto* settings = engine.TryGet<RenderSettings>();
+    if (settings == nullptr)
+        return false;
+    // TAA — тоже временной resolve: без сдвига у него нет новых сэмплов, и он просто
+    // размывает историю.
+    if (settings->upscaler == Upscaler::Taa)
+        return true;
+    if (settings->upscaler != Upscaler::Dlss)
+        return false;
     const auto* features = engine.TryGet<RenderFeatures>();
     const auto* dlss = engine.TryGet<Dlss>();
-    return settings != nullptr && settings->upscaler == Upscaler::Dlss && features != nullptr && features->dlss &&
-           dlss != nullptr && dlss->Available();
+    return features != nullptr && features->dlss && dlss != nullptr && dlss->Available();
 }
 
 void UpscalePass::Collect(CollectContext& ctx) {
@@ -26,8 +33,9 @@ void UpscalePass::Collect(CollectContext& ctx) {
     }
 
     // Решение принимается здесь, а не в `Execute`: форма графа зависит от него, а `Setup`
-    // идёт после `Collect` и покадровые данные читать не может.
-    ngx_ = TemporalUpscaleActive(ctx.engine);
+    // идёт после `Collect` и покадровые данные читать не может. `TemporalUpscaleActive`
+    // отвечает и за TAA, но путь NGX — только для DLSS: у TAA свой проход до тонмаппинга.
+    ngx_ = settings != nullptr && settings->upscaler == Upscaler::Dlss && TemporalUpscaleActive(ctx.engine);
 }
 
 void UpscalePass::Setup(RenderGraphBuilder& builder) {

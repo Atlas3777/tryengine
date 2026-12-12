@@ -20,6 +20,11 @@ class VulkanDevice;
 //! scaled by the scene exposure, pushed through a filmic curve and encoded to sRGB into an
 //! 8-bit target — the form a monitor shows and the form a temporal upscaler was trained on.
 //!
+//! With TAA on, the input is `TaaColor` (the same radiance, already resolved over frames)
+//! instead of `SceneColor`: the temporal blend runs before the curve, because a clip to 255
+//! cannot be antialiased. Without TAA the scene colour comes straight in, so the off path pays
+//! nothing.
+//!
 //! Overlays (grid, gizmo, debug lines) draw into the display target after this pass, so their
 //! authored colours are not curved and the editor viewport keeps the colours it always had.
 //! Both scopes run the pass, which is what keeps the viewport and the game on one picture.
@@ -50,6 +55,9 @@ private:
     eastl::unique_ptr<Material> material_;
     VkImageView source_view_ = VK_NULL_HANDLE;
     float exposure_ = 1.0f;
+    //! Этот кадр читает `TaaColor` (TAA включён), а не `SceneColor`. Флаг публикует `TaaPass`
+    //! в CPU-борде; без него режим менялся бы только при пересборке графа.
+    bool taa_input_ = false;
 
     RGResourceHandle color_;
     RGResourceHandle display_;

@@ -14,6 +14,8 @@
 #   tools/bench.sh --sweep shadows=false,true
 #   tools/bench.sh --upscaler dlss-quality      # scene at 1280x720, NVIDIA DLSS up to the target
 #   tools/bench.sh --upscaler dlss-dlaa          # scene at the target size, DLSS anti-aliasing only
+#   tools/bench.sh --upscaler taa                # native temporal AA: no model, no upscale
+#   tools/bench.sh --upscaler off                # no AA: the baseline for comparisons
 #   tools/bench.sh --upscaler performance        # same, bilinear composite (no model)
 #   tools/bench.sh --upscaler dlss-quality --dlss-preset convolutional   # cheaper model (E)
 #   tools/bench.sh --upscaler dlss-quality --dlss-preset j   # transformer J (no grid on bright areas)

@@ -29,6 +29,11 @@ void TonemapPass::Collect(CollectContext& ctx) {
     // Ноль или отрицательное значение сделало бы кадр чёрным независимо от сцены.
     const float authored = settings != nullptr ? settings->exposure : 1.0f;
     exposure_ = authored > 0.05f ? (authored < 16.0f ? authored : 16.0f) : 0.05f;
+    // TAA идёт до тонмаппинга и оставляет вместо сцены HDR-разрешение. Флаг кладёт `TaaPass`
+    // в том же scope; порядок `AddNode` — контракт, а без пасса флаг отсутствует и сцена
+    // читается напрямую.
+    const auto* taa = ctx.cpu_bb.GetAs<bool>(RGTag_v<"TaaResolved">);
+    taa_input_ = taa != nullptr && *taa;
     // Устройство живёт в графе: `VulkanDevice` — не система движка, и в реестре его нет.
     device_ = &ctx.graph.GetDevice();
 
@@ -52,7 +57,12 @@ void TonemapPass::Setup(RenderGraphBuilder& builder) {
 
     // Вход — сцена в разрешении рендера: тональная компрессия идёт до апскейла, иначе
     // апскейлер получил бы линейную картинку с пересветами, то есть не то, на чём обучен.
-    color_ = builder.Read(RGTag_v<"SceneColor">, RGUsageHint::ShaderRead);
+    // С включённым TAA это уже разрешённый кадр, но всё ещё HDR: кривая применяется после
+    // временного блендинга, а не до него.
+    if (taa_input_)
+        color_ = builder.Read(RGTag_v<"TaaColor">, RGUsageHint::ShaderRead);
+    else
+        color_ = builder.Read(RGTag_v<"SceneColor">, RGUsageHint::ShaderRead);
 
     RGTextureDesc desc{
         .width = extent->width,

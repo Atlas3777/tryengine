@@ -20,9 +20,10 @@ struct CameraData {
 //! Разрешение рендера сцены: целевое, ужатое по режиму апскейла. Обе стороны чётные —
 //! NGX и тайловые проходы требуют чётных размеров, — иначе ровно те же, что ждёт проекция.
 //! `Dlaa` не апскейл, а сглаживание: рендер и цель совпадают, иначе модель тянула бы кадр.
+//! `Taa` — тоже сглаживание, причём без модели: рендер совпадает с целью всегда.
 [[nodiscard]] inline VkExtent2D RenderExtent(VkExtent2D target, const RenderSettings& settings) {
-    if (settings.upscaler == Upscaler::Off || settings.upscale_quality == UpscaleQuality::Dlaa || target.width == 0 ||
-        target.height == 0)
+    if (settings.upscaler == Upscaler::Off || settings.upscaler == Upscaler::Taa ||
+        settings.upscale_quality == UpscaleQuality::Dlaa || target.width == 0 || target.height == 0)
         return target;
     const auto even = [](const float value, const uint32_t limit) {
         const auto rounded = static_cast<uint32_t>(std::lround(value));
@@ -65,6 +66,11 @@ struct CameraMotion {
     das::float4x4 jittered_proj;
     float jitter_x = 0.0f;  //!< в пикселях рендера, диапазон (-0.5, 0.5)
     float jitter_y = 0.0f;
+    //! Сдвиг прошлого кадра. TAA перепроецирует историю из джиттер-пространства прошлого
+    //! кадра в текущее: `uv_history = uv + motion * 0.5 + (prev_jitter - jitter) / size`.
+    //! DLSS эту поправку делает сам из переданного сдвига и эти поля не читает.
+    float prev_jitter_x = 0.0f;
+    float prev_jitter_y = 0.0f;
 };
 
 //! Субпиксельный сдвиг кадра по последовательности Холтона (2,3). Разные основания по осям
@@ -81,8 +87,8 @@ struct CameraMotion {
         }
         return result;
     };
-    // Период 32 — та длина, на которой Холтон покрывает пиксель равномерно; длиннее DLSS и
-    // не хранит историю.
+    // Период 32 — та длина, на которой Холтон покрывает пиксель равномерно; и DLSS, и TAA
+    // истории длиннее не хранят.
     const uint32_t sample = frame % 32 + 1;
     return das::float2(radical_inverse(sample, 2) - 0.5f, radical_inverse(sample, 3) - 0.5f);
 }

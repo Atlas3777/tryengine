@@ -207,10 +207,10 @@ void SetWireframeEnabled(bool enabled, das::Context* ctx) {
 }
 
 //! Как сцена попадает в целевое разрешение, зеркало `RenderSettings::upscaler` для меню View:
-//! 0 — без апскейла, 1 — билинейный композит, 2 — DLSS. Меню предлагает не числа, а пары
-//! «режим + качество», поэтому режим и качество — отдельные сеттеры, и каждый поднимает
-//! `RenderSettings::version`: граф собран под разрешение рендера, и без пересборки сцена
-//! нарисуется в старом размере.
+//! 0 — без апскейла, 1 — билинейный композит, 2 — DLSS, 3 — TAA (нативный). Меню предлагает
+//! не числа, а пары «режим + качество», поэтому режим и качество — отдельные сеттеры, и
+//! каждый поднимает `RenderSettings::version`: граф собран под разрешение рендера, и без
+//! пересборки сцена нарисуется в старом размере.
 int UpscalerMode(das::Context* ctx) {
     auto* try_ctx = static_cast<TryengineContext*>(ctx);
     auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
@@ -222,7 +222,8 @@ void SetUpscalerMode(int mode, das::Context* ctx) {
     auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
     if (settings == nullptr)
         return;
-    const int clamped = mode < 0 ? 0 : (mode > 2 ? 2 : mode);
+    constexpr int kLastUpscaler = static_cast<int>(tryengine::graphics::Upscaler::Taa);
+    const int clamped = mode < 0 ? 0 : (mode > kLastUpscaler ? kLastUpscaler : mode);
     if (static_cast<int>(settings->upscaler) == clamped)
         return;
     settings->upscaler = static_cast<tryengine::graphics::Upscaler>(clamped);

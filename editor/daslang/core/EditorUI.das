@@ -420,7 +420,7 @@ def DrawMainMenu() {
             separator(VIEW_UPSCALER_SEP)
             // Апскейл — режим кадра, а не свойство объекта: пункты называют пару «модель +
             // качество», потому что разрешение рендера задаёт именно качество. Без DLSS на
-            // машине остаётся только Off: билинейный композит — запасной путь прохода, а не
+            // машине остаётся Off или TAA: билинейный композит — запасной путь прохода, а не
             // выбор пользователя, и предлагать его в меню значило бы показывать то же самое
             // под другим именем.
             let upscaler = UpscalerMode()
@@ -428,6 +428,11 @@ def DrawMainMenu() {
             let dlss_ok = DlssAvailable()
             if (menu_label(VIEW_UPSCALER_OFF, (text = "Upscaler: off", selected = upscaler == 0))) {
                 SetUpscalerMode(0)
+            }
+            // TAA — нативное сглаживание без модели и без растяжения: та же история, что у
+            // DLSS, но стоит один fullscreen-проход. Это ответ на «DLSS дороже, чем экономит».
+            if (menu_label(VIEW_UPSCALER_TAA, (text = "Upscaler: TAA (native)", selected = upscaler == 3))) {
+                SetUpscalerMode(3)
             }
             if (menu_label(VIEW_UPSCALER_QUALITY, (text = "Upscaler: DLSS quality",
                                                    selected = upscaler == 2 && quality == 0, enabled = dlss_ok))) {
