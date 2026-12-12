@@ -81,6 +81,7 @@ def private BuildScene() {
         BenchWorld::BuildSun(g_config.shadows)
     }
     BenchWorld::BuildPointLights(float3(0.0, 0.0, 0.0), g_config.lights)
+    BenchWorld::BuildSettings(g_config.exposure)
 
     let start = BenchSpline::Sample(g_path, 0.0)
     g_camera = BenchWorld::BuildCamera(start, BenchSpline::LookRotation(start, kTarget))

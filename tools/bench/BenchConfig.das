@@ -46,6 +46,10 @@ struct public BenchConfig {
     steps      : int = 1
     //! Capture budget in megabytes; the frame log is capped by it.
     capture_mb : int = 64
+    //! Scene exposure: the multiplier the tonemap applies before the ACES curve. It reaches the
+    //! renderer through the `SceneSettings` component, because that is where the scene's look
+    //! lives; the environment variable only seeds the component.
+    exposure   : float = 1.0
 }
 
 def private EnvText(name : string) : string {
@@ -91,6 +95,11 @@ def public Parse() : BenchConfig {
     cfg.shadows = EnvFlag("TRY_BENCH_SHADOWS", cfg.shadows)
     cfg.steps = max(1, EnvInt("TRY_BENCH_STEPS", cfg.steps))
     cfg.capture_mb = max(1, EnvInt("TRY_BENCH_CAPTURE_MB", cfg.capture_mb))
+    let exposure = EnvText("TRY_BENCH_EXPOSURE")
+    if (!empty(exposure)) {
+        // The component's own range: a value outside it would be clamped by the tonemap anyway.
+        cfg.exposure = clamp(to_float(exposure), 0.05f, 16.0f)
+    }
 
     let camera = EnvText("TRY_BENCH_CAMERA")
     if (!empty(camera)) {
@@ -103,7 +112,7 @@ def public Parse() : BenchConfig {
 //! One line for the log: the report is compared across runs, so the settings a run used must
 //! be recoverable from its own log.
 def public Describe(cfg : BenchConfig) : string {
-    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} shadows={cfg.shadows} camera={cfg.camera} steps={cfg.steps}"
+    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} shadows={cfg.shadows} camera={cfg.camera} steps={cfg.steps} exposure={cfg.exposure}"
 }
 
 //! What was actually built, in one line: defaults fill in what the command line did not say, and

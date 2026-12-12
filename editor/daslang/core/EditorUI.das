@@ -434,6 +434,14 @@ def DrawMainMenu() {
                 SetUpscaleQualityLevel(0)
                 SetUpscalerMode(2)
             }
+            // DLAA — та же модель без растяжения кадра. Это единственный режим, который не
+            // мягче натива: Quality рисует 1280x720 и растягивает до 1920x1080, DLAA рисует
+            // 1920x1080 и только сглаживает историей.
+            if (menu_label(VIEW_UPSCALER_DLAA, (text = "Upscaler: DLSS native (DLAA)",
+                                                selected = upscaler == 2 && quality == 4, enabled = dlss_ok))) {
+                SetUpscaleQualityLevel(4)
+                SetUpscalerMode(2)
+            }
             if (menu_label(VIEW_UPSCALER_BALANCED, (text = "Upscaler: DLSS balanced",
                                                     selected = upscaler == 2 && quality == 1, enabled = dlss_ok))) {
                 SetUpscaleQualityLevel(1)
@@ -451,17 +459,29 @@ def DrawMainMenu() {
             }
             // Модель — вторая половина выбора: трансформер рисует чище, но стоит вдвое дороже
             // свёрточной, и на слабой карте именно она решает, окупится апскейл или нет.
+            // K и J — одна и та же цена; K рисует на 1.5x сетку 4x4 на ровных светлых местах,
+            // M — модель DLSS 4.5, на Ampere втрое дороже.
             separator(VIEW_UPSCALER_PRESET_SEP)
             let preset = UpscalePresetKind()
             if (menu_label(VIEW_UPSCALER_PRESET_CONVOLUTIONAL,
-                           (text = "DLSS model: convolutional (fast)",
+                           (text = "DLSS model: convolutional E (fastest)",
+                            selected = preset == 1, enabled = dlss_ok))) {
+                SetUpscalePresetKind(1)
+            }
+            if (menu_label(VIEW_UPSCALER_PRESET_TRANSFORMER,
+                           (text = "DLSS model: transformer K (NGX default)",
                             selected = preset == 2, enabled = dlss_ok))) {
                 SetUpscalePresetKind(2)
             }
-            if (menu_label(VIEW_UPSCALER_PRESET_TRANSFORMER,
-                           (text = "DLSS model: transformer (best)",
-                            selected = preset == 1, enabled = dlss_ok))) {
-                SetUpscalePresetKind(1)
+            if (menu_label(VIEW_UPSCALER_PRESET_TRANSFORMER_J,
+                           (text = "DLSS model: transformer J (no grid on white)",
+                            selected = preset == 3, enabled = dlss_ok))) {
+                SetUpscalePresetKind(3)
+            }
+            if (menu_label(VIEW_UPSCALER_PRESET_TRANSFORMER_M,
+                           (text = "DLSS model: transformer M (DLSS 4.5, slow on Ampere)",
+                            selected = preset == 4, enabled = dlss_ok))) {
+                SetUpscalePresetKind(4)
             }
             if (menu_label(VIEW_UPSCALER_PRESET_DEFAULT,
                            (text = "DLSS model: driver default",

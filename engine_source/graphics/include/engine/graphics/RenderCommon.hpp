@@ -19,8 +19,10 @@ struct CameraData {
 
 //! Разрешение рендера сцены: целевое, ужатое по режиму апскейла. Обе стороны чётные —
 //! NGX и тайловые проходы требуют чётных размеров, — иначе ровно те же, что ждёт проекция.
+//! `Dlaa` не апскейл, а сглаживание: рендер и цель совпадают, иначе модель тянула бы кадр.
 [[nodiscard]] inline VkExtent2D RenderExtent(VkExtent2D target, const RenderSettings& settings) {
-    if (settings.upscaler == Upscaler::Off || target.width == 0 || target.height == 0)
+    if (settings.upscaler == Upscaler::Off || settings.upscale_quality == UpscaleQuality::Dlaa || target.width == 0 ||
+        target.height == 0)
         return target;
     const auto even = [](const float value, const uint32_t limit) {
         const auto rounded = static_cast<uint32_t>(std::lround(value));

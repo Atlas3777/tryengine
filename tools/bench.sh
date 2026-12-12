@@ -13,8 +13,11 @@
 #   tools/bench.sh --sweep lights=0,10,24   # one run per value of one knob
 #   tools/bench.sh --sweep shadows=false,true
 #   tools/bench.sh --upscaler dlss-quality      # scene at 1280x720, NVIDIA DLSS up to the target
+#   tools/bench.sh --upscaler dlss-dlaa          # scene at the target size, DLSS anti-aliasing only
 #   tools/bench.sh --upscaler performance        # same, bilinear composite (no model)
-#   tools/bench.sh --upscaler dlss-quality --dlss-preset convolutional   # cheaper model
+#   tools/bench.sh --upscaler dlss-quality --dlss-preset convolutional   # cheaper model (E)
+#   tools/bench.sh --upscaler dlss-quality --dlss-preset j   # transformer J (no grid on bright areas)
+#   tools/bench.sh --upscaler dlss-quality --dlss-preset m   # DLSS 4.5 model, 3x the cost here
 #   tools/bench.sh --exposure 2.0                # tonemap exposure (default 1.0)
 #   tools/bench.sh --fullscreen --size 1920x1080
 #   tools/bench.sh --offscreen              # the frame cost without the compositor

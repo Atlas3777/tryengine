@@ -95,7 +95,7 @@ void BenchApp::Init(const BenchOptions& options) {
     // TLAS кадра для лучевых теней солнца; меши приносят свой BLAS из загрузчика.
     engine_->RegisterSystem<tryengine::graphics::RayTracingScene>(*vulkan_device_);
     engine_->RegisterSystem<ProceduralMeshCache>(*vulkan_device_);
-    // Режим апскейла для сравнительных прогонов: TRY_UPSCALER=quality|balanced|performance|ultra.
+    // Режим апскейла для сравнительных прогонов: TRY_UPSCALER=quality|balanced|performance|ultra|dlaa.
     // Флагом CLI это было бы частью интерфейса бенчмарка, а он пока меряет одну сцену; переменная
     // окружения не перегружает разбор аргументов, но даёт тот же замер без UI.
     {
@@ -117,14 +117,10 @@ void BenchApp::Init(const BenchOptions& options) {
                 settings.upscale_quality = UpscaleQuality::Performance;
             else if (mode == "ultra")
                 settings.upscale_quality = UpscaleQuality::UltraPerformance;
+            else if (mode == "dlaa")
+                settings.upscale_quality = UpscaleQuality::Dlaa;
             else
                 settings.upscaler = Upscaler::Off;
-            settings.version++;
-        }
-        // Экспозиция тонмаппинга: у сцены бенчмарка нет компонента `SceneSettings`, поэтому
-        // число приходит из окружения, как и режим апскейла.
-        if (const char* exposure = std::getenv("TRY_BENCH_EXPOSURE")) {
-            settings.exposure = static_cast<float>(atof(exposure));
             settings.version++;
         }
         // Модель DLSS для того же замера: у трансформера и свёрточной модели вдвое разная
@@ -132,9 +128,13 @@ void BenchApp::Init(const BenchOptions& options) {
         // тем пресетом, который драйвер выбрал сам.
         if (const char* preset = std::getenv("TRY_DLSS_PRESET")) {
             eastl::string_view mode(preset);
-            if (mode == "transformer")
-                settings.upscale_preset = UpscalePreset::Transformer;
-            else if (mode == "convolutional")
+            if (mode == "transformer" || mode == "k")
+                settings.upscale_preset = UpscalePreset::TransformerK;
+            else if (mode == "j")
+                settings.upscale_preset = UpscalePreset::TransformerJ;
+            else if (mode == "m")
+                settings.upscale_preset = UpscalePreset::TransformerM;
+            else if (mode == "convolutional" || mode == "e")
                 settings.upscale_preset = UpscalePreset::Convolutional;
             else
                 settings.upscale_preset = UpscalePreset::Default;

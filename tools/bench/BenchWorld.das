@@ -152,6 +152,15 @@ def public PoolCount() : int {
     return length(g_pool)
 }
 
+//! The scene's look. Exposure is the only authoring field here, and it lives in the component
+//! the tonemap actually reads: the app copies `SceneSettings` into `RenderSettings` every frame,
+//! so a number set from the environment never reaches the screen without this entity.
+def public BuildSettings(exposure : float) : void {
+    let eid = Spawn()
+    EcsSet(eid, Name(value = "Scene Settings"))
+    EcsSet(eid, SceneSettings(exposure = exposure))
+}
+
 //! The sun. Shadows are a ray query built against the same TLAS the meshes feed, so this is
 //! the only switch the shadow benchmark needs.
 def public BuildSun(cast_shadows : bool) : EntityId {

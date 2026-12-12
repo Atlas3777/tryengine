@@ -79,7 +79,8 @@ void FormatReason(eastl::string& out, const char* format, unsigned value) {
 }
 
 //! Режим качества в нумерации NGX. Порядок перечисления у него свой (MaxPerf идёт первым),
-//! поэтому совпадением значений обойтись нельзя.
+//! поэтому совпадением значений обойтись нельзя. DLAA — тот же путь с нулевым апскейлом:
+//! NGX получает InWidth == InTargetWidth и не растягивает кадр, а только сглаживает его.
 NVSDK_NGX_PerfQuality_Value PerfQuality(UpscaleQuality quality) {
     switch (quality) {
         case UpscaleQuality::Quality:
@@ -90,6 +91,8 @@ NVSDK_NGX_PerfQuality_Value PerfQuality(UpscaleQuality quality) {
             return NVSDK_NGX_PerfQuality_Value_MaxPerf;
         case UpscaleQuality::UltraPerformance:
             return NVSDK_NGX_PerfQuality_Value_UltraPerformance;
+        case UpscaleQuality::Dlaa:
+            return NVSDK_NGX_PerfQuality_Value_DLAA;
     }
     return NVSDK_NGX_PerfQuality_Value_MaxQuality;
 }
@@ -100,8 +103,12 @@ NVSDK_NGX_DLSS_Hint_Render_Preset RenderPreset(UpscalePreset preset) {
     switch (preset) {
         case UpscalePreset::Default:
             return NVSDK_NGX_DLSS_Hint_Render_Preset_Default;
-        case UpscalePreset::Transformer:
+        case UpscalePreset::TransformerK:
             return NVSDK_NGX_DLSS_Hint_Render_Preset_K;
+        case UpscalePreset::TransformerJ:
+            return NVSDK_NGX_DLSS_Hint_Render_Preset_J;
+        case UpscalePreset::TransformerM:
+            return NVSDK_NGX_DLSS_Hint_Render_Preset_M;
         case UpscalePreset::Convolutional:
             return NVSDK_NGX_DLSS_Hint_Render_Preset_E;
     }
@@ -113,8 +120,12 @@ const char* PresetName(UpscalePreset preset) {
     switch (preset) {
         case UpscalePreset::Default:
             return "default";
-        case UpscalePreset::Transformer:
+        case UpscalePreset::TransformerK:
             return "transformer (K)";
+        case UpscalePreset::TransformerJ:
+            return "transformer (J)";
+        case UpscalePreset::TransformerM:
+            return "transformer (M)";
         case UpscalePreset::Convolutional:
             return "convolutional (E)";
     }
@@ -122,7 +133,8 @@ const char* PresetName(UpscalePreset preset) {
 }
 
 //! Пресет задаётся до создания фичи и лежит в общих параметрах NGX ключом того режима
-//! качества, с которым фича создаётся: одного ключа на все режимы в SDK нет.
+//! качества, с которым фича создаётся: одного ключа на все режимы в SDK нет. У DLAA ключ
+//! свой — это отдельный режим, а не «Quality без апскейла».
 void SetRenderPreset(NVSDK_NGX_Parameter* params, UpscaleQuality quality, UpscalePreset preset) {
     const char* key = NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality;
     switch (quality) {
@@ -137,6 +149,9 @@ void SetRenderPreset(NVSDK_NGX_Parameter* params, UpscaleQuality quality, Upscal
             break;
         case UpscaleQuality::UltraPerformance:
             key = NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance;
+            break;
+        case UpscaleQuality::Dlaa:
+            key = NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA;
             break;
     }
     NVSDK_NGX_Parameter_SetI(params, key, static_cast<int>(RenderPreset(preset)));

@@ -229,7 +229,8 @@ void SetUpscalerMode(int mode, das::Context* ctx) {
     settings->version++;
 }
 
-//! Качество апскейла в нумерации `UpscaleQuality`: 0 — Quality, 3 — Ultra Performance.
+//! Качество апскейла в нумерации `UpscaleQuality`: 0 — Quality, 3 — Ultra Performance,
+//! 4 — DLAA (рендер в целевом разрешении, без растяжения).
 int UpscaleQualityLevel(das::Context* ctx) {
     auto* try_ctx = static_cast<TryengineContext*>(ctx);
     auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
@@ -241,15 +242,17 @@ void SetUpscaleQualityLevel(int level, das::Context* ctx) {
     auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
     if (settings == nullptr)
         return;
-    const int clamped = level < 0 ? 0 : (level > 3 ? 3 : level);
+    constexpr int kLastQuality = static_cast<int>(tryengine::graphics::UpscaleQuality::Dlaa);
+    const int clamped = level < 0 ? 0 : (level > kLastQuality ? kLastQuality : level);
     if (static_cast<int>(settings->upscale_quality) == clamped)
         return;
     settings->upscale_quality = static_cast<tryengine::graphics::UpscaleQuality>(clamped);
     settings->version++;
 }
 
-//! Модель DLSS: 0 — выбор драйвера, 1 — трансформер (лучшая картинка), 2 — свёрточная
-//! (вдвое дешевле). Граф не меняется — фичу пересоздаёт сам `Dlss`, поэтому версии здесь нет.
+//! Модель DLSS: 0 — выбор драйвера, 1 — свёрточная E (вдвое дешевле), 2 — трансформер K,
+//! 3 — трансформер J, 4 — трансформер M (DLSS 4.5). Граф не меняется — фичу пересоздаёт сам
+//! `Dlss`, поэтому версии здесь нет.
 int UpscalePresetKind(das::Context* ctx) {
     auto* try_ctx = static_cast<TryengineContext*>(ctx);
     auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
@@ -261,7 +264,8 @@ void SetUpscalePresetKind(int kind, das::Context* ctx) {
     auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
     if (settings == nullptr)
         return;
-    const int clamped = kind < 0 ? 0 : (kind > 2 ? 2 : kind);
+    constexpr int kLastPreset = static_cast<int>(tryengine::graphics::UpscalePreset::TransformerM);
+    const int clamped = kind < 0 ? 0 : (kind > kLastPreset ? kLastPreset : kind);
     settings->upscale_preset = static_cast<tryengine::graphics::UpscalePreset>(clamped);
 }
 

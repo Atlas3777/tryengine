@@ -191,7 +191,11 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
         last_settings_version_ = render_settings.version;
         rg_.Invalidate();
     }
-    const VkExtent2D render_viewport = tryengine::graphics::RenderExtent(scene_viewport, render_settings);
+    // Сцена редактора компонуется 1:1. Её scope — не временной: сетка, гизмо и отладочные
+    // линии векторов движения не пишут, поэтому `UpscalePass` здесь всегда билинейный, и
+    // ужатый рендер означал бы ровно то мыло, на которое жалуются: 1280x720 растянутые до
+    // 1920x1080 без модели. Апскейл — режим игрового кадра, его видно в Game View и игре.
+    const VkExtent2D render_viewport = scene_viewport;
     const VkExtent2D render_game_viewport = tryengine::graphics::RenderExtent(scene_game_viewport, render_settings);
 
     rg_.GetCPUBlackboard().Put(kEditorScope, tryengine::graphics::RGTag_v<"ViewportSize">, scene_viewport);
