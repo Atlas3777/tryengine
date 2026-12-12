@@ -120,6 +120,10 @@ struct InputState {
 
     float mouse_x = 0.0f, mouse_y = 0.0f;
     float mouse_delta_x = 0.0f, mouse_delta_y = 0.0f;
+    //! Wheel notches accumulated since the last `ResetFrame`, like the motion deltas. ImGui
+    //! clears its own `io.MouseWheel` at the end of its frame, so camera/zoom code that runs
+    //! outside that frame (the editor camera moves in `EditorUpdate`) reads the wheel here.
+    float mouse_scroll_x = 0.0f, mouse_scroll_y = 0.0f;
 
     bool mouse_buttons[kMouseCount] = {false};
     bool mouse_just_pressed[kMouseCount] = {false};
@@ -152,6 +156,8 @@ struct InputState {
 
         mouse_delta_x = 0.0f;
         mouse_delta_y = 0.0f;
+        mouse_scroll_x = 0.0f;
+        mouse_scroll_y = 0.0f;
     }
 };
 

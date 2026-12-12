@@ -58,7 +58,11 @@ inline void ProcessEvent(const SDL_Event& event, InputState& state) {
         }
 
         case SDL_EVENT_MOUSE_WHEEL: {
-            // state.mouseScrollY = event.wheel.y;
+            // The wheel is input, not decoration: ImGui gets the same event through its filter,
+            // but its `io.MouseWheel` only lives inside its own frame, and the editor camera
+            // runs outside it. `InputService` keeps the notches for the whole frame.
+            state.mouse_scroll_x += event.wheel.x;
+            state.mouse_scroll_y += event.wheel.y;
             break;
         }
     }

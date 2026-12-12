@@ -49,6 +49,14 @@ def mouse_delta() : float2 {
     return float2(g_input.mouseDeltaX, g_input.mouseDeltaY)
 }
 
+//! Wheel notches accumulated since this frame's events were polled, like the motion deltas.
+//! ImGui's `GetIO().MouseWheel` is only valid between `NewFrame` and `EndFrame`, so code that
+//! runs outside an ImGui frame — the editor camera in `EditorUpdate`, game systems — reads
+//! the wheel here.
+def mouse_wheel() : float {
+    return g_input.mouseScrollY
+}
+
 //! Captures or releases the mouse: a captured mouse hides the cursor and keeps mouse_delta
 //! coming from relative motion, so look controls never stop at a window edge. The game decides
 //! when to call it (gameplay captures, menus and pause release). Returns false when the window

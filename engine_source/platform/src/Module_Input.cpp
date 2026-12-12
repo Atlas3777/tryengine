@@ -28,6 +28,7 @@ struct InputStateAnnotation : ManagedStructureAnnotation<InputState, false /*can
         addField<DAS_BIND_MANAGED_FIELD(mouse_y)>("mouseY", "mouse_y");
         addField<DAS_BIND_MANAGED_FIELD(mouse_delta_x)>("mouseDeltaX", "mouse_delta_x");
         addField<DAS_BIND_MANAGED_FIELD(mouse_delta_y)>("mouseDeltaY", "mouse_delta_y");
+        addField<DAS_BIND_MANAGED_FIELD(mouse_scroll_y)>("mouseScrollY", "mouse_scroll_y");
 
         addField<DAS_BIND_MANAGED_FIELD(mouse_buttons)>("mouseButtons", "mouse_buttons");
         addField<DAS_BIND_MANAGED_FIELD(mouse_just_pressed)>("mouseJustPressed", "mouse_just_pressed");

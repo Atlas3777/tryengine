@@ -12,7 +12,32 @@ require tryengine/ecs/Types
 require tryeditor/core/EditorInput
 
 let sens = 0.26f
-let cam_speed = 3f
+
+// The flight speed lives on the editor camera component (hidden and transient, so it is never
+// saved): the wheel over the viewport changes it, Shift doubles it and Ctrl halves it. The
+// limits keep a stray scroll from making the camera unusable — 0.1 u/s still crawls, 100 u/s
+// still fits a scene.
+let kMinSpeed = 0.1f
+let kMaxSpeed = 100.0f
+let kWheelStep = 1.2f
+
+def private WheelSpeed(speed : float; wheel : float) : float {
+    if (wheel == 0.0f) {
+        return speed
+    }
+    return clamp(speed * pow(kWheelStep, wheel), kMinSpeed, kMaxSpeed)
+}
+
+def private SpeedMultiplier() : float {
+    var multiplier = 1.0f
+    if (is_down(Key.LShift) || is_down(Key.RShift)) {
+        multiplier *= 2.0f
+    }
+    if (is_down(Key.LCtrl) || is_down(Key.RCtrl)) {
+        multiplier *= 0.5f
+    }
+    return multiplier
+}
 
 def Move(dt : float) {
     // The editor camera follows the mouse only inside the SceneView and only when the game
@@ -46,7 +71,12 @@ def Move(dt : float) {
         let up    = quat_mul_vec(transform.rotation, up_raw)
 
         if (is_mouse_down(Mouse.Right)) {
-            let moveSpeed = cam_speed * dt
+            // While the camera flies, the wheel is the speed dial; outside a flight it would
+            // fight the panel's own scrolling. The wheel comes from the input state, not from
+            // ImGui: `Move` runs outside the ImGui frame, where `io.MouseWheel` is already 0.
+            editorCameraTag.speed = WheelSpeed(editorCameraTag.speed, mouse_wheel())
+
+            let moveSpeed = editorCameraTag.speed * SpeedMultiplier() * dt
 
             if (is_down(Key.W)) { transform.position += front * moveSpeed }
             if (is_down(Key.S)) { transform.position -= front * moveSpeed }

@@ -146,4 +146,7 @@ struct DirectionalLight {
 [Component(hidden, transient)]
 struct EditorCameraTag {
     enabled : bool = true
+    //! Flight speed in units per second. The editor's Mover changes it with the mouse wheel and
+    //! scales it while Shift/Ctrl is held; it is editor state, so it is transient like the tag.
+    speed   : float = 3.0f
 }
