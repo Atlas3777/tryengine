@@ -13,3 +13,14 @@
         toolCallTimeoutMs: 180000
         startupTimeoutMs: 30000
         failOnStartupError: false
+    - id: tryengine-bench-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: tryengine-bench
+        transport: stdio
+        command: /usr/bin/python3
+        args: ['/home/artem/tryengine/tools/agent/dsh-mcp-tryengine/bench-mcp.py']
+        cwd: /home/artem/tryengine
+        toolCallTimeoutMs: 900000
+        startupTimeoutMs: 15000
+        failOnStartupError: false

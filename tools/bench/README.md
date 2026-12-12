@@ -19,6 +19,32 @@ tools/bench.sh --sweep lights=0,10,24        # один прогон на зна
 `tools/agent/build.sh bench --release`. Запускать из корня репозитория: `bench` открывает
 `project.das_project`, `editor/assets` и `logs/` по относительным путям.
 
+## Запуск из агента
+
+Агент гоняет тот же `tools/bench.sh`, но не из своей bash-песочницы: там нет `/dev/dri`, и
+Vulkan падает в llvmpipe. Для этого в профиле DSH стоит второй MCP-сервер — `tryengine-bench`
+из бандла `tools/agent/dsh-mcp-tryengine` (`bench-mcp.py`). Это процесс хоста, вне песочницы:
+он видит GPU и рабочий стол.
+
+```
+mcp__tryengine-bench__run  args = ["--size", "1920x1080", "--offscreen"]
+mcp__tryengine-bench__run  args = "--quick"
+mcp__tryengine-bench__run  args = ["--repeats", "3", "--save"], timeout_s = 300
+```
+
+`args` — флаги `bench.sh` (массив или одна строка, как в шелле), `timeout_s` — предел на
+прогон (по умолчанию 900). Ответ — тот же отчёт целиком плюс шапка:
+
+```
+$ tools/bench.sh --size 1920x1080 --offscreen
+machine: /dev/dri card0 card1 renderD128 renderD129 (NVIDIA GeForce RTX 3050 Laptop GPU)
+exit: 0  wall: 25.8 s
+```
+
+Строка `machine:` — проверка, что прогон был на железе: из песочницы там честно написано
+`no /dev/dri — this process is sandboxed, the numbers are llvmpipe`. Ответ длиннее 60 КБ
+обрезается сверху — хвост со сводкой сохраняется всегда.
+
 ## Что в кадре
 
 Сцена одна и собирается в коде (`tools/bench/BenchWorld.das`) из артефактов `editor/assets`:
@@ -165,7 +191,8 @@ readback и работу кодера, поэтому числа берутся 
 
 - **Нужен настоящий GPU.** В песочнице агента нет `/dev/dri`, Vulkan падает в llvmpipe, а
   llvmpipe на этой машине нестабилен: прогон может упасть в `lp_rast_shade_quads_mask_sample`.
-  Числа оттуда — дым-тест, не замер.
+  Числа оттуда — дым-тест, не замер. Агент поэтому гоняет прогон через MCP
+  `tryengine-bench` (см. «Запуск из агента»).
 - **Режим презентации** печатается строкой `Vulkan present mode: ...`. `fifo` ждёт vblank, и
   тогда кадр равен 1/герцовке монитора, а не работе; `mailbox` не блокирует, и цикл обгоняет
   монитор (это и есть «vsync выключен, кадры максимальные»). Подменить для проверки —

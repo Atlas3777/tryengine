@@ -1,14 +1,20 @@
 {
   "name": "@local/tryengine-mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Connects the daslang MCP server to this checkout so agents can lint and compile .das files, check C++ translation units and search the ASTs.",
+  "description": "Connects the tryengine tooling MCP servers to this checkout: agents can lint and compile .das files, check C++ translation units, search the ASTs, and run tools/bench.sh on the real GPU instead of the sandbox.",
   "type": "module",
   "exports": {
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["cordis.patch.yml", "locale/*.json", "docs", "icon.svg"],
+  "files": [
+    "cordis.patch.yml",
+    "bench-mcp.py",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
