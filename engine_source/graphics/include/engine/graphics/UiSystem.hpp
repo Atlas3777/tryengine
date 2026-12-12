@@ -175,9 +175,6 @@ private:
     eastl::unordered_map<uint64_t, TextureMaterialEntry> texture_materials_;
     //! Textures a screen named but nobody preloaded; one error per guid, not per frame.
     eastl::unordered_map<uint64_t, uint8_t> texture_missing_logged_;
-    //! Replaced materials whose descriptor sets may still be referenced by a recorded command
-    //! buffer. Destruction of the GPU resources is deferred to the whole UI's lifetime.
-    eastl::vector<eastl::unique_ptr<Material>> retired_texture_materials_;
     bool texture_binding_error_logged_ = false;
 
     //! One material per font asset: base shader + the font atlas bound to `albedo_map`.
@@ -189,7 +186,6 @@ private:
 
     eastl::unordered_map<uint64_t, FontMaterialEntry> font_materials_;
     eastl::unordered_map<uint64_t, uint8_t> font_missing_logged_;
-    eastl::vector<eastl::unique_ptr<Material>> retired_font_materials_;
 };
 
 }  // namespace tryengine::graphics

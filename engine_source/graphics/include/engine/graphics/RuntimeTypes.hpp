@@ -19,6 +19,7 @@
 
 #include "engine/core/Assert.hpp"
 #include "engine/core/Log.hpp"
+#include "engine/graphics/DeferredGpuDelete.hpp"
 #include "engine/graphics/ShaderReflection.hpp"
 #include "engine/resources/ResourceHandle.hpp"
 #include "engine/resources/Vertex.hpp"
@@ -406,13 +407,6 @@ struct CachedUBOBinding {
     uint32_t size = 0;
 };
 
-// vkAllocateDescriptorSets/vkFreeDescriptorSets требуют внешней синхронизации на пуле,
-// а материалы грузятся на пуле потоков и правятся из редактора на главном.
-inline std::mutex& MaterialDescriptorMutex() {
-    static std::mutex mutex;
-    return mutex;
-}
-
 struct Material {
     explicit Material(resources::ResourceHandle<Shader> shdr_handle) : shader(std::move(shdr_handle)) {}
 
@@ -435,7 +429,6 @@ struct Material {
             default_texture_sampler = other.default_texture_sampler;
 
             descriptor_set = std::exchange(other.descriptor_set, VK_NULL_HANDLE);
-            retired_descriptor_sets = std::move(other.retired_descriptor_sets);
             descriptors_finalized = other.descriptors_finalized;
             uniform_buffer = std::exchange(other.uniform_buffer, VK_NULL_HANDLE);
             uniform_memory = std::exchange(other.uniform_memory, VK_NULL_HANDLE);
@@ -463,9 +456,6 @@ struct Material {
     VkSampler default_texture_sampler = VK_NULL_HANDLE;
 
     VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
-    // Наборы, которые уже могли попасть в записанные command buffer. Не освобождаем их
-    // до уничтожения материала: живой материал меняет только указатель descriptor_set.
-    eastl::vector<VkDescriptorSet> retired_descriptor_sets;
     bool descriptors_finalized = false;
 
     VkBuffer uniform_buffer = VK_NULL_HANDLE;
@@ -545,25 +535,17 @@ struct Material {
             vkUnmapMemory(device_cache, uniform_memory);
             mapped_uniform_ptr = nullptr;
         }
-        if (uniform_buffer) {
-            vkDestroyBuffer(device_cache, uniform_buffer, nullptr);
-            uniform_buffer = VK_NULL_HANDLE;
+        // Материал может умереть посреди кадра (TonemapPass пересоздаёт свой на пересборке
+        // графа): его набор и буфер ещё в command buffer'е, поэтому освобождает очередь.
+        if (shader->descriptor_pool && descriptor_set) {
+            DeferredGpuDelete::Instance().RetireDescriptorSet(device_cache, shader->descriptor_pool, descriptor_set);
+            descriptor_set = VK_NULL_HANDLE;
         }
-        if (uniform_memory) {
-            vkFreeMemory(device_cache, uniform_memory, nullptr);
+        if (uniform_buffer || uniform_memory) {
+            DeferredGpuDelete::Instance().RetireBuffer(device_cache, uniform_buffer, uniform_memory);
+            uniform_buffer = VK_NULL_HANDLE;
             uniform_memory = VK_NULL_HANDLE;
         }
-        if (shader->descriptor_pool) {
-            std::lock_guard lock(MaterialDescriptorMutex());
-            if (descriptor_set) {
-                vkFreeDescriptorSets(device_cache, shader->descriptor_pool, 1, &descriptor_set);
-                descriptor_set = VK_NULL_HANDLE;
-            }
-            for (VkDescriptorSet retired : retired_descriptor_sets)
-                if (retired)
-                    vkFreeDescriptorSets(device_cache, shader->descriptor_pool, 1, &retired);
-        }
-        retired_descriptor_sets.clear();
         descriptors_finalized = false;
 
         device_cache = VK_NULL_HANDLE;
@@ -738,7 +720,9 @@ struct Material {
                 LogError("Material: failed to allocate a descriptor set for a live update");
                 return;
             }
-            retired_descriptor_sets.push_back(descriptor_set);
+            // Старый набор ещё в записанном command buffer'е: его освободит очередь после
+            // fence'а этого кадра, а не сам материал.
+            DeferredGpuDelete::Instance().RetireDescriptorSet(device_cache, shader->descriptor_pool, descriptor_set);
             descriptor_set = new_set;
         }
 

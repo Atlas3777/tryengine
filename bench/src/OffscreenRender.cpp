@@ -10,6 +10,7 @@
 #include "engine/core/Profiler.hpp"
 #include "engine/core/ScriptSystem.hpp"
 #include "engine/graphics/BlitPass.hpp"
+#include "engine/graphics/DeferredGpuDelete.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/RenderCommon.hpp"
 #include "engine/graphics/RenderSettings.hpp"
@@ -62,6 +63,10 @@ void OffscreenRender::Render(Engine& engine, VulkanDevice& device) {
         TRY_CHECK(vkWaitForFences(vk_device, 1, &frame.in_flight_fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS,
                   "Ошибка vkWaitForFences в бенчмарке");
     }
+    // Свой кадровый цикл без swapchain, поэтому и точку «fence слота дождались» объявляем
+    // сами: так же, как это делает FrameSync::BeginFrame.
+    DeferredGpuDelete::Instance().BeginFrame(frame_index);
+
     if (pending_video_[frame_index]) {
         video_.Write(slot.mapped, target_.FrameBytes());
         pending_video_[frame_index] = false;

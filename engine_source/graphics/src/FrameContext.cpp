@@ -3,6 +3,7 @@
 #include "engine/core/Assert.hpp"
 #include "engine/core/Log.hpp"
 #include "engine/core/Profiler.hpp"
+#include "engine/graphics/DeferredGpuDelete.hpp"
 
 namespace tryengine::graphics {
 
@@ -86,6 +87,10 @@ bool FrameSync::BeginFrame(VulkanDevice& device, VulkanSwapchain& swapchain, uin
             return false;
         }
     }
+
+    // Fence слота дождались: всё, что материал отдал на отложенное освобождение в прошлый
+    // раз, GPU уже не читает (см. DeferredGpuDelete).
+    DeferredGpuDelete::Instance().BeginFrame(current_frame_);
 
     // 2. Запрос следующей картинки из Swapchain. Здесь кадр упирается в презентацию: пока
     // композитор не отдал образ, vkAcquireNextImageKHR спит.

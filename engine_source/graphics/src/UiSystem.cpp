@@ -89,9 +89,8 @@ Material* UiSystem::TextureMaterial(uint64_t texture_guid) {
             return cached->second.material.get();
 
         // The asset was re-baked while the UI was running: the cached set points at a destroyed
-        // image. Keep the old material alive (a recorded command buffer may reference its set)
-        // and build a fresh one below.
-        retired_texture_materials_.push_back(eastl::move(cached->second.material));
+        // image. The old material dies here; its descriptor set lives in the deferred queue until
+        // the frame that could reference it has completed.
         texture_materials_.erase(cached);
     }
 
@@ -140,7 +139,6 @@ Material* UiSystem::FontMaterial(uint64_t font_id) {
         if (cached->second.font == font && cached->second.view == font->atlas.view)
             return cached->second.material.get();
 
-        retired_font_materials_.push_back(eastl::move(cached->second.material));
         font_materials_.erase(cached);
     }
 

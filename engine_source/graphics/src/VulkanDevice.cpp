@@ -6,6 +6,7 @@
 
 #include "engine/core/Assert.hpp"
 #include "engine/core/Log.hpp"
+#include "engine/graphics/DeferredGpuDelete.hpp"
 #include "engine/graphics/Dlss.hpp"
 
 namespace tryengine::graphics {
@@ -336,7 +337,10 @@ VulkanDevice::~VulkanDevice() {
     }
 
     if (device_) {
-        // 3. УНИЧТОЖАЕМ логическое устройство Vulkan
+        // 3. УНИЧТОЖАЕМ логическое устройство Vulkan. Отложенное освобождение сбрасываем
+        // здесь: шейдеры уже уничтожены, их пулы освободили свои наборы, а буферы и
+        // память материалов надо освободить, пока устройство живо.
+        DeferredGpuDelete::Instance().Abandon();
         vkDestroyDevice(device_, nullptr);
         device_ = VK_NULL_HANDLE;
     }

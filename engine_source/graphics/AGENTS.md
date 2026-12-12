@@ -155,10 +155,21 @@
   ещё не отдан в кадр, и `UpdateDescriptors()` пишет в него на месте. После — старый
   набор мог попасть в записанный command buffer: по
   `VUID-vkUpdateDescriptorSets-None-03047` его нельзя обновлять. Поэтому live-смена
-  текстуры выделяет новый `VkDescriptorSet`, а старый уходит в
-  `retired_descriptor_sets` до уничтожения материала. Повторная привязка того же
+  текстуры выделяет новый `VkDescriptorSet`, а старый отдаётся `DeferredGpuDelete` и
+  освобождается после fence'а этого кадра. Повторная привязка того же
   `ResourceHandle` — no-op: без неё правка albedo каждый кадр вызывала
   `vkUpdateDescriptorSets` на наборе, который уже использовался GPU.
+- **Материал умирает когда угодно, GPU — нет.** `TonemapPass` пересоздаёт свой материал на
+  пересборке графа (ресайз), UI — после перепекания текстуры, кеш ресурсов выгружает его,
+  когда спадают ссылки. Поэтому `Material::DestroyGpuResources` не освобождает
+  `VkDescriptorSet` и буфер униформов, а кладёт их в `DeferredGpuDelete`
+  (`DeferredGpuDelete.hpp`): объект живёт до следующего `BeginFrame` своего слота, то есть до
+  `vkWaitForFences` этого слота. Точки, где fence слота дождались, — `FrameSync::BeginFrame` и
+  кадр бенчмарка без swapchain (`OffscreenRender`). Иначе `vkFreeDescriptorSets` попадает в
+  набор, который ещё привязан в command buffer'е
+  (`VUID-vkFreeDescriptorSets-pDescriptorSets-00309`). При уничтожении устройства
+  `DeferredGpuDelete::Abandon` освобождает буферы, а наборы бросает — их уже освободили пулы
+  уничтоженных шейдеров.
 - Один material UBO на сет 1 работает; несколько UBO в сете 1 пока разделяют один буфер
   (дескриптор у каждого смотрит в offset 0) — это стоит поправить до появления второго
   cbuffer'а в шейдере.
@@ -500,9 +511,8 @@
 - Текстура в UI — отдельный материал на guid (`UiSystem::TextureMaterial`): `Material` с тем же
   шейдером, что и базовый, но `albedo_map` привязан к картинке (как атлас шрифта в базовом).
   Материал кешируется по guid и пересобирается, если `TextureSampler` перезапечён; старый
-  материал уходит в `retired_texture_materials_`, чтобы записанный command buffer не ссылался
-  на освобождённый descriptor set. Команды UI несут материал указателем, поэтому `UiPass` об
-  этом ничего не знает.
+  материал уничтожается сразу, а его набор дескрипторов доосвобождает `DeferredGpuDelete`.
+  Команды UI несут материал указателем, поэтому `UiPass` об этом ничего не знает.
 - Пасс пишет `ForwardColor` своего scope с `LOAD_OP_LOAD`, без depth, с
   премультиплицированным блендингом (`RasterState.blend_enable` +
   `ONE/ONE_MINUS_SRC_ALPHA`). Регистрируется **после** `OpaquePass` в том же scope и должен
@@ -545,9 +555,9 @@
   нет.
 - Материал на шрифт строится `FontMaterial(font_id)`: тот же шейдер, `albedo_map` = атлас
   шрифта. `FontForMaterial` — обратный поиск для текстовой команды. Кэш перестраивается при
-  перезапекании атласа, старый материал живёт до конца UI (descriptor set мог попасть в
-  записанный command buffer). `UiStyle.font`/`material` — виртуальные пути, а не guid; UI
-  резолвит их через `Catalog`, один C++-каталог на процесс.
+  перезапекании атласа: старый материал уничтожается сразу, его набор доосвобождает
+  `DeferredGpuDelete`. `UiStyle.font`/`material` — виртуальные пути, а не guid; UI резолвит их
+  через `Catalog`, один C++-каталог на процесс.
 - SDF-параметры (`onedge_value`, `pixel_dist_scale`) — одни на проход (`UiFrameData.params`),
   поэтому все UI-шрифты должны иметь одинаковые `FontBakeSettings`; до per-batch push
   constants разные настройки не поддержаны.
