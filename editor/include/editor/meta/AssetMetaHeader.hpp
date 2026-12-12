@@ -91,6 +91,16 @@ inline ConfigField MakeStringField(eastl::string name, eastl::string value) {
     return field;
 }
 
+//! A field whose value is one enum label: the type name is the enum, the value goes out bare
+//! (`up_axis: GltfUpAxis = Y`), the same spelling the daslang side writes.
+inline ConfigField MakeEnumField(eastl::string name, eastl::string type_name, eastl::string label) {
+    ConfigField field;
+    field.name = eastl::move(name);
+    field.type_name = eastl::move(type_name);
+    field.value = eastl::move(label);
+    return field;
+}
+
 inline ConfigField MakeU64ArrayField(eastl::string name, const eastl::vector<uint64_t>& values) {
     ConfigArray array;
     array.elements.reserve(values.size());

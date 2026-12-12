@@ -27,6 +27,7 @@ require tryengine/ecs/TransformSystem
 require TryEditor
 require game/Game
 require tryeditor/core/Editor
+require tryeditor/core/EditorWindows
 require tryeditor/panels/scene/Hierarchy
 require tryeditor/panels/scene/UndoRedo
 
@@ -45,6 +46,21 @@ var private @live g_saved_chunks : array<string>
 var private @live g_saved_chunk_data : array<array<uint8>>
 var private @live g_saved_scene : SceneState
 var private @live g_saved_selected_eid : EntityId = INVALID_ENTITY_ID
+
+//! Play can hand the whole editor window to the game view: testing a game on a tab the size of
+//! a poster is not the same as testing it full screen. The panel goes back into its dock on
+//! Stop, so the editor layout survives the round trip.
+var private @live g_game_view_on_play : bool = true
+//! Whether this Play session is what left the game view full screen; only that one is put back.
+var private @live g_game_view_fullscreen : bool = false
+//! A pause took the full-screen game view down; Continue puts it back.
+var private @live g_game_view_paused : bool = false
+
+def public GameViewOnPlay() : bool => g_game_view_on_play
+
+def public SetGameViewOnPlay(enabled : bool) {
+    g_game_view_on_play = enabled
+}
 
 def public BeginPlay() {
     // The editor history describes the authored world; the play snapshot replaces the whole
@@ -68,9 +84,20 @@ def public BeginPlay() {
     ReloadLooseBundles()
     GameStart()
     TimeReset(game_clock)
+
+    g_game_view_fullscreen = false
+    g_game_view_paused = false
+    if (g_game_view_on_play) {
+        g_game_view_fullscreen = EditorWindows::MaximizePanel("Game View")
+    }
 }
 
 def public EndPlay() {
+    if (g_game_view_fullscreen) {
+        EditorWindows::RestorePanel("Game View")
+        g_game_view_fullscreen = false
+    }
+    g_game_view_paused = false
     is_playing = false
     is_paused = false
     TimeSetPaused(game_clock, false)
@@ -104,11 +131,22 @@ def public EndPlay() {
 def public PausePlay() {
     is_paused = true
     TimeSetPaused(game_clock, true)
+    // A pause is when the editor inspects the running scene, and a full-screen game view would
+    // hide everything the pause is for. Continue hands the screen back.
+    if (g_game_view_on_play && EditorWindows::IsPanelFullscreen("Game View")) {
+        EditorWindows::RestorePanel("Game View")
+        g_game_view_paused = true
+        g_game_view_fullscreen = false
+    }
 }
 
 def public ResumePlay() {
     is_paused = false
     TimeSetPaused(game_clock, false)
+    if (g_game_view_paused) {
+        g_game_view_fullscreen = EditorWindows::MaximizePanel("Game View")
+        g_game_view_paused = false
+    }
 }
 
 // One synthetic frame at one fixed step: TimeStepOnce ignores the pause flag, and

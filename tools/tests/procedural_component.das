@@ -31,7 +31,7 @@ def main() : int {
     ApplyEntityTransform(eid, float3(1.0f, 2.0f, 3.0f), float4(0.0f, 0.0f, 0.0f, 1.0f),
                          float3(1.0f, 1.0f, 1.0f))
     EcsSet(eid, ModelRender(mesh = 0ul, material = 0ul))
-    EcsSet(eid, ProceduralMesh(shape = SHAPE_TUBE, size = float3(1.0f, 2.0f, 3.0f), radius = 0.05f,
+    EcsSet(eid, ProceduralMesh(shape = ProceduralShape.Tube, size = float3(1.0f, 2.0f, 3.0f), radius = 0.05f,
                                radius2 = 0.4f, segments = 8u, sides = 6u,
                                to = float3(0.0f, 0.0f, -5.0f), sag = 0.75f))
 
@@ -49,7 +49,7 @@ def main() : int {
 
     var shape := ProceduralMesh()
     Check(EcsTryGet(ids[0], type<ProceduralMesh>, shape), "the recipe survives the round-trip")
-    Check(shape.shape == SHAPE_TUBE, "the shape id")
+    Check(shape.shape == ProceduralShape.Tube, "the shape id")
     Check(abs(shape.radius - 0.05f) < 1e-5f, "the tube radius")
     Check(abs(shape.radius2 - 0.4f) < 1e-5f, "the second radius")
     Check(shape.segments == 8u && shape.sides == 6u, "the tessellation counts")

@@ -12,6 +12,7 @@ require imgui/imgui_containers_builtin
 require imgui/imgui_layout_builtin
 require imgui/imgui_id_builtin
 require imgui/imgui_boost_runtime
+require imgui/imgui_style_builtin
 // The live host only exists in the development hosts (the editor, the CLI gate and
 // the probes). The game pak is compiled without it, so these modules stay clean of
 // live: the guarded require is skipped and @live is just an unused annotation.
@@ -47,6 +48,12 @@ var private g_row_source : table<string; DragDropSourceState>
 var private g_row_target : table<string; DragDropTargetState>
 var private g_reparent_from : EntityId = INVALID_ENTITY_ID
 var private g_reparent_to : EntityId = INVALID_ENTITY_ID
+var private g_reparent_root : bool
+
+// The empty space under the rows is a drop target of its own (the scene root) and the surface
+// a click on that space hits, so it needs one item state per frame and not one per row.
+var private HIERARCHY_ROOT : ClickState
+var private HIERARCHY_ROOT_DROP : DragDropTargetState
 
 // Right click on empty space (below the tree) opens the scene-level menu. It has the create
 // entries and Paste; the kit that builds them lives in `Primitives`, which requires this
@@ -139,36 +146,47 @@ def private IsEntityEditable(eid : EntityId) : bool {
     return EcsIsAlive(eid) && !EcsHas(eid, type<EditorCameraTag>) && !UndoRedo::IsSuspended()
 }
 
-//! A drop makes `to_eid` the new parent of `from_eid`. The editor camera is editor state and
-//! is neither dragged nor a target; reparenting a node under its own descendant would be a
+//! A drop makes `to_eid` the new parent of `from_eid`; `ECS_NULL_ENTITY` is the scene root, so
+//! dropping on empty space takes the node out of its parent. The editor camera is editor state
+//! and is neither dragged nor a target; reparenting a node under its own descendant would be a
 //! cycle, which `AddChild` panics on.
 def private CanReparent(from_eid : EntityId; to_eid : EntityId) : bool {
-    if (from_eid == to_eid || !IsEntityEditable(from_eid) || !IsEntityEditable(to_eid)) {
+    if (!IsEntityEditable(from_eid)) {
+        return false
+    }
+    if (to_eid == ECS_NULL_ENTITY) {
+        return true
+    }
+    if (from_eid == to_eid || !IsEntityEditable(to_eid)) {
         return false
     }
     return !IsDescendantOf(to_eid, from_eid)
 }
 
-//! Records the drop for `ApplyReparent`, which runs after the tree walk.
+//! Records the drop for `ApplyReparent`, which runs after the tree walk. The root drop is its
+//! own flag: `ECS_NULL_ENTITY` is also `INVALID_ENTITY_ID`, so the target id cannot say whether
+//! a request is pending.
 def private RequestReparent(from_eid : EntityId; to_eid : EntityId) {
     if (!CanReparent(from_eid, to_eid)) {
         return
     }
     g_reparent_from = from_eid
     g_reparent_to = to_eid
+    g_reparent_root = to_eid == ECS_NULL_ENTITY
 }
 
-//! Moves the dragged subtree under the row it was dropped on. Called after the hierarchy walk,
-//! when changing the `ChildOf` pair is safe. The world pass rebuilds the poses, and the move is
-//! one undo step.
+//! Moves the dragged subtree under the row it was dropped on, or to the scene root. Called
+//! after the hierarchy walk, when changing the `ChildOf` pair is safe. The world pass rebuilds
+//! the poses, and the move is one undo step.
 def private ApplyReparent() {
-    if (g_reparent_from == INVALID_ENTITY_ID || g_reparent_to == INVALID_ENTITY_ID) {
+    if (g_reparent_from == INVALID_ENTITY_ID || (g_reparent_to == ECS_NULL_ENTITY && !g_reparent_root)) {
         return
     }
     let from_eid = g_reparent_from
     let to_eid = g_reparent_to
     g_reparent_from = INVALID_ENTITY_ID
     g_reparent_to = INVALID_ENTITY_ID
+    g_reparent_root = false
     if (!CanReparent(from_eid, to_eid)) {
         return
     }
@@ -177,9 +195,12 @@ def private ApplyReparent() {
         return
     }
     let old_sibling = old_parent != ECS_NULL_ENTITY ? ChildIndexIn(old_parent, from_eid) : 0
-    AddChild(to_eid, from_eid)
+    if (to_eid != ECS_NULL_ENTITY) {
+        AddChild(to_eid, from_eid)
+    }
     UpdateWorldTransformsFor(from_eid)
-    UndoRedo::RecordReparent(from_eid, old_parent, old_sibling, to_eid, ChildIndexIn(to_eid, from_eid))
+    let new_sibling = to_eid != ECS_NULL_ENTITY ? ChildIndexIn(to_eid, from_eid) : 0
+    UndoRedo::RecordReparent(from_eid, old_parent, old_sibling, to_eid, new_sibling)
     selected_eid = from_eid
 }
 
@@ -314,19 +335,49 @@ def DrawHierarchy() {
         }
         separator()
 
-        if (IsMouseClicked(ImGuiMouseButton.Left) && IsWindowHovered() && !IsAnyItemHovered()) {
-            selected_eid = INVALID_ENTITY_ID
-        }
-
         UpdateSelectionReveal()
 
         // The hierarchy is the built-in `ChildOf`: a root is an entity without a parent, and
         // the children of a node are in sibling order. Nothing here keeps links of its own.
-        query() $(eid : EntityId) {
-            if (ParentOf(eid) != ECS_NULL_ENTITY) {
-                return
+        //
+        // A tree row is a row, not a line of text: the indent is tighter than ImGui's default
+        // (a prefab hierarchy is deep, and names ran out of room at 21 px per level), while the
+        // row is a little taller than the text (a node carries `FramePadding`) and spaced, so
+        // rows read as a list instead of one block of glued names. Entities outnumber
+        // components, so rows stay close to the text height: one line per entity fits.
+        with_style((ImGuiStyleVar.IndentSpacing, 12.0f), (ImGuiStyleVar.FramePadding, float2(4.0f, 1.0f)),
+                   (ImGuiStyleVar.ItemSpacing, float2(6.0f, 2.0f))) {
+            query() $(eid : EntityId) {
+                if (ParentOf(eid) != ECS_NULL_ENTITY) {
+                    return
+                }
+                DrawEntityNode(eid, 0)
             }
-            DrawEntityNode(eid, 0)
+        }
+
+        // The empty space under the rows is the scene root: dropping a row there takes it out
+        // of its parent, which is the one hierarchy move a row-to-row drop cannot express. The
+        // same button owns what a click on that space does — it drops the selection, and a
+        // right click opens the scene menu.
+        var root_clicked = false
+        var root_right_clicked = false
+        let empty_space = GetContentRegionAvail()
+        if (empty_space.y > 1.0f) {
+            root_clicked = invisible_button(HIERARCHY_ROOT, "##hierarchy_root", empty_space)
+            root_right_clicked = IsItemHovered() && IsMouseClicked(ImGuiMouseButton.Right, false)
+            drag_drop_target(HIERARCHY_ROOT_DROP) {
+                let payload = AcceptDragDropPayload(kEntityPayload, ImGuiDragDropFlags.None)
+                if (payload != null) {
+                    var raw : uint64 = 0ul
+                    unsafe {
+                        raw = (reinterpret<uint64? const>(payload.Data))[0]
+                    }
+                    RequestReparent(Ecs::EcsFromRaw(raw), ECS_NULL_ENTITY)
+                }
+            }
+        }
+        if (root_clicked) {
+            selected_eid = INVALID_ENTITY_ID
         }
 
         // One-shot: if the selection was not drawn (dead entity, collapsed window), do not
@@ -337,10 +388,9 @@ def DrawHierarchy() {
         ApplyContextAction()
         ApplyReparent()
 
-        // Right click outside every row: the scene-level menu (create + paste). The check is on
-        // the whole window rather than on the empty region so the scrollbar and the `+ New
-        // Entity` button keep their own behavior.
-        if (IsMouseClicked(ImGuiMouseButton.Right, false) && IsWindowHovered() && !IsAnyItemHovered()) {
+        // Right click outside every row: the scene-level menu (create + paste).
+        if (root_right_clicked || (IsMouseClicked(ImGuiMouseButton.Right, false) && IsWindowHovered() &&
+                                   !IsAnyItemHovered())) {
             OpenPopup(HIERARCHY_MENU)
         }
         if (BeginPopup(HIERARCHY_MENU)) {
@@ -385,8 +435,9 @@ def DrawEntityNode(eid : EntityId; depth : int) {
     // A plain click toggles the node as well as selecting it. `OpenOnArrow` used to swallow
     // label clicks, so an already-selected branch needed a second click on the arrow; the
     // auto-reveal of a freshly selected entity then opened it one frame later and looked
-    // like a lag.
-    var flags = ImGuiTreeNodeFlags.SpanAvailWidth
+    // like a lag. `FramePadding` gives the row the height of a widget row, so the selection
+    // covers the whole row and the arrow is centred in it.
+    var flags = ImGuiTreeNodeFlags.SpanAvailWidth | ImGuiTreeNodeFlags.FramePadding
     if (!has_children) {
         flags |= ImGuiTreeNodeFlags.Leaf
     }

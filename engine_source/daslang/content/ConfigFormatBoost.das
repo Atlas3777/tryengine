@@ -181,43 +181,24 @@ class private ConfigReader : AstReaderMacro {
 
 [expect_any_enum(ent), template(ent), unused_argument(ent)]
 def from_CF(v : StructField const explicit?; ent : auto(EnumT); defV : EnumT = default<EnumT>) : EnumT {
+    // An enum has one spelling: `<Enum> = <label>`. A number would be a second representation
+    // to keep in sync with the labels, and a string-typed field is not an enum at all.
     if (v == null) return defV
-    assume val = v.value
-    if (val is _string) {
-        let name = val as _string
-        let ti = typeinfo rtti_typeinfo(type<EnumT>)
-        for (ef in *ti.enumType) {
-            return unsafe(reinterpret<EnumT>(ef.value)) if (name == ef.name)
-        }
-        panic("not a valid enumeration {name} in {typeinfo typename(type<EnumT>)}")
-    } else {
-        var intValue = 0
-        if (val is _int) {
-            intValue = val as _int
-        } elif (val is _int64) {
-            intValue = int(val as _int64)
-        } elif (val is _int16) {
-            intValue = int(val as _int16)
-        } elif (val is _int8) {
-            intValue = int(val as _int8)
-        } elif (val is _uint) {
-            intValue = int(val as _uint)
-        } elif (val is _uint64) {
-            intValue = int(val as _uint64)
-        } elif (val is _uint16) {
-            intValue = int(val as _uint16)
-        } elif (val is _uint8) {
-            intValue = int(val as _uint8)
-        } elif (val is _double) {
-            intValue = int(val as _double)
-        } elif (val is _float) {
-            intValue = int(val as _float)
-        } else return defV
-        for (it in defV) {
-            if (intValue == int(it)) return it
-        }
-        panic("not a valid enumeration {intValue} in {typeinfo typename(type<EnumT>)}")
+    if (v.typeName == "string") {
+        panic("enum field '{v.name}' is written as a string; write '{typeinfo stripped_typename(type<EnumT>)} = <label>'")
     }
+    assume val = v.value
+    if (!(val is _string)) {
+        panic("enum field '{v.name}' must be a label of {typeinfo stripped_typename(type<EnumT>)}")
+    }
+    let name = val as _string
+    let ti = typeinfo rtti_typeinfo(type<EnumT>)
+    for (ef in *ti.enumType) {
+        if (name == ef.name) {
+            return unsafe(reinterpret<EnumT>(ef.value))
+        }
+    }
+    panic("not a valid enumeration {name} in {typeinfo typename(type<EnumT>)}")
     return defV
 }
 
@@ -502,6 +483,13 @@ def from_CF(v : StructField const explicit?; anything : auto(TT)) {
     }
 }
 
+//! The type name a config file carries for an enum: the module qualifier is dropped, because
+//! the file names types the way the declaring module does (`Action`, not `game::Action`).
+def private ConfigTypeName(name : string) : string {
+    let idx = last_index_of(name, "::")
+    return idx >= 0 ? slice(name, idx + 2, length(name)) : name
+}
+
 def CF(v : string) : StructField? => new StructField(typeName = "string", value <- ConfigValue(_string = v))
 def CF(v : double) : StructField? => new StructField(typeName = "f64", value <- ConfigValue(_double = v))
 def CF(v : float) : StructField? => new StructField(typeName = "f32", value <- ConfigValue(_float = v))
@@ -552,7 +540,10 @@ def CF(value : auto(TT)) : StructField? {
     } static_elif (typeinfo is_pointer(value)) {
         return value == null ? default<StructField?> : _::CF(*value)
     } static_elif (typeinfo is_enum(value)) {
-        return CF("{value}")
+        // An enum keeps its own type name and a bare value: `mode: Action = stop`. The type
+        // name is what tells the reader (and a human) that `stop` is a label, not a string.
+        return new StructField(typeName = ConfigTypeName(typeinfo stripped_typename(type<TT>)),
+                               value <- ConfigValue(_string = "{value}"))
     } static_elif (typeinfo is_string(value)) {
         return _::CF(value)
     } static_elif (typeinfo is_struct(value)) {

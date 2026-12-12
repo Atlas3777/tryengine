@@ -127,6 +127,12 @@ let private RING_HIT_RADIUS : float = 0.065f
 let private PLANE_HIT_LOW : float = 0.0f
 let private PLANE_HIT_HIGH : float = 0.44f
 let private CENTER_HIT_RADIUS : float = 0.12f
+// A uniform-scale drag divides the current distance to the pivot by the distance the grab
+// started at. Clicking the centre cube right on the pivot would divide by ~zero (and used to
+// refuse the drag, so the click fell through to selection), so both distances are floored by
+// the handle radius: grabbing the middle still starts the drag, the factor is exactly 1 until
+// the pointer leaves the handle, and it grows from there.
+let private CENTER_MIN_RADIUS : float = CENTER_HIT_RADIUS
 
 // A gizmo unit is this many screen pixels long when distance scaling is on; otherwise the
 // gizmo keeps one fixed world size.
@@ -608,17 +614,16 @@ def public GizmoBeginDrag(target : GizmoTarget; mode : GizmoMode; space : GizmoS
         g_drag.active = true
         return true
     }
-    // Uniform scale: the center cube is dragged on the plane facing the click ray.
+    // Uniform scale: the center cube is dragged on the plane facing the click ray. The
+    // reference distance is floored: a grab on the pivot itself must still start a drag
+    // instead of dropping the click to the selection.
     g_drag.plane_normal = normalize(local.direction) * -1.0f
     var t = 0.0f
     if (!RayPlane(local, origin, g_drag.plane_normal, t)) {
         return false
     }
     g_drag.start_point = local.origin + local.direction * t
-    g_drag.start_value = length(g_drag.start_point)
-    if (g_drag.start_value < 0.05f) {
-        return false
-    }
+    g_drag.start_value = max(length(g_drag.start_point), CENTER_MIN_RADIUS)
     g_drag.active = true
     return true
 }
@@ -744,11 +749,10 @@ def public GizmoUpdateDrag(ray : GizmoRay; snap : bool) : GizmoDelta {
         }
         let current = local.origin + local.direction * t
         let start_length = g_drag.start_value
-        if (start_length < 0.05f) {
-            return delta
-        }
-        // The center cube scales every axis by the same factor.
-        let factor = length(current) / start_length
+        // The center cube scales every axis by the same factor. Both lengths are floored by
+        // the cube radius, so a grab on the pivot neither divides by zero nor jumps: the
+        // factor is exactly 1 while the pointer stays inside the cube and grows past it.
+        let factor = max(length(current), CENTER_MIN_RADIUS) / start_length
         new_scale = g_drag.start_scale * factor
     }
 

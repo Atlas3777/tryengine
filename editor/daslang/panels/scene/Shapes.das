@@ -27,9 +27,9 @@ require tryeditor/panels/scene/UndoRedo
 let private MATERIAL_PATH : string = "game/data/materials/standard.mat"
 
 //! Creates one generated shape in front of the editor camera, standing on the floor. `shape` is
-//! one of `Procedural::SHAPE_*`; `radius`/`radius2` are the bottom/top radii of the round
-//! shapes and `sides` is the corner count.
-def public Create(shape : uint8; radius : float = 0.5f; radius2 : float = 0.5f; sides : uint = 24u) {
+//! a `ProceduralShape`; `radius`/`radius2` are the bottom/top radii of the round shapes and
+//! `sides` is the corner count.
+def public Create(shape : ProceduralShape; radius : float = 0.5f; radius2 : float = 0.5f; sides : uint = 24u) {
     let material = ResolveAssetPath(MATERIAL_PATH)
     if (material == 0ul) {
         LogError("shape material '{MATERIAL_PATH}' is not registered")

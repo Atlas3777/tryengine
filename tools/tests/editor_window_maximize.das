@@ -167,6 +167,20 @@ def main() : int {
     Frame()
     Check(g_body_ran, "reopening draws the window again")
 
+    // The Window menu and Ctrl+M call the same toggle from between frames, where no panel
+    // window is open: the work area has to come from the main viewport there, not from the
+    // viewport of a current window (there is none, and it reads as null).
+    let before_pos = g_pos
+    let before_size = g_size
+    EditorWindows::ToggleFullscreenPanel()
+    Frame()
+    Check(Same(g_pos, g_work_pos) && Same(g_size, g_work_size),
+          "the hotkey fills the work area for the focused panel")
+    EditorWindows::ToggleFullscreenPanel()
+    Frame()
+    Check(Same(g_pos, before_pos) && Same(g_size, before_size),
+          "the second hotkey restores the floating rectangle")
+
     DestroyContext(null)
     if (g_failures > 0) {
         print("-- {g_failures} check(s) failed --\n")

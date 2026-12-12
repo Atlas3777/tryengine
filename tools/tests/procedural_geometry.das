@@ -81,49 +81,49 @@ def BuildAndCheck(shape : ProceduralMesh; title : string) : int {
 
 [export]
 def main() : int {
-    let box = BuildAndCheck(ProceduralMesh(shape = SHAPE_BOX, size = float3(1.0f, 2.0f, 3.0f)), "box")
+    let box = BuildAndCheck(ProceduralMesh(shape = ProceduralShape.Box, size = float3(1.0f, 2.0f, 3.0f)), "box")
     Check(box == 12, "box: 6 faces = 12 triangles")
 
-    let pyramid = BuildAndCheck(ProceduralMesh(shape = SHAPE_PRISM, radius = 0.7f, radius2 = 0.0f,
+    let pyramid = BuildAndCheck(ProceduralMesh(shape = ProceduralShape.Prism, radius = 0.7f, radius2 = 0.0f,
                                               size = float3(1.0f, 1.0f, 2.0f), sides = 4u), "pyramid")
     Check(pyramid == 4 + 4, "pyramid: 4 sides + 4 base triangles")
 
-    let cone = BuildAndCheck(ProceduralMesh(shape = SHAPE_PRISM, radius = 0.5f, radius2 = 0.0f,
+    let cone = BuildAndCheck(ProceduralMesh(shape = ProceduralShape.Prism, radius = 0.5f, radius2 = 0.0f,
                                            size = float3(1.0f, 1.0f, 1.5f), sides = 16u), "cone")
     Check(cone == 16 + 16, "cone: a side and a base triangle per segment")
 
-    let cylinder = BuildAndCheck(ProceduralMesh(shape = SHAPE_PRISM, radius = 0.5f, radius2 = 0.5f,
+    let cylinder = BuildAndCheck(ProceduralMesh(shape = ProceduralShape.Prism, radius = 0.5f, radius2 = 0.5f,
                                                size = float3(1.0f, 1.0f, 1.0f), sides = 12u), "cylinder")
     Check(cylinder == 12 * 2 + 12 * 2, "cylinder: quads between the caps plus two fans")
 
-    let sphere = BuildAndCheck(ProceduralMesh(shape = SHAPE_SPHERE, radius = 1.0f, segments = 12u,
+    let sphere = BuildAndCheck(ProceduralMesh(shape = ProceduralShape.Sphere, radius = 1.0f, segments = 12u,
                                              sides = 16u), "sphere")
     Check(sphere > 0, "sphere: builds")
 
-    let torus = BuildAndCheck(ProceduralMesh(shape = SHAPE_TORUS, radius = 1.0f, radius2 = 0.25f,
+    let torus = BuildAndCheck(ProceduralMesh(shape = ProceduralShape.Torus, radius = 1.0f, radius2 = 0.25f,
                                             segments = 16u, sides = 12u), "torus")
     Check(torus == 16 * 12 * 2, "torus: one quad per segment pair")
 
-    let tube = BuildAndCheck(ProceduralMesh(shape = SHAPE_TUBE, radius = 0.05f, segments = 8u, sides = 6u,
+    let tube = BuildAndCheck(ProceduralMesh(shape = ProceduralShape.Tube, radius = 0.05f, segments = 8u, sides = 6u,
                                            to = float3(0.0f, 10.0f, 0.0f), sag = 2.0f), "tube")
     Check(tube == 8 * 6 * 2, "tube: one quad per segment pair")
 
-    let helix = BuildAndCheck(ProceduralMesh(shape = SHAPE_HELIX, radius = 0.5f, radius2 = 0.05f,
+    let helix = BuildAndCheck(ProceduralMesh(shape = ProceduralShape.Helix, radius = 0.5f, radius2 = 0.05f,
                                             size = float3(1.0f, 1.0f, 2.0f), turns = 4.0f, segments = 64u,
                                             sides = 8u), "helix")
     Check(helix == 64 * 8 * 2, "helix: one quad per segment pair")
 
-    let tetra = BuildAndCheck(ProceduralMesh(shape = SHAPE_TETRAHEDRON, radius = 1.0f), "tetrahedron")
+    let tetra = BuildAndCheck(ProceduralMesh(shape = ProceduralShape.Tetrahedron, radius = 1.0f), "tetrahedron")
     Check(tetra == 4, "tetrahedron: 4 faces")
 
-    let octa = BuildAndCheck(ProceduralMesh(shape = SHAPE_OCTAHEDRON, radius = 1.0f), "octahedron")
+    let octa = BuildAndCheck(ProceduralMesh(shape = ProceduralShape.Octahedron, radius = 1.0f), "octahedron")
     Check(octa == 8, "octahedron: 8 faces")
 
     // A sharp prism must be flat shaded. Averaging the corner normals of a four-sided prism
     // makes a mirror reflect into the neighbouring face, and the tracer then sees the inside
     // of the solid: the edge goes black.
     var faceted <- MeshData()
-    Check(BuildMesh(ProceduralMesh(shape = SHAPE_PRISM, radius = 0.7f, radius2 = 0.35f,
+    Check(BuildMesh(ProceduralMesh(shape = ProceduralShape.Prism, radius = 0.7f, radius2 = 0.35f,
                                    size = float3(1.0f, 1.0f, 1.0f), sides = 4u), faceted),
           "four-sided prism builds")
     var faceted_flat = true
@@ -141,7 +141,7 @@ def main() : int {
     // The round end of the same builder stays smooth: a 12-sided prism shares its corner
     // normals, so at least one side triangle interpolates between two different ones.
     var rounded <- MeshData()
-    Check(BuildMesh(ProceduralMesh(shape = SHAPE_PRISM, radius = 0.5f, radius2 = 0.5f,
+    Check(BuildMesh(ProceduralMesh(shape = ProceduralShape.Prism, radius = 0.5f, radius2 = 0.5f,
                                    size = float3(1.0f, 1.0f, 1.0f), sides = 12u), rounded),
           "twelve-sided prism builds")
     var rounded_smooth = false
@@ -156,7 +156,7 @@ def main() : int {
     Check(rounded_smooth, "twelve-sided prism: side normals are smoothed")
 
     var unknown <- MeshData()
-    Check(!BuildMesh(ProceduralMesh(shape = 0u8), unknown), "unknown shape ids are rejected")
+    Check(!BuildMesh(ProceduralMesh(shape = ProceduralShape.None), unknown), "unknown shape ids are rejected")
 
     if (g_failures == 0) {
         print("OK\n")

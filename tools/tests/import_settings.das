@@ -24,7 +24,7 @@ let kTextureMeta = "header: AssetMetaHeader = \{\n\tguid: u64 = 1442900046823657
 
 let kFontMeta = "header: AssetMetaHeader = \{\n\tguid: u64 = 7732110565556845333\n\timporter_type: string = \"FontImporter\"\n\tsub_assets: u64[] = [\n\t]\n\}\nsettings: FontBakeSettings = \{\n\tem_size: f32 = 40\n\tpx_range: f32 = 4\n\tpadding: u32 = 4\n\tatlas_width: u32 = 1024\n\tatlas_height: u32 = 1024\n\tpixel_dist_scale: f32 = 32\n\tonedge_value: u8 = 128\n\tranges: string = \"0x20-0x7E,0x400-0x4FF\"\n\}\n"
 
-let kGltfMeta = "header: AssetMetaHeader = \{\n\tguid: u64 = 3903434602548670449\n\timporter_type: string = \"GltfImporter\"\n\tsub_assets: u64[] = [\n\t\t17036954862819815981\n\t\t12632691863048436524\n\t]\n\}\nsettings: GltfImportSettings = \{\n\textract_materials: bool = true\n\tup_axis: string = \"Z\"\n\}\n"
+let kGltfMeta = "header: AssetMetaHeader = \{\n\tguid: u64 = 3903434602548670449\n\timporter_type: string = \"GltfImporter\"\n\tsub_assets: u64[] = [\n\t\t17036954862819815981\n\t\t12632691863048436524\n\t]\n\}\nsettings: GltfImportSettings = \{\n\textract_materials: bool = true\n\tup_axis: GltfUpAxis = Z\n\}\n"
 
 let kSlangMeta = "header: AssetMetaHeader = \{\n\tguid: u64 = 13732156250205846749\n\timporter_type: string = \"SlangImporter\"\n\tsub_assets: u64[] = [\n\t]\n\}\nsettings: SlangImportSettings = \{\n\}\n"
 
@@ -122,7 +122,7 @@ def main() : int {
         Check(length(g_gltf.header.sub_assets) == 2, "gltf meta keeps the sub-assets")
         let saved = SaveMetaText(g_gltf)
         Check(contains(saved, "17036954862819815981"), "saved gltf meta keeps the first sub-asset")
-        Check(contains(saved, "up_axis: string = \"Z\""), "saved gltf meta keeps the up axis")
+        Check(contains(saved, "up_axis: GltfUpAxis = Z"), "saved gltf meta keeps the up axis")
         RoundTrip(g_gltf, "gltf meta")
     }
     if (LoadOrFail(kSlangMeta, g_slang, "shader meta")) {

@@ -63,21 +63,21 @@ def private OnSceneLoaded(name : string; path : string; empty : bool) {
     }
 
     let eid = Spawn()
-    EcsSet(eid, Name(value = "EditorCamera"))
+    EcsSet(eid, Name(value = "Editor Camera"))
     ApplyEntityTransform(eid, float3(0.0f, 0.0f, 5.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
     EcsSet(eid, EditorCameraTag())
     EcsSet(eid, Camera())
 
     if (empty) {
         let game_camera = Spawn()
-        EcsSet(game_camera, Name(value = "GameCamera"))
+        EcsSet(game_camera, Name(value = "Game Camera"))
         ApplyEntityTransform(game_camera, float3(0.0f, 0.0f, 5.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
         EcsSet(game_camera, Camera())
 
-        let light = Spawn()
-        EcsSet(light, Name(value = "Default Light"))
-        ApplyEntityTransform(light, float3(3.0f, -4.0f, 4.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
-        EcsSet(light, PointLight(color = ubyte4(255, 245, 230, 255), intensity = 15.0f, radius = 20.0f))
+        let dir_light = Spawn()
+        EcsSet(dir_light, Name(value = "Directional Light"))
+        ApplyEntityTransform(dir_light, float3(3.0f, -4.0f, 4.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
+        EcsSet(dir_light, DirectionalLight())
     }
 }
 

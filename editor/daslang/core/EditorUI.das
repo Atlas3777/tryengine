@@ -42,6 +42,7 @@ require tryeditor/panels/scene/AnimationPreview
 require tryeditor/panels/debug/DebugRender
 require tryeditor/core/EditorActions
 require tryeditor/core/EditorCommands
+require tryeditor/core/EditorHotkeys
 require tryeditor/core/EditorWindows
 require tryeditor/panels/scene/UndoRedo
 
@@ -83,10 +84,17 @@ def private SwitchScene(path : string) {
     }
 }
 
+//! A panel left full screen is put back before the editor closes: the layout written to
+//! `imgui.ini` on exit would otherwise be the full-screen one, with the panel's dock node gone.
+def private RestoreLayoutBeforeQuit() {
+    EditorWindows::RestoreFullscreenPanel()
+}
+
 //! Runs what the dialog was opened for. Called straight away when the user chose not to save,
 //! and after a successful write when they chose to.
 def private ContinueIntent() {
     if (g_intent == PendingIntent.Quit) {
+        RestoreLayoutBeforeQuit()
         RequestQuit()
     } elif (g_intent == PendingIntent.NewScene) {
         SwitchScene("")
@@ -128,8 +136,44 @@ def private SaveCurrentSceneAndMark() : void {
     }
 }
 
+//! Ctrl+S and File > Save Scene. An untitled scene has no path yet, so the first save asks
+//! for one and writes there; afterwards the same key overwrites the file it came from.
+def public SaveSceneCommand() {
+    if (GetScenePath() == "") {
+        open_editor_file_dialog(
+            FileDialogConfig(
+                title = "Save Scene",
+                mode = FileDialogMode.save,
+                default_name = "new_scene.scene",
+                start_dir = "game/content",
+                filters <- file_filters("Scene Files|scene|All Files|")
+            ),
+            @(path : string; ctx : string) : void {
+                Scene::SetScenePath(path)
+                StartTask(SaveCurrentSceneAndMark())
+            }
+        )
+    } else {
+        StartTask(SaveCurrentSceneAndMark())
+    }
+}
+
+[init]
+def private RegisterEditorUIHotkeys() {
+    RegisterHotkey(Key.S, @@SaveSceneCommand, "Save scene", ctrl = true)
+    // A system hotkey: the game view captures the keyboard while it is focused, and that is
+    // exactly the panel whose full-screen toggle has to keep working. Ctrl+M is a window
+    // command, not game input, so it is not suppressed with the game keys.
+    RegisterHotkey(Key.M, @@ToggleFullscreenPanelCommand, "Maximize panel", ctrl = true, system = true)
+}
+
+def private ToggleFullscreenPanelCommand() {
+    EditorWindows::ToggleFullscreenPanel()
+}
+
 def private RequestEditorExit() {
     if (!UndoRedo::HasUnsavedChanges()) {
+        RestoreLayoutBeforeQuit()
         RequestQuit()
         return
     }
@@ -143,6 +187,7 @@ def private RequestEditorExit() {
 [export]
 def EditorCloseRequested() {
     if (!UndoRedo::HasUnsavedChanges()) {
+        RestoreLayoutBeforeQuit()
         return
     }
     CancelQuit()
@@ -225,23 +270,7 @@ def DrawMainMenu() {
             }
 
             if (menu_label(FILE_SAVE, (text = "Save Scene", shortcut = "Ctrl+S"))) {
-                if (GetScenePath() == "") {
-                    open_editor_file_dialog(
-                        FileDialogConfig(
-                            title = "Save Scene",
-                            mode = FileDialogMode.save,
-                            default_name = "new_scene.scene",
-                            start_dir = "game/content",
-                            filters <- file_filters("Scene Files|scene|All Files|")
-                        ),
-                        @(path : string; ctx : string) : void {
-                            Scene::SetScenePath(path)
-                            StartTask(SaveCurrentSceneAndMark())
-                        }
-                    )
-                } else {
-                    StartTask(SaveCurrentSceneAndMark())
-                }
+                SaveSceneCommand()
             }
             // if (menu_label(FILE_SAVE_AS, (text = "Save Scene As...", shortcut = "Ctrl+Shift+S"))) {
             //     open_editor_file_dialog(
@@ -317,37 +346,37 @@ def DrawMainMenu() {
             }
             menu(CREATE_SHAPE_MENU, (text = "Generated", enabled = true)) {
                 if (menu_label(CREATE_SHAPE_BOX, (text = "Box"))) {
-                    Shapes::Create(Procedural::SHAPE_BOX)
+                    Shapes::Create(ProceduralShape.Box)
                 }
                 if (menu_label(CREATE_SHAPE_PYRAMID, (text = "Pyramid"))) {
-                    Shapes::Create(Procedural::SHAPE_PRISM, 0.7f, 0.0f, 4u)
+                    Shapes::Create(ProceduralShape.Prism, 0.7f, 0.0f, 4u)
                 }
                 if (menu_label(CREATE_SHAPE_FRUSTUM, (text = "Truncated pyramid"))) {
-                    Shapes::Create(Procedural::SHAPE_PRISM, 0.7f, 0.35f, 4u)
+                    Shapes::Create(ProceduralShape.Prism, 0.7f, 0.35f, 4u)
                 }
                 if (menu_label(CREATE_SHAPE_CONE, (text = "Cone"))) {
-                    Shapes::Create(Procedural::SHAPE_PRISM, 0.5f, 0.0f, 24u)
+                    Shapes::Create(ProceduralShape.Prism, 0.5f, 0.0f, 24u)
                 }
                 if (menu_label(CREATE_SHAPE_CYLINDER, (text = "Cylinder"))) {
-                    Shapes::Create(Procedural::SHAPE_PRISM)
+                    Shapes::Create(ProceduralShape.Prism)
                 }
                 if (menu_label(CREATE_SHAPE_SPHERE, (text = "Sphere"))) {
-                    Shapes::Create(Procedural::SHAPE_SPHERE)
+                    Shapes::Create(ProceduralShape.Sphere)
                 }
                 if (menu_label(CREATE_SHAPE_TORUS, (text = "Torus"))) {
-                    Shapes::Create(Procedural::SHAPE_TORUS)
+                    Shapes::Create(ProceduralShape.Torus)
                 }
                 if (menu_label(CREATE_SHAPE_TUBE, (text = "Tube / cable"))) {
-                    Shapes::Create(Procedural::SHAPE_TUBE)
+                    Shapes::Create(ProceduralShape.Tube)
                 }
                 if (menu_label(CREATE_SHAPE_TETRA, (text = "Tetrahedron"))) {
-                    Shapes::Create(Procedural::SHAPE_TETRAHEDRON)
+                    Shapes::Create(ProceduralShape.Tetrahedron)
                 }
                 if (menu_label(CREATE_SHAPE_OCTA, (text = "Octahedron"))) {
-                    Shapes::Create(Procedural::SHAPE_OCTAHEDRON)
+                    Shapes::Create(ProceduralShape.Octahedron)
                 }
                 if (menu_label(CREATE_SHAPE_HELIX, (text = "Helix / spring"))) {
-                    Shapes::Create(Procedural::SHAPE_HELIX, 0.5f, 0.08f, 8u)
+                    Shapes::Create(ProceduralShape.Helix, 0.5f, 0.08f, 8u)
                 }
             }
             separator(CREATE_SEP_1)
@@ -393,6 +422,21 @@ def DrawMainMenu() {
         menu(WINDOW_MENU, (text = "Window", enabled = true)) {
             EditorWindows::DrawWindowMenuItems()
             separator(WINDOW_MENU_SEP)
+            // Play takes the game view out of its dock and gives it the whole window; the
+            // panel goes back on Stop, so this is a testing mode, not a layout change.
+            WINDOW_GAME_ON_PLAY.value = PlayMode::GameViewOnPlay()
+            if (menu_item(WINDOW_GAME_ON_PLAY, (text = "Game View Fullscreen On Play"))) {
+                PlayMode::SetGameViewOnPlay(WINDOW_GAME_ON_PLAY.value)
+            }
+            // A docked panel is a tab of its node, so it has no title bar to hang the toggle on
+            // and this is the only way in: it acts on the panel that had the focus last.
+            let panel_fullscreen = EditorWindows::HasFullscreenPanel()
+            if (menu_label(WINDOW_MAXIMIZE_PANEL,
+                           (text = panel_fullscreen ? "Restore Panel" : "Maximize Panel",
+                            shortcut = "Ctrl+M",
+                            enabled = panel_fullscreen || !empty(EditorWindows::FocusedCaption())))) {
+                EditorWindows::ToggleFullscreenPanel()
+            }
             if (menu_label(WINDOW_FULLSCREEN, (text = "Fullscreen", shortcut = "F11",
                                                selected = EditorIsFullscreen()))) {
                 EditorToggleFullscreen()
@@ -489,6 +533,7 @@ def DrawEditor() {
         host_ctx.SetCurrentContext()
     }
     begin_frame()
+    EditorWindows::BeginFrame()
     DrawMainMenu()
     dockspace(MAIN_DOCK_SPACE, (flags = ImGuiDockNodeFlags.None)) {}
 

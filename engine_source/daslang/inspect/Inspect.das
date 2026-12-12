@@ -25,6 +25,13 @@ struct public InspectField {
     typeName    : string
     offset      : uint64
     annotations : array<tuple<name : string; data : RttiValue>>
+    //! Enumerations carry their labels so the Inspector draws a combo instead of guessing a
+    //! widget by the type name. `read`/`write` are generated per field: the representation of
+    //! an enum belongs to its declaring type, not to the panel.
+    enum_names  : array<string>
+    enum_values : array<int64>
+    enum_read   : lambda<(ptr : void?) : int64>
+    enum_write  : lambda<(ptr : void?; value : int64) : void>
 }
 
 //! Strips the module qualification: `decs::EntityId` and `Ecs::Entity` both become the short
@@ -47,6 +54,23 @@ def public CollectInspectFields(t : type<auto(TT)>; var out : array<InspectField
             field_desc.offset = reinterpret<uint64>(addr(field)) - base
             for (ann in annotations) {
                 field_desc.annotations |> push(ann)
+            }
+            static_if (typeinfo is_enum(type<typedecl(field)>)) {
+                let info = typeinfo rtti_typeinfo(type<typedecl(field)>)
+                for (entry in *info.enumType) {
+                    field_desc.enum_names |> push(string(entry.name))
+                    field_desc.enum_values |> push(int64(entry.value))
+                }
+                field_desc.enum_read = @(ptr : void?) : int64 {
+                    unsafe {
+                        return int64(*reinterpret<typedecl(field)?>(ptr))
+                    }
+                }
+                field_desc.enum_write = @(ptr : void?; value : int64) {
+                    unsafe {
+                        *reinterpret<typedecl(field)?>(ptr) = reinterpret<typedecl(field)>(value)
+                    }
+                }
             }
             out |> emplace(field_desc)
         }

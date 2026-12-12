@@ -521,7 +521,16 @@ private:
             return true;
         }
 
-        return Fail(tryengine::fmt::format("unknown type '{}'", type_name));
+        // Неизвестное имя типа — enum: значение пишется меткой без кавычек
+        // (`mode: Action = stop`). Только метка: число было бы вторым представлением, а
+        // кавычки маскировали бы опечатку в имени типа.
+        {
+            eastl::string value;
+            if (!ReadIdentifier(value))
+                return Fail(tryengine::fmt::format("unknown type '{}'", type_name));
+            out = eastl::move(value);
+            return true;
+        }
     }
 
     // Смотрит вперёд, не начинается ли элемент массива с именованного поля
@@ -665,14 +674,34 @@ void AppendIntegerArray(eastl::string& out, const eastl::array<T, N>& values) {
 
 void WriteField(eastl::string& out, const ConfigField& field, int depth);
 
-void WriteValue(eastl::string& out, const ConfigValue& value, int depth) {
+//! A value that can go out without quotes: one identifier token. Enum labels are identifiers;
+//! anything else keeps its quotes, so a string field typed as something else still round-trips.
+bool IsBareIdentifier(eastl::string_view text) {
+    if (text.empty())
+        return false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char ch = text[i];
+        const bool alpha = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_';
+        const bool digit = ch >= '0' && ch <= '9';
+        if (!alpha && !digit)
+            return false;
+        if (i == 0 && digit)
+            return false;
+    }
+    return true;
+}
+
+void WriteValue(eastl::string& out, const ConfigValue& value, int depth, bool bare_strings) {
     eastl::visit(
         [&](const auto& alternative) {
             using T = eastl::decay_t<decltype(alternative)>;
             if constexpr (eastl::is_same_v<T, eastl::monostate>) {
                 out.append("null");
             } else if constexpr (eastl::is_same_v<T, eastl::string>) {
-                AppendQuotedString(out, alternative);
+                if (bare_strings && IsBareIdentifier(alternative))
+                    out.append(alternative);
+                else
+                    AppendQuotedString(out, alternative);
             } else if constexpr (eastl::is_same_v<T, bool>) {
                 out.append(alternative ? "true" : "false");
             } else if constexpr (eastl::is_same_v<T, int8_t>) {
@@ -729,7 +758,10 @@ void WriteField(eastl::string& out, const ConfigField& field, int depth) {
         out.append(field.type_name);
         out.append(" = ");
     }
-    WriteValue(out, field.value, depth);
+    // An enum carries its own type name and a bare label (`mode: Action = stop`); a string
+    // field or an untyped array element keeps quotes.
+    const bool bare_strings = !field.type_name.empty() && field.type_name != "string";
+    WriteValue(out, field.value, depth, bare_strings);
 }
 
 }  // namespace

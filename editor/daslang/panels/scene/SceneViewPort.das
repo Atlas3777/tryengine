@@ -204,14 +204,21 @@ def DrawSceneViewPort(){
                               tint_col = float4(1.0f, 1.0f, 1.0f, 1.0f),
                               border_col = float4(0.0f, 0.0f, 0.0f, 0.0f)))
 
-            // 1. Получаем экранные координаты мыши и верхнего левого угла картинки
-            let mouse_screen_pos = GetMousePos()
             let image_top_left = GetItemRectMin()
 
-            // 2. Локальные координаты относительно вьюпорта (0, 0 в левом верхнем углу)
+            // The rendered image is not an ImGui item, so under the cursor it is empty space: a
+            // press there starts a window move, and a drag out of a docked tab undocks the whole
+            // panel. A gizmo handle is not an ImGui item either, so without a mouse surface of
+            // its own the viewport would follow the drag. The button draws nothing, sits on the
+            // image and owns the hover and the mouse button of the viewport.
+            SetCursorScreenPos(ImVec2(image_top_left.x, image_top_left.y))
+            invisible_button(SCENE_VIEW_HIT, (text = "##scene_viewport", size = scene_viewport_size))
+
+            // Mouse position in viewport space: (0, 0) is the top-left corner of the image.
+            let mouse_screen_pos = GetMousePos()
             scene_viewport_mouse.pos = mouse_screen_pos - image_top_left
 
-            // 3. Обновляем состояние клика (только если мышь находится над вьюпортом)
+            // The click counts only while the cursor is over the viewport.
             let is_hovered = IsItemHovered()
             SetSceneViewportHovered(is_hovered)
             scene_viewport_mouse.is_down = is_hovered && IsMouseDown(ImGuiMouseButton.Left)
@@ -272,12 +279,18 @@ def DrawGameSceneViewPort(){
                               tint_col = float4(1.0f, 1.0f, 1.0f, 1.0f),
                               border_col = float4(0.0f, 0.0f, 0.0f, 0.0f)))
 
+            // Same mouse surface as the scene view: the game UI is not ImGui, so the only thing
+            // between its widgets and the panel drag is this button.
+            let image_top_left = GetItemRectMin()
+            SetCursorScreenPos(ImVec2(image_top_left.x, image_top_left.y))
+            invisible_button(SCENE_GAME_VIEW_HIT, (text = "##game_viewport", size = scene_game_viewport_size))
+
             // The game UI is declared inside GameUpdate, before this panel is laid out, so
             // its input viewport is one frame behind — the same compromise the gizmo accepts.
             // The pointer is forwarded in both modes: in Play the game reacts, in Edit the
             // Screens preview runs in Ui::SetPreviewMode, where a click animates but changes
             // nothing. Reserved by the panel, so a click here never reaches the editor camera.
-            Ui::SetInputViewport(GetItemRectMin(), scene_game_viewport_size, IsItemHovered())
+            Ui::SetInputViewport(image_top_left, scene_game_viewport_size, IsItemHovered())
         } else {
             Ui::SetInputViewport(float2(0.0f, 0.0f), float2(0.0f, 0.0f), false)
         }

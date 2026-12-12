@@ -25,14 +25,19 @@ require tryResources
 let private PI_VALUE : float = 3.14159265358979f
 
 //! Shape ids are saved in the scene and mixed into the mesh key, so they are append-only.
-let public SHAPE_BOX : uint8 = 1u8
-let public SHAPE_PRISM : uint8 = 2u8
-let public SHAPE_SPHERE : uint8 = 3u8
-let public SHAPE_TORUS : uint8 = 4u8
-let public SHAPE_TUBE : uint8 = 5u8
-let public SHAPE_TETRAHEDRON : uint8 = 6u8
-let public SHAPE_OCTAHEDRON : uint8 = 7u8
-let public SHAPE_HELIX : uint8 = 8u8
+//! An enum, not a number: the Inspector draws a combo and a scene reads
+//! `shape: ProceduralShape = Tube` instead of a bare byte.
+enum public ProceduralShape : uint8 {
+    None = 0
+    Box = 1
+    Prism = 2
+    Sphere = 3
+    Torus = 4
+    Tube = 5
+    Tetrahedron = 6
+    Octahedron = 7
+    Helix = 8
+}
 
 //! Recipe of one generated mesh. `shape` selects the builder; each builder reads only the
 //! parameters that make sense for it:
@@ -46,9 +51,7 @@ let public SHAPE_HELIX : uint8 = 8u8
 //!   helix       radius (coil), radius2 (wire), size.z (height), turns, segments, sides
 [Component]
 struct ProceduralMesh {
-    @min = 1
-    @max = 8
-    shape    : uint8 = SHAPE_BOX
+    shape    : ProceduralShape = ProceduralShape.Box
     size     : float3 = float3(1.0f, 1.0f, 1.0f)
     @min = 0.0
     radius   : float = 0.5f
@@ -403,21 +406,21 @@ def private BuildOctahedron(var m : MeshData; radius : float) {
 //! headless test can check the generated topology without a GPU.
 def public BuildMesh(shape : ProceduralMesh; var m : MeshData) : bool {
     let id = shape.shape
-    if (id == SHAPE_BOX) {
+    if (id == ProceduralShape.Box) {
         BuildBox(m, shape.size)
-    } elif (id == SHAPE_PRISM) {
+    } elif (id == ProceduralShape.Prism) {
         BuildPrism(m, shape.radius, shape.radius2, shape.size.z, shape.sides)
-    } elif (id == SHAPE_SPHERE) {
+    } elif (id == ProceduralShape.Sphere) {
         BuildSphere(m, shape.radius, shape.segments, shape.sides)
-    } elif (id == SHAPE_TORUS) {
+    } elif (id == ProceduralShape.Torus) {
         BuildTorus(m, shape.radius, shape.radius2, shape.segments, shape.sides)
-    } elif (id == SHAPE_TUBE) {
+    } elif (id == ProceduralShape.Tube) {
         BuildTube(m, shape.to, shape.sag, shape.radius, shape.segments, shape.sides)
-    } elif (id == SHAPE_TETRAHEDRON) {
+    } elif (id == ProceduralShape.Tetrahedron) {
         BuildTetrahedron(m, shape.radius)
-    } elif (id == SHAPE_OCTAHEDRON) {
+    } elif (id == ProceduralShape.Octahedron) {
         BuildOctahedron(m, shape.radius)
-    } elif (id == SHAPE_HELIX) {
+    } elif (id == ProceduralShape.Helix) {
         BuildHelix(m, shape.radius, shape.radius2, shape.size.z, shape.turns, shape.segments, shape.sides)
     } else {
         return false
@@ -439,7 +442,7 @@ def private Quantize(value : float) : uint64 {
 //! parameters reuse one upload and a changed recipe is rebuilt.
 def private ShapeKey(shape : ProceduralMesh) : uint64 {
     var h = 1469598103934665603ul
-    h = Mix(h, uint64(shape.shape))
+    h = Mix(h, uint64(int(shape.shape)))
     h = Mix(h, Quantize(shape.size.x))
     h = Mix(h, Quantize(shape.size.y))
     h = Mix(h, Quantize(shape.size.z))
@@ -459,8 +462,8 @@ def private ShapeKey(shape : ProceduralMesh) : uint64 {
 var private g_reported_shapes : uint = 0u
 
 def private Sync(eid : EntityId, model : ModelRender; shape : ProceduralMesh) {
-    if (int(shape.shape) < int(SHAPE_BOX) || int(shape.shape) > int(SHAPE_HELIX)) {
-        let bit = 1u << uint(shape.shape)
+    if (int(shape.shape) < int(ProceduralShape.Box) || int(shape.shape) > int(ProceduralShape.Helix)) {
+        let bit = 1u << uint(int(shape.shape) & 31)
         if ((g_reported_shapes & bit) == 0u) {
             g_reported_shapes |= bit
             LogError("procedural mesh shape {shape.shape} is not supported")

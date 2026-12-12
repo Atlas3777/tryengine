@@ -496,8 +496,45 @@ def private ValueBoxWidth() : float {
     return 76.0f
 }
 
-def private BarWidth() : float {
-    return clamp(GetContentRegionAvail().x - ValueBoxWidth() - 12.0f, 60.0f, 150.0f)
+//! The row is [title][bar][value]: the title column is measured once per parameter, the value
+//! box is pinned to the right edge, and the bar takes what is left — a narrow panel shortens
+//! the bar instead of pushing the number out of view.
+def private BarWidth(row_avail : float; title_w : float; has_value_box : bool) : float {
+    let reserved = has_value_box ? ValueBoxWidth() + 8.0f : 8.0f
+    return max(row_avail - title_w - reserved, 40.0f)
+}
+
+var private g_param_same : table<string; EmptyMarkerState>
+var private g_param_value_same : table<string; EmptyMarkerState>
+
+struct private ParamDrag {
+    active : bool
+    acc    : float
+}
+
+var private g_param_drag : table<string; ParamDrag>
+
+//! Dragging the title changes the value, like the Inspector's label drag. Returns the pixels
+//! moved since the previous frame; 0 when the title is not held.
+def private ParamDragPixels(name : string) : float {
+    if (IsItemHovered()) {
+        SetMouseCursor(ImGuiMouseCursor.ResizeEW)
+        if (IsMouseClicked(ImGuiMouseButton.Left)) {
+            g_param_drag[name].active = true
+            g_param_drag[name].acc = 0.0f
+        }
+    }
+    if (!g_param_drag[name].active) {
+        return 0.0f
+    }
+    if (!IsMouseDown(ImGuiMouseButton.Left)) {
+        g_param_drag[name].active = false
+        return 0.0f
+    }
+    g_param_drag[name].acc += GetIO().MouseDelta.x
+    let pixels = g_param_drag[name].acc
+    g_param_drag[name].acc = 0.0f
+    return pixels
 }
 
 //! The float a slider travels over is also a number to type, so the row ends with a small
@@ -541,12 +578,20 @@ def private DrawParam(p : MaterialParam) {
         if (material_readonly) {
             text("{title} = {ValueToString(field.value)}")
         } else {
-            // Одна строка на параметр: имя, виджет, для float — поле ввода. Имя стоит перед
-            // виджетом и не меняется, поэтому виджет не сдвигается, пока значение растёт на
-            // цифру: ImGui ставит `same_line`-виджет по выводу предыдущего.
+            // Одна строка на параметр: имя, виджет, для float — поле ввода. Колонка имени и
+            // правое поле ввода закреплены, поэтому виджет не сдвигается, пока значение
+            // растёт на цифру, и не уезжает при сужении панели.
+            let row_start = GetCursorPosX()
+            let row_avail = max(GetContentRegionAvail().x, 1.0f)
+            let value_w = ValueBoxWidth()
+            let title_w = min(CalcTextSize(title).x + 12.0f, row_avail * 0.5f)
+            // Only a bounded float is a slider with a separate value box; an unbounded float is
+            // one field that holds its own number, so the value is not drawn twice.
+            let has_value_box = p.value_type == "f32" && p.has_min && p.has_max
             text("{title}")
-            same_line()
-            PushItemWidth(BarWidth())
+            let label_dx = ParamDragPixels(p.name)
+            same_line(g_param_same[p.name], (offset_from_start_x = row_start + title_w))
+            with_item_width(BarWidth(row_avail, title_w, has_value_box)) {
             if (p.kind == "texture") {
                 var v = 0ul
                 if (field.value is _uint64) { v = field.value as _uint64 }
@@ -559,10 +604,13 @@ def private DrawParam(p : MaterialParam) {
                 // range the shader accepts and the value cannot leave it by dragging.
                 var v = 0.0f
                 if (field.value is _float) { v = field.value as _float }
-                var changed = false
+                if (label_dx != 0.0f) {
+                    v = clamp(v + label_dx * 0.01f, p.min_value, p.max_value)
+                }
+                var changed = label_dx != 0.0f
                 unsafe {
                     changed = edit_slider_scalar(addr(v), (id = "f32", text = "##f32", v_min = p.min_value,
-                                                           v_max = p.max_value, format = " "))
+                                                           v_max = p.max_value, format = " ")) || changed
                 }
                 if (changed) {
                     // Ctrl+Click input bypasses the widget bounds, so a typed value is clamped.
@@ -577,9 +625,12 @@ def private DrawParam(p : MaterialParam) {
                 // stored value stays linear; the shader never sees the curve.
                 var v = 0.0f
                 if (field.value is _float) { v = field.value as _float }
+                if (label_dx != 0.0f) {
+                    v = clamp(v + label_dx * 0.01f, p.min_value, p.max_value)
+                }
                 let span = p.max_value - p.min_value
                 var s = span > 0.0f ? pow(Clamp01((v - p.min_value) / span), p.curve) : 0.0f
-                var changed = false
+                var changed = label_dx != 0.0f
                 unsafe {
                     changed = edit_slider_scalar(addr(s), (id = "f32_curve", text = "##f32_curve", v_min = 0.0f,
                                                            v_max = 1.0f, format = " ",
@@ -591,31 +642,38 @@ def private DrawParam(p : MaterialParam) {
                 }
 
             } elif (p.value_type == "f32") {
+                // An unbounded float has no bar to travel, so the row is one field to type in.
+                // InputScalar draws its text left-aligned (DragScalar centers it), which is how
+                // the value box of a bounded float and the Inspector read.
                 var v = 0.0f
                 if (field.value is _float) { v = field.value as _float }
-                var changed = false
-                unsafe { changed = edit_drag_scalar(addr(v), (id = "f32", text = "##f32", speed = 0.01f, v_min = 0.0f, v_max = 0.0f)) }
+                var changed = label_dx != 0.0f
+                if (changed) { v = v + label_dx * 0.01f }
+                unsafe { changed = edit_input_scalar(addr(v), (id = "f32", text = "##f32", step = 0.0f, step_fast = 0.0f, format = "%.3f")) || changed }
                 if (changed) { SetParam(p, ConfigValue(_float = v)) }
 
             } elif (p.value_type == "i32") {
                 var v = 0
                 if (field.value is _int) { v = field.value as _int }
-                var changed = false
-                unsafe { changed = edit_drag_scalar(addr(v), (id = "i32", text = "##i32", speed = 1.0f, v_min = 0, v_max = 0)) }
+                var changed = label_dx != 0.0f
+                if (changed) { v = v + int(label_dx) }
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "i32", text = "##i32", speed = 1.0f, v_min = 0, v_max = 0)) || changed }
                 if (changed) { SetParam(p, ConfigValue(_int = v)) }
 
             } elif (p.value_type == "u32") {
                 var v = 0u
                 if (field.value is _uint) { v = field.value as _uint }
-                var changed = false
-                unsafe { changed = edit_drag_scalar(addr(v), (id = "u32", text = "##u32", speed = 1.0f, v_min = 0u, v_max = 0u)) }
+                var changed = label_dx != 0.0f
+                if (changed) { v = v + uint(label_dx) }
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "u32", text = "##u32", speed = 1.0f, v_min = 0u, v_max = 0u)) || changed }
                 if (changed) { SetParam(p, ConfigValue(_uint = v)) }
 
             } elif (p.value_type == "i64") {
                 var v = 0l
                 if (field.value is _int64) { v = field.value as _int64 }
-                var changed = false
-                unsafe { changed = edit_drag_scalar(addr(v), (id = "i64", text = "##i64", speed = 1.0f, v_min = 0l, v_max = 0l, format = "%lld")) }
+                var changed = label_dx != 0.0f
+                if (changed) { v = v + int64(label_dx) }
+                unsafe { changed = edit_drag_scalar(addr(v), (id = "i64", text = "##i64", speed = 1.0f, v_min = 0l, v_max = 0l, format = "%lld")) || changed }
                 if (changed) { SetParam(p, ConfigValue(_int64 = v)) }
 
             } elif (p.value_type == "u64") {
@@ -694,10 +752,10 @@ def private DrawParam(p : MaterialParam) {
             } else {
                 text("no editor for this type")
             }
-            PopItemWidth()
-            if (p.value_type == "f32") {
-                same_line()
-                with_item_width(ValueBoxWidth()) {
+            }
+            if (has_value_box) {
+                same_line(g_param_value_same[p.name], (offset_from_start_x = row_start + row_avail - value_w))
+                with_item_width(value_w) {
                     DrawFloatValueBox(p)
                 }
             }

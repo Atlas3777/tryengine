@@ -124,6 +124,7 @@ def public MarkSceneChanged() {
 // frame and must not clobber the snapshot a drag is built on.
 var private g_panel_before : UndoEntityState
 var private g_panel_eid : EntityId = INVALID_ENTITY_ID
+var private g_panel_held : bool
 var private g_gesture_before : UndoEntityState
 var private g_gesture_eid : EntityId = INVALID_ENTITY_ID
 
@@ -313,6 +314,7 @@ def public ClearHistory() {
     clear(g_alias)
     ResetState(g_panel_before)
     g_panel_eid = INVALID_ENTITY_ID
+    g_panel_held = false
     ResetState(g_gesture_before)
     g_gesture_eid = INVALID_ENTITY_ID
 }
@@ -413,26 +415,43 @@ def public CancelEdit() {
     ResetState(g_gesture_before)
 }
 
-//! Panel edit: the Inspector snapshots the entity once per frame around its body. Widgets
-//! write straight into component storage, so the text snapshot is the only way to notice the
-//! change; comparing text keeps an unchanged frame from recording anything.
-def public BeginPanelEdit(eid : EntityId) {
+//! Panel edit: the Inspector snapshots the entity around its body. Widgets write straight into
+//! component storage, so the text snapshot is the only way to notice the change; comparing
+//! text keeps an unchanged frame from recording anything.
+//!
+//! `held` is the panel's own "a widget still holds the value" (a dragged slider, a focused
+//! input, a held row label). While it is true the snapshot is the one the gesture started
+//! with, and nothing is recorded: the step is written once, on the frame the value is
+//! released, so one drag is one history entry with the value it ended at.
+def public BeginPanelEdit(eid : EntityId; held : bool) {
     if (!CanRecord() || !EcsIsAlive(eid)) {
         g_panel_eid = INVALID_ENTITY_ID
+        g_panel_held = false
+        return
+    }
+    if (g_panel_eid == eid && g_panel_held) {
         return
     }
     g_panel_before <- CaptureEntity(eid)
     g_panel_eid = eid
+    // A gizmo drag is a gesture of its own and records its own step: while the handle is held
+    // the panel keeps its hands off the value, or it would record the drag frame by frame.
+    g_panel_held = held || g_gesture_eid != INVALID_ENTITY_ID
 }
 
-def public EndPanelEdit() {
+def public EndPanelEdit(held : bool) {
     if (g_panel_eid == INVALID_ENTITY_ID) {
         return
     }
     var after <- CaptureEntity(g_panel_eid)
+    if (held || g_gesture_eid != INVALID_ENTITY_ID) {
+        g_panel_held = true
+        return
+    }
     var before <- g_panel_before
-    PushEdit(before, after, true)
+    PushEdit(before, after, false)
     g_panel_eid = INVALID_ENTITY_ID
+    g_panel_held = false
     ResetState(g_panel_before)
 }
 

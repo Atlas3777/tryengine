@@ -6,5 +6,5 @@ header: AssetMetaHeader = {
 }
 settings: GltfImportSettings = {
 	extract_materials: bool = false
-	up_axis: string = "Y"
+	up_axis: GltfUpAxis = Y
 }

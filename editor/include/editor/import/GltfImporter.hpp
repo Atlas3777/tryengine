@@ -7,9 +7,9 @@
 namespace tryeditor {
 struct GltfImportSettings {
     bool extract_materials = false;
-    //! Какая ось файла смотрит вверх. Значение — настоящий enum: в .meta он пишется именем
-    //! (`Y`/`Z`/`X`), потому что ConfigFormat сериализует enum'ы именем, и это же имя
-    //! показывает форма редактора.
+    //! Какая ось файла смотрит вверх. Значение — настоящий enum: в .meta он пишется
+    //! `up_axis: GltfUpAxis = Y`, потому что ConfigFormat сериализует enum именем, и это же
+    //! имя показывает форма редактора.
     GltfUpAxis up_axis = GltfUpAxis::Y;
 };
 
@@ -35,7 +35,8 @@ struct MetaSettingsCodec<GltfImportSettings> {
 
     static void Write(tryengine::resources::ConfigObject& object, const GltfImportSettings& settings) {
         object.fields.push_back(meta::MakeBoolField("extract_materials", settings.extract_materials));
-        object.fields.push_back(meta::MakeStringField("up_axis", eastl::string(GltfUpAxisName(settings.up_axis))));
+        object.fields.push_back(
+            meta::MakeEnumField("up_axis", "GltfUpAxis", eastl::string(GltfUpAxisName(settings.up_axis))));
     }
 };
 

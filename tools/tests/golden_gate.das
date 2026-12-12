@@ -56,7 +56,7 @@ def main() : int {
             continue
         }
         recipes++
-        if (shape.shape == SHAPE_TUBE) {
+        if (shape.shape == ProceduralShape.Tube) {
             tubes++
             Check(shape.radius > 0.0f, "a cable has a radius")
             Check(length(shape.to) > 0.0f, "a cable has an end point")

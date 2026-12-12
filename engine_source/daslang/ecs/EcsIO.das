@@ -208,7 +208,14 @@ def private WriteCfgValue(var w : StringBuilderWriter; var f : ConfigFormat::Str
     }
     assume val = f.value
     if (val is _string) {
-        WriteQuoted(w, val as _string)
+        // A string typed as anything else is an enum label (`mode: Action = stop`): it goes
+        // out bare, so the file stays readable and the reader gets a label, not text.
+        let text = val as _string
+        if (f.typeName != "string" && ConfigFormat::IsBareConfigIdentifier(text)) {
+            w |> write(text)
+        } else {
+            WriteQuoted(w, text)
+        }
     } elif (val is _double) {
         w |> write(val as _double)
     } elif (val is _float) {

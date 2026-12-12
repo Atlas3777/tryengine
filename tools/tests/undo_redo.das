@@ -73,6 +73,43 @@ def main() : int {
     UndoRedo::Undo()
     Check(EcsGet(eid, type<Transform>).position == float3(1.0f, 2.0f, 3.0f), "undo reverts the gesture")
 
+    // --- a panel gesture is recorded on release, one step for the whole drag ---
+    UndoRedo::ClearHistory()
+    UndoRedo::BeginPanelEdit(eid, false)
+    UndoRedo::EndPanelEdit(false)
+    Check(UndoRedo::HistorySize() == 0, "an unchanged panel frame records nothing")
+
+    UndoRedo::BeginPanelEdit(eid, false)
+    var held := EcsGet(eid, type<Transform>)
+    held.position = float3(2.0f, 0.0f, 0.0f)
+    EcsSet(eid, held)
+    UndoRedo::EndPanelEdit(true)
+    for (i in range(3)) {
+        UndoRedo::BeginPanelEdit(eid, true)
+        held = EcsGet(eid, type<Transform>)
+        held.position = float3(float(i) + 3.0f, 0.0f, 0.0f)
+        EcsSet(eid, held)
+        UndoRedo::EndPanelEdit(true)
+    }
+    Check(UndoRedo::HistorySize() == 0, "a held value records nothing")
+    UndoRedo::BeginPanelEdit(eid, true)
+    UndoRedo::EndPanelEdit(false)
+    Check(UndoRedo::HistorySize() == 1, "the release records one step for the whole drag")
+    UndoRedo::Undo()
+    Check(EcsGet(eid, type<Transform>).position == float3(1.0f, 2.0f, 3.0f),
+          "the step starts at the value the drag began with")
+    UndoRedo::Redo()
+
+    // A second release is a second step: the history does not merge it into the previous one.
+    UndoRedo::BeginPanelEdit(eid, false)
+    held = EcsGet(eid, type<Transform>)
+    held.position = float3(7.0f, 0.0f, 0.0f)
+    EcsSet(eid, held)
+    UndoRedo::EndPanelEdit(false)
+    Check(UndoRedo::HistorySize() == 2, "each release is its own step")
+    UndoRedo::Undo()
+    Check(EcsGet(eid, type<Transform>).position == float3(5.0f, 0.0f, 0.0f), "undo takes back the last release")
+
     // --- deleting a subtree and restoring it ---
     UndoRedo::ClearHistory()
     let tree_root = SpawnAt("tree", float3(0.0f, 0.0f, 0.0f))

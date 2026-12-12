@@ -519,6 +519,18 @@ def private parse_value_by_type(var reader : ConfigReader; typeName : string; va
         return new StructField(typeName = typeName, value <- ConfigValue(_double = double(num_str)))
     }
 
+    // 6. Неизвестное имя типа — это enum: значение пишется меткой без кавычек,
+    // `mode: Action = stop`. Только метка: число было бы вторым представлением, которое
+    // надо держать в синхроне с именами, а кавычки маскировали бы опечатку в имени типа.
+    if (!is_eof(reader)) {
+        let first = peek_char(reader)
+        if (is_alpha(first) || first == '_') {
+            let ident = read_identifier(reader, error)
+            if (!empty(error)) return null
+            return new StructField(typeName = typeName, value <- ConfigValue(_string = ident))
+        }
+    }
+
     error = "unknown type or unexpected value for type `{typeName}` at {reader.line}:{reader.row}"
     return null
 }
@@ -608,6 +620,25 @@ def read_config(text : array<uint8>; var error : string&) : StructField? {
     return new StructField(name = "root", typeName = "Object", value <- ConfigValue(_object <- rootObj))
 }
 
+//! A string that can be written without quotes: one identifier. Enum labels are identifiers;
+//! anything else keeps its quotes, so a string field typed as something else still round-trips.
+def public IsBareConfigIdentifier(text : string) : bool {
+    if (empty(text)) {
+        return false
+    }
+    for (i in range(length(text))) {
+        let ch = character_at(text, i)
+        let ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'
+        if (!ok) {
+            return false
+        }
+        if (i == 0 && ch >= '0' && ch <= '9') {
+            return false
+        }
+    }
+    return true
+}
+
 def private write_field(var writer : StringBuilderWriter; field : StructField?; depth : int) {
     if (field == null) return
 
@@ -621,9 +652,16 @@ def private write_field(var writer : StringBuilderWriter; field : StructField?; 
 
     assume val = field.value
     if (val is _string) {
-        write(writer, "\"")
-        write(writer, val as _string)
-        write(writer, "\"")
+        // A string typed as anything but "string" is an enum label (`mode: Action = stop`):
+        // it goes out bare, so the file stays readable and the reader gets a label.
+        let text = val as _string
+        if (field.typeName != "string" && IsBareConfigIdentifier(text)) {
+            write(writer, text)
+        } else {
+            write(writer, "\"")
+            write(writer, text)
+            write(writer, "\"")
+        }
     } elif (val is _double) {
         write(writer, val as _double)
     } elif (val is _float) {

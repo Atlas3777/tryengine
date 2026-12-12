@@ -702,6 +702,25 @@ void EditorToggleFullscreen(das::Context* ctx) {
         try_ctx->editor.ToggleFullscreen();
 }
 
+// Раскладка докинга как текст `imgui.ini`. Панель на весь экран снимает её перед тем, как
+// выйти из дока, и возвращает при сворачивании: это единственное описание размеров сплитов и
+// порядка вкладок, а ручное пересоздание узлов потеряло бы раскладку соседних панелей.
+char* SaveEditorLayout(das::Context* ctx, das::LineInfoArg* at) {
+    if (ImGui::GetCurrentContext() == nullptr)
+        return nullptr;
+    size_t size = 0;
+    const char* ini = ImGui::SaveIniSettingsToMemory(&size);
+    if (ini == nullptr || size == 0)
+        return nullptr;
+    return ctx->allocateString(ini, static_cast<uint32_t>(size), at);
+}
+
+void LoadEditorLayout(const char* ini) {
+    if (ImGui::GetCurrentContext() == nullptr)
+        return;
+    ImGui::LoadIniSettingsFromMemory(ini != nullptr ? ini : "");
+}
+
 void* GetEditorCameraViewImage(das::Context* ctx) {
     auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
     if (!try_ctx)
@@ -774,6 +793,10 @@ public:
                                                          das::SideEffects::accessGlobal, "EditorIsFullscreen");
         das::addExtern<DAS_BIND_FUN(EditorToggleFullscreen)>(*this, lib, "EditorToggleFullscreen",
                                                              das::SideEffects::accessGlobal, "EditorToggleFullscreen");
+        das::addExtern<DAS_BIND_FUN(SaveEditorLayout)>(*this, lib, "SaveEditorLayout", das::SideEffects::accessGlobal,
+                                                       "SaveEditorLayout");
+        das::addExtern<DAS_BIND_FUN(LoadEditorLayout)>(*this, lib, "LoadEditorLayout", das::SideEffects::accessGlobal,
+                                                       "LoadEditorLayout");
 
         das::addExtern<DAS_BIND_FUN(RegisterMaterialFile)>(*this, lib, "RegisterMaterialFile",
                                                            das::SideEffects::accessGlobal, "RegisterMaterialFile");
