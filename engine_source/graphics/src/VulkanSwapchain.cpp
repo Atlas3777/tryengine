@@ -1,11 +1,51 @@
 #include "engine/graphics/VulkanSwapchain.hpp"
 
 #include <EASTL/algorithm.h>
+#include <EASTL/string.h>
+#include <EASTL/string_view.h>
 #include <EASTL/vector.h>
+#include <cstdlib>
 
 #include "engine/core/Assert.hpp"
+#include "engine/core/Log.hpp"
 
 namespace {
+
+const char* PresentModeName(const VkPresentModeKHR mode) {
+    switch (mode) {
+        case VK_PRESENT_MODE_IMMEDIATE_KHR:
+            return "immediate";
+        case VK_PRESENT_MODE_MAILBOX_KHR:
+            return "mailbox";
+        case VK_PRESENT_MODE_FIFO_KHR:
+            return "fifo";
+        case VK_PRESENT_MODE_FIFO_RELAXED_KHR:
+            return "fifo_relaxed";
+        default:
+            return "other";
+    }
+}
+
+//! Режим из `TRY_PRESENT_MODE` (`immediate`/`mailbox`/`fifo`): прогон должен уметь
+//! проверить, что поверхность реально предлагает, не пересобирая движок.
+bool PresentModeFromEnv(VkPresentModeKHR& out) {
+    const char* text = std::getenv("TRY_PRESENT_MODE");
+    if (text == nullptr || *text == '\0')
+        return false;
+
+    const eastl::string_view name{text};
+    if (name == "immediate")
+        out = VK_PRESENT_MODE_IMMEDIATE_KHR;
+    else if (name == "mailbox")
+        out = VK_PRESENT_MODE_MAILBOX_KHR;
+    else if (name == "fifo")
+        out = VK_PRESENT_MODE_FIFO_KHR;
+    else {
+        LogWarn("TRY_PRESENT_MODE={} is not a known mode; ignored", text);
+        return false;
+    }
+    return true;
+}
 
 //! Режим презентации под флаг vsync.
 //!
@@ -13,28 +53,59 @@ namespace {
 //! MAILBOX тоже привязан к vblank (просто не копит очередь), поэтому «выключить vsync»
 //! означает именно IMMEDIATE: кадр презентуется сразу, fps упирается в GPU, а не в
 //! частоту монитора. Профилировать имеет смысл только так.
+//!
+//! Выбранный режим пишется в лог: когда кадр стоит ровно 1/120 с, единственный способ
+//! отличить «GPU успел» от «композитор не отдал образ» — знать, что драйвер получил.
 VkPresentModeKHR ChoosePresentMode(const VkPhysicalDevice physical_device, const VkSurfaceKHR surface,
                                    const bool vsync) {
-    if (vsync)
+    if (vsync) {
+        LogInfo("Vulkan present mode: fifo (vsync on)");
         return VK_PRESENT_MODE_FIFO_KHR;
+    }
 
     uint32_t count = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device, surface, &count, nullptr);
-    if (count == 0)
+    if (count == 0) {
+        LogWarn("Vulkan present modes: none reported; falling back to fifo");
         return VK_PRESENT_MODE_FIFO_KHR;
+    }
 
     eastl::vector<VkPresentModeKHR> modes(count);
     vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device, surface, &count, modes.data());
+
+    eastl::string supported;
+    for (const VkPresentModeKHR mode : modes) {
+        if (!supported.empty())
+            supported += " ";
+        supported += PresentModeName(mode);
+    }
+    LogInfo("Vulkan present modes: {} (requested after vsync off)", supported.c_str());
 
     const auto has = [&modes](const VkPresentModeKHR mode) {
         return eastl::find(modes.begin(), modes.end(), mode) != modes.end();
     };
 
+    VkPresentModeKHR chosen = VK_PRESENT_MODE_FIFO_KHR;
     if (has(VK_PRESENT_MODE_IMMEDIATE_KHR))
-        return VK_PRESENT_MODE_IMMEDIATE_KHR;
-    if (has(VK_PRESENT_MODE_MAILBOX_KHR))
-        return VK_PRESENT_MODE_MAILBOX_KHR;
-    return VK_PRESENT_MODE_FIFO_KHR;
+        chosen = VK_PRESENT_MODE_IMMEDIATE_KHR;
+    else if (has(VK_PRESENT_MODE_MAILBOX_KHR))
+        chosen = VK_PRESENT_MODE_MAILBOX_KHR;
+
+    VkPresentModeKHR override_mode{};
+    if (PresentModeFromEnv(override_mode)) {
+        if (has(override_mode)) {
+            chosen = override_mode;
+        } else {
+            LogWarn("TRY_PRESENT_MODE={} is not offered by the surface; keeping {}", PresentModeName(override_mode),
+                    PresentModeName(chosen));
+        }
+    }
+
+    if (chosen == VK_PRESENT_MODE_FIFO_KHR)
+        LogWarn("Vulkan present mode: fifo — the frame is vblank-locked, fps reports the monitor, not the GPU");
+    else
+        LogInfo("Vulkan present mode: {}", PresentModeName(chosen));
+    return chosen;
 }
 
 }  // namespace
