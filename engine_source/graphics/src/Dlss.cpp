@@ -269,8 +269,8 @@ Dlss::Dlss(VulkanDevice& device) : device_(device.GetDevice()) {
 
 Dlss::~Dlss() {
 #ifdef TRY_HAVE_DLSS
-    // Фича держит память NGX и должна уйти раньше сессии.
-    ReleaseFeature();
+    // Фичи держат память NGX и должны уйти раньше сессии.
+    ReleaseFeatures();
     // Выключаем только свою сессию: NGX держит состояние на устройство, и чужая сессия
     // (второе окно, второй рендер) к этому моменту может быть ещё нужна.
     if (ngx_initialised_)
@@ -278,15 +278,18 @@ Dlss::~Dlss() {
 #endif
 }
 
-bool Dlss::EnsureFeature(VkCommandBuffer cmd, const Dlss::Frame& frame) {
+bool Dlss::EnsureFeature(const uint32_t slot, VkCommandBuffer cmd, const Dlss::Frame& frame) {
 #ifdef TRY_HAVE_DLSS
-    if (feature_ != nullptr && feature_render_.width == frame.render.width &&
-        feature_render_.height == frame.render.height && feature_target_.width == frame.target.width &&
-        feature_target_.height == frame.target.height && feature_quality_ == frame.quality &&
-        feature_preset_ == frame.preset)
+    if (features_.size() <= slot)
+        features_.resize(slot + 1);
+    Feature& feature = features_[slot];
+    if (feature.handle != nullptr && feature.render.width == frame.render.width &&
+        feature.render.height == frame.render.height && feature.target.width == frame.target.width &&
+        feature.target.height == frame.target.height && feature.quality == frame.quality &&
+        feature.preset == frame.preset)
         return true;
 
-    ReleaseFeature();
+    ReleaseFeature(feature);
 
     SetRenderPreset(static_cast<NVSDK_NGX_Parameter*>(params_), frame.quality, frame.preset);
     NVSDK_NGX_DLSS_Create_Params create{};
@@ -302,52 +305,60 @@ bool Dlss::EnsureFeature(VkCommandBuffer cmd, const Dlss::Frame& frame) {
     create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
 
     NVSDK_NGX_Result result =
-        NGX_VULKAN_CREATE_DLSS_EXT1(device_, cmd, 1, 1, reinterpret_cast<NVSDK_NGX_Handle**>(&feature_),
+        NGX_VULKAN_CREATE_DLSS_EXT1(device_, cmd, 1, 1, reinterpret_cast<NVSDK_NGX_Handle**>(&feature.handle),
                                     static_cast<NVSDK_NGX_Parameter*>(params_), &create);
     if (NVSDK_NGX_FAILED(result)) {
         FormatReason(reason_, "NGX could not create the Super Resolution feature (0x%08x)",
                      static_cast<unsigned>(result));
         LogWarn(LogCategory::Graphics, "DLSS: {}", reason_.c_str());
-        feature_ = nullptr;
+        ReleaseFeature(feature);
         return false;
     }
 
-    feature_render_ = frame.render;
-    feature_target_ = frame.target;
-    feature_quality_ = frame.quality;
-    feature_preset_ = frame.preset;
-    feature_reset_ = true;
-    LogInfo(LogCategory::Graphics, "DLSS: {}x{} -> {}x{}, preset {}", frame.render.width, frame.render.height,
+    feature.render = frame.render;
+    feature.target = frame.target;
+    feature.quality = frame.quality;
+    feature.preset = frame.preset;
+    feature.reset = true;
+    LogInfo(LogCategory::Graphics, "DLSS[{}]: {}x{} -> {}x{}, preset {}", slot, frame.render.width, frame.render.height,
             frame.target.width, frame.target.height, PresetName(frame.preset));
     return true;
 #else
+    (void) slot;
     (void) cmd;
     (void) frame;
     return false;
 #endif
 }
 
-void Dlss::ReleaseFeature() {
+void Dlss::ReleaseFeature(Feature& feature) {
 #ifdef TRY_HAVE_DLSS
-    if (feature_ != nullptr) {
-        NVSDK_NGX_VULKAN_ReleaseFeature(static_cast<NVSDK_NGX_Handle*>(feature_));
-        feature_ = nullptr;
+    if (feature.handle != nullptr) {
+        NVSDK_NGX_VULKAN_ReleaseFeature(static_cast<NVSDK_NGX_Handle*>(feature.handle));
+        feature.handle = nullptr;
     }
-    feature_render_ = {};
-    feature_target_ = {};
-    feature_reset_ = true;
+#endif
+    feature = Feature{};
+}
+
+void Dlss::ReleaseFeatures() {
+#ifdef TRY_HAVE_DLSS
+    for (Feature& feature : features_)
+        ReleaseFeature(feature);
+    features_.clear();
 #endif
 }
 
-bool Dlss::Evaluate(VkCommandBuffer cmd, const Dlss::Frame& frame) {
+bool Dlss::Evaluate(const uint32_t slot, VkCommandBuffer cmd, const Dlss::Frame& frame) {
 #ifdef TRY_HAVE_DLSS
     if (!available_ || params_ == nullptr)
         return false;
     if (frame.color_image == VK_NULL_HANDLE || frame.output_image == VK_NULL_HANDLE ||
         frame.depth_image == VK_NULL_HANDLE || frame.motion_image == VK_NULL_HANDLE)
         return false;
-    if (!EnsureFeature(cmd, frame))
+    if (!EnsureFeature(slot, cmd, frame))
         return false;
+    Feature& feature = features_[slot];
 
     const auto make_resource = [](VkImage image, VkImageView view, VkFormat format, VkExtent2D extent,
                                   bool read_write) {
@@ -379,23 +390,24 @@ bool Dlss::Evaluate(VkCommandBuffer cmd, const Dlss::Frame& frame) {
     eval.InJitterOffsetX = frame.jitter_x;
     eval.InJitterOffsetY = frame.jitter_y;
     eval.InRenderSubrectDimensions = {frame.render.width, frame.render.height};
-    eval.InReset = feature_reset_ ? 1 : 0;
+    eval.InReset = feature.reset ? 1 : 0;
     // Шейдер пишет векторы в NDC (`prev - cur`), NGX читает их в пикселях рендера. Половина
     // размера на ось — и есть этот пересчёт; знак по Y не меняется, потому что у Vulkan и у
     // пиксельных координат ось Y смотрит вниз в одну сторону.
     eval.InMVScaleX = 0.5f * static_cast<float>(frame.render.width);
     eval.InMVScaleY = 0.5f * static_cast<float>(frame.render.height);
 
-    const NVSDK_NGX_Result result = NGX_VULKAN_EVALUATE_DLSS_EXT(cmd, static_cast<NVSDK_NGX_Handle*>(feature_),
+    const NVSDK_NGX_Result result = NGX_VULKAN_EVALUATE_DLSS_EXT(cmd, static_cast<NVSDK_NGX_Handle*>(feature.handle),
                                                                  static_cast<NVSDK_NGX_Parameter*>(params_), &eval);
     if (NVSDK_NGX_FAILED(result)) {
         FormatReason(reason_, "NGX Evaluate failed (0x%08x)", static_cast<unsigned>(result));
         LogWarn(LogCategory::Graphics, "DLSS: {}", reason_.c_str());
         return false;
     }
-    feature_reset_ = false;
+    feature.reset = false;
     return true;
 #else
+    (void) slot;
     (void) cmd;
     (void) frame;
     return false;

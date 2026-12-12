@@ -53,36 +53,37 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     rg_.AddNode<tryengine::graphics::TlasPass>(kEditorScope);
     rg_.AddNode<tryengine::graphics::OpaquePass>(kEditorScope);
     // Небо — фон SceneColor/SceneDepth этого scope: сразу после пасса, которому принадлежит
-    // эта пара, и до сетки с отладочными линиями.
+    // эта пара, и до оверлеев.
     rg_.AddNode<tryengine::graphics::SkyPass>(kEditorScope);
-    // Сцена HDR-ная: тонмаппинг сводит её к дисплею до сетки, гизмо и отладочных линий —
-    // те пишут авторские цвета и не должны проходить через кривую.
+    // Сцена HDR-ная: тонмаппинг сводит её к дисплею до апскейла и оверлеев — те пишут
+    // авторские цвета и не должны проходить через кривую.
     rg_.AddNode<tryengine::graphics::TonemapPass>(kEditorScope);
-    // Сетка идёт сразу после opaque: depth-тест уже есть, отладочные линии и picking
-    // рисуются поверх неё. Порядок задаёт порядок AddNode — граф разводит пассы по
-    // зависимостям, а у обоих писателей SceneColor зависимостей нет.
+    // Вьюпорт редактора — тоже временной scope: непрозрачный проход и небо пишут векторы
+    // движения, а модель DLSS применяется к нему так же, как к игровому кадру. Оверлеи
+    // регистрируются ниже и пишут уже `ForwardColor`: они векторов не оставляют и прошли бы
+    // через историю размазанными. Порядок `AddNode` здесь и есть порядок записи.
+    rg_.AddNode<tryengine::graphics::UpscalePass>(kEditorScope, 1);
+    // Сетка живёт в целевом разрешении и проверяет окклюзию по `SceneDepth` сцены сама:
+    // depth-тест на аттачменте здесь невозможен, глубина нарисована в разрешении рендера.
     rg_.AddNode<GridPass>(kEditorScope, *grid_shader);
     rg_.AddNode<tryengine::graphics::TlasPass>(kGameScope);
-    rg_.AddNode<tryengine::graphics::OpaquePass>(kGameScope, true);
+    rg_.AddNode<tryengine::graphics::OpaquePass>(kGameScope);
     rg_.AddNode<tryengine::graphics::SkyPass>(kGameScope);
     // Тот же проход и в игровом scope: вьюпорт и игра обязаны показывать одну картинку.
     rg_.AddNode<tryengine::graphics::TonemapPass>(kGameScope);
-    // The game view is the temporal scope: it draws only what carries motion vectors.
-    rg_.AddNode<tryengine::graphics::UpscalePass>(kGameScope, true);
+    // The game view is the temporal scope too; its own NGX feature keeps the history apart
+    // from the scene view's.
+    rg_.AddNode<tryengine::graphics::UpscalePass>(kGameScope);
     // The game UI composites into the game-scope scene colour: the SceneGameView image shows it,
     // and ImGuiPass reads ForwardColor after this node. Register it right after its producer.
     rg_.AddNode<tryengine::graphics::UiPass>(kGameScope, kGameScope);
     rg_.AddNode<DebugPass>(kEditorScope, *deb_shader);
-    // The gizmo is an overlay over everything already in SceneColor: it ignores depth,
-    // so it goes after the grid and debug lines and before the picking readback.
+    // The gizmo is an overlay over the finished image: it ignores depth, so it goes after the
+    // grid and debug lines and before the picking readback.
     rg_.AddNode<GizmoPass>(kEditorScope, *gizmo_shader);
     // The tracer (View -> Ray tracing) overwrites everything drawn before it, so it runs after
     // every other writer of the scene colour and before the picking readback.
     rg_.AddNode<tryengine::graphics::RayTracePass>(kEditorScope, kEditorScope);
-    // The scene view keeps the spatial composite: the grid, the gizmo and the ray-traced
-    // preview write colour without motion vectors, and a temporal upscaler would drag them
-    // behind the camera.
-    rg_.AddNode<tryengine::graphics::UpscalePass>(kEditorScope, false);
     rg_.AddNode<PickingPass>(kEditorScope, device, *pick_shader);
     rg_.AddNode<tryengine::graphics::PresentPass>(kEditorScope);
 }
@@ -191,11 +192,10 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
         last_settings_version_ = render_settings.version;
         rg_.Invalidate();
     }
-    // Сцена редактора компонуется 1:1. Её scope — не временной: сетка, гизмо и отладочные
-    // линии векторов движения не пишут, поэтому `UpscalePass` здесь всегда билинейный, и
-    // ужатый рендер означал бы ровно то мыло, на которое жалуются: 1280x720 растянутые до
-    // 1920x1080 без модели. Апскейл — режим игрового кадра, его видно в Game View и игре.
-    const VkExtent2D render_viewport = scene_viewport;
+    // Вьюпорт редактора видит выбранный апскейл так же, как игровой кадр: сцена рисуется в
+    // `RenderExtent`, модель поднимает её до размера панели. Оверлеи при этом идут после
+    // апскейла, поэтому остаются резкими (см. порядок пассов в конструкторе).
+    const VkExtent2D render_viewport = tryengine::graphics::RenderExtent(scene_viewport, render_settings);
     const VkExtent2D render_game_viewport = tryengine::graphics::RenderExtent(scene_game_viewport, render_settings);
 
     rg_.GetCPUBlackboard().Put(kEditorScope, tryengine::graphics::RGTag_v<"ViewportSize">, scene_viewport);

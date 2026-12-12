@@ -170,7 +170,7 @@ void OpaquePass::Collect(CollectContext& ctx) {
     // нужна апскейлеру с историей, а без неё это ровно одно пиксельное дрожание всей картинки
     // на кадр — оно и было видно как «камеру трясёт» при `--upscaler off`.
     const das::float2 jitter =
-        temporal_ && TemporalUpscaleActive(ctx.engine) ? HaltonJitter(jitter_frame_++) : das::float2(0.0f, 0.0f);
+        TemporalUpscaleActive(ctx.engine) ? HaltonJitter(jitter_frame_++) : das::float2(0.0f, 0.0f);
     motion.jitter_x = jitter.x;
     motion.jitter_y = jitter.y;
     // Сдвиг проекции кладётся в саму матрицу: сцена рисуется с ним, а `view_proj` без него

@@ -24,12 +24,15 @@ class Dlss;
 //! выбрана) и билинейный blit как запасной. Билинейка ничего не выдумывает — она не
 //! апскейлер, а честный композит, и годится только на то, чтобы кадр был, когда модель
 //! недоступна.
+//!
+//! Каждый scope, где стоит этот проход, обязан быть временным: все писатели цвета сцены
+//! оставляют векторы движения. Оверлеи редактора (сетка, гизмо, отладочные линии,
+//! трассировщик) векторов не пишут, поэтому рисуются уже в `ForwardColor` после апскейла.
 class UpscalePass final : public IRenderPass {
 public:
-    //! `temporal` — в этом scope каждый писатель цвета сцены оставляет векторы движения.
-    //! Только такой scope можно отдавать апскейлеру с историей: сетка, гизмо и отладочные
-    //! линии редактора векторов не пишут, и DLSS поволок бы их за прошлыми кадрами.
-    explicit UpscalePass(bool temporal) : temporal_(temporal) {}
+    //! `feature_slot` — номер фичи NGX у `Dlss`. У каждого временного scope свой: история
+    //! кадров живёт в фиче, и две картинки в одной пересоздавали бы её каждый кадр.
+    explicit UpscalePass(uint32_t feature_slot = 0) : feature_slot_(feature_slot) {}
 
     [[nodiscard]] const char* Name() const override {
         return "Upscale";
@@ -45,11 +48,12 @@ private:
     void RecordBlit(RGExecuteContext& ctx, VkImage source, VkImage destination, VkImageLayout src_layout,
                     VkImageLayout dst_layout);
 
-    bool temporal_ = false;
     //! Этот кадр отдан NGX. Решено в `Collect`, потому что `Setup` — единственное место, где
     //! форма графа может зависеть от режима, и читать покадровые данные там нельзя.
     bool ngx_ = false;
     Dlss* dlss_ = nullptr;
+    //! Фича NGX этого scope: своя история кадров на каждую живую картинку.
+    uint32_t feature_slot_ = 0;
     //! Режим качества кадра: NGX запоминает его при создании фичи.
     UpscaleQuality quality_ = UpscaleQuality::Quality;
     //! Модель DLSS того же кадра: NGX запоминает и её, поэтому смена пересоздаёт фичу.

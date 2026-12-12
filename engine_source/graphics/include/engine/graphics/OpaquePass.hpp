@@ -14,13 +14,6 @@ class RayTracingScene;
 
 class OpaquePass final : public IRenderPass {
 public:
-    //! `temporal` — в этом scope картинку сцены читает апскейлер с историей, поэтому кадр
-    //! рисуется со субпиксельным сдвигом камеры. Сдвиг нужен только ему (`TemporalUpscaleActive`
-    //! решает, включён ли он сейчас); без истории он не складывается, а виден как дрожание
-    //! картинки на пиксель, поэтому сцена сдвигается лишь в temporal-scope и лишь тогда,
-    //! когда апскейлер действительно читает кадр.
-    explicit OpaquePass(bool temporal = false) : temporal_(temporal) {}
-
     const char* Name() const override {
         return "Opaque";
     }
@@ -48,9 +41,6 @@ private:
     //! View mode of this frame, read once in `Collect`: `RGExecuteContext` has no engine.
     bool wireframe_ = false;
     uint32_t frame_index_ = 0;
-    //! Scope рисует кадр для апскейлера с историей (решает `Collect`).
-    bool temporal_ = false;
-
     //! Номер кадра по порядку, а не слот кадра в полёте: сдвиг проекции обязан идти по
     //! последовательности, а слот повторяется каждые `kMaxFramesInFlight` кадров.
     uint32_t jitter_frame_ = 0;

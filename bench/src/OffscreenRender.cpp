@@ -39,10 +39,10 @@ OffscreenRender::OffscreenRender(RenderGraph& render_graph, FrameSync& frame_syn
     // Правка порядка в одном месте без другого развалит композит: `UiPass` обязан быть
     // последним писателем `ForwardColor`, `BlitPass` — читателем.
     rg_.AddNode<TlasPass>(kMainScope);
-    rg_.AddNode<OpaquePass>(kMainScope, true);
+    rg_.AddNode<OpaquePass>(kMainScope);
     rg_.AddNode<SkyPass>(kMainScope);
     rg_.AddNode<TonemapPass>(kMainScope);
-    rg_.AddNode<UpscalePass>(kMainScope, true);
+    rg_.AddNode<UpscalePass>(kMainScope);
     rg_.AddNode<UiPass>(kMainScope, kMainScope);
     rg_.AddNode<BlitPass>(kMainScope);
 }

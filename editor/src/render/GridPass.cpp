@@ -2,8 +2,11 @@
 
 #include <daScript/simulate/aot_builtin_matrix.h>
 
+#include "engine/core/Log.hpp"
 #include "engine/graphics/RasterState.hpp"
 #include "engine/graphics/RenderCommon.hpp"
+#include "engine/graphics/RuntimeTypes.hpp"
+#include "engine/graphics/VulkanDevice.hpp"
 #include "engine/graphics/rg/RenderGraph.hpp"
 
 namespace tryeditor {
@@ -40,9 +43,42 @@ static_assert(sizeof(GridPushConstants) == 32, "GridPushConstants должен �
 
 }  // namespace
 
+void GridPass::Collect(CollectContext& ctx) {
+    // Устройство живёт в графе: `VulkanDevice` — не система движка, и в реестре его нет.
+    device_ = &ctx.graph.GetDevice();
+}
+
 void GridPass::Setup(RenderGraphBuilder& builder) {
-    color_ = builder.Write(RGTag_v<"DisplayColor">, RGUsageHint::ColorAttachment);
-    depth_ = builder.Write(RGTag_v<"SceneDepth">, RGUsageHint::DepthStencilAttachment);
+    const auto* extent = builder.GetCPUBlackboard().GetAs<VkExtent2D>(RGTag_v<"ViewportSize">);
+    if (extent == nullptr || extent->width == 0 || extent->height == 0)
+        return;
+
+    // Сетка рисуется поверх готового кадра, в целевом разрешении: она оверлей, а не часть
+    // сцены, которую видит апскейлер. Глубина сцены нужна ей как текстура — depth-тест на
+    // аттачменте невозможен, потому что глубина нарисована в разрешении рендера.
+    color_ = builder.Write(RGTag_v<"ForwardColor">, RGUsageHint::ColorAttachment);
+    depth_ = builder.Read(RGTag_v<"SceneDepth">, RGUsageHint::ShaderRead);
+}
+
+void GridPass::BindDepth(VulkanDevice& device, const VkImageView view) {
+    const auto* binding = shader_->reflection.FindBinding("depth_map");
+    if (binding == nullptr) {
+        LogError(LogCategory::Graphics, "Grid: the shader has no 'depth_map' binding");
+        return;
+    }
+
+    // Дескриптор сетки на один сэмплер — материал для этого и нужен; собственный
+    // дескриптор проходу заводить нечего.
+    auto created = eastl::make_unique<Material>(shader_);
+    created->SetDefaultTexture(device.GetDefaultWhiteTexture().view, device.GetDefaultWhiteTexture().sampler);
+    created->InitGpuResources(device.GetDevice(), device.GetPhysicalDevice());
+    // Линейный сэмплер глубины чуть сглаживает силуэт (на пиксель), но nearest ради этого
+    // заводить второй сэмплер не стоит: перекрытие видно и так.
+    created->SetRawTexture(binding->binding, view, device.GetDefaultWhiteTexture().sampler);
+    created->FinalizeDescriptors();
+
+    material_ = eastl::move(created);
+    depth_view_ = view;
 }
 
 void GridPass::Execute(RGExecuteContext& ctx) {
@@ -50,15 +86,23 @@ void GridPass::Execute(RGExecuteContext& ctx) {
     if (!shader)
         return;
 
-    const auto* extent = ctx.cpu_bb->GetAs<VkExtent2D>(RGTag_v<"RenderSize">);
+    const auto* extent = ctx.cpu_bb->GetAs<VkExtent2D>(RGTag_v<"ViewportSize">);
     const auto* camera_cpu = ctx.cpu_bb->GetAs<CameraData>(RGTag_v<"Camera">);
-    TRY_ASSERT(extent && camera_cpu, "RenderSize/Camera missing in CPUBlackboard!");
+    TRY_ASSERT(extent && camera_cpu, "ViewportSize/Camera missing in CPUBlackboard!");
     if (!extent || !camera_cpu)
         return;
 
     // До первой загрузки сцены editor-камеры нет, и в CPU-борде лежит нулевая матрица
     // проекции: инвертировать её нельзя, иначе весь вьюпорт заполнится NaN.
     if (camera_cpu->proj.m[0].x == 0.0f)
+        return;
+
+    const VkImageView depth_view = ctx.GetImageView(depth_);
+    if (depth_view == VK_NULL_HANDLE)
+        return;
+    if (depth_view != depth_view_ || !material_)
+        BindDepth(*device_, depth_view);
+    if (!material_)
         return;
 
     GridCameraGPU camera{};
@@ -74,21 +118,13 @@ void GridPass::Execute(RGExecuteContext& ctx) {
     color_att.load_op = VK_ATTACHMENT_LOAD_OP_LOAD;
     color_att.store_op = VK_ATTACHMENT_STORE_OP_STORE;
 
-    RGDepthStencilAttachment depth_att{};
-    depth_att.handle = depth_;
-    depth_att.depth_load_op = VK_ATTACHMENT_LOAD_OP_LOAD;
-    depth_att.depth_store_op = VK_ATTACHMENT_STORE_OP_STORE;
-
     const VkRect2D render_area{{0, 0}, *extent};
-    ctx.BeginRendering(eastl::span(&color_att, 1), &depth_att, render_area);
+    ctx.BeginRendering(eastl::span(&color_att, 1), nullptr, render_area);
 
     SetViewportScissor(ctx.cmd_buffer, *extent);
-    // Глубину сетка только читает: SV_Depth из шейдера прячет её за геометрией сцены,
-    // но сама она ничего не заслоняет — отладочные линии и picking идут следом и не
-    // должны упираться в плоскость сетки.
-    ApplyRasterState(
-        ctx.cmd_buffer,
-        {.cull_mode = VK_CULL_MODE_NONE, .depth_write = false, .depth_compare = VK_COMPARE_OP_LESS_OR_EQUAL});
+    // Глубина уже проверена в шейдере по `SceneDepth`: сетка за геометрией сцены не рисуется,
+    // но и сама ничего не заслоняет — отладочные линии и picking идут следом.
+    ApplyRasterState(ctx.cmd_buffer, {.cull_mode = VK_CULL_MODE_NONE, .depth_test = false, .depth_write = false});
 
     // Линии полупрозрачные, цвет premultiplied: так альфа-канал буфера сцены остаётся
     // единицей (вьюпорт рисуется этой же текстурой через ImGui).
@@ -107,6 +143,12 @@ void GridPass::Execute(RGExecuteContext& ctx) {
     VkShaderStageFlagBits stages[] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
     VkShaderEXT shaders[] = {shader->vertex_shader, shader->fragment_shader};
     vkCmdBindShadersEXT(ctx.cmd_buffer, 2, stages, shaders);
+
+    constexpr uint32_t kMaterialSet = static_cast<uint32_t>(BindingScope::Material);
+    if (shader->descriptor_set_layouts.size() > kMaterialSet && material_->descriptor_set != VK_NULL_HANDLE) {
+        vkCmdBindDescriptorSets(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader->layout, kMaterialSet, 1,
+                                &material_->descriptor_set, 0, nullptr);
+    }
 
     GridPushConstants pc{.camera = camera_alloc.bda_address,
                          .screen_width = static_cast<float>(extent->width),

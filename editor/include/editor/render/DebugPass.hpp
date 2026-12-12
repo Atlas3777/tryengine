@@ -20,8 +20,9 @@ struct DebugLine {
     float width;
 };
 
-// Линии поверх SceneColor. Шейдер и толщина по умолчанию живут в самом пассе; отдельная
-// линия может задать свою толщину в `DebugLine::width`.
+// Линии поверх готового кадра. Шейдер и толщина по умолчанию живут в самом пассе; отдельная
+// линия может задать свою толщину в `DebugLine::width`. Пасс пишет `ForwardColor`, а значит
+// идёт после апскейла и попадает в кадр в целевом разрешении.
 class DebugPass final : public tryengine::graphics::IRenderPass {
 public:
     explicit DebugPass(tryengine::resources::ResourceHandle<tryengine::graphics::Shader> shader) {
@@ -47,7 +48,6 @@ private:
     eastl::vector<DebugLine> lines_;
 
     tryengine::graphics::RGResourceHandle color_;
-    tryengine::graphics::RGResourceHandle depth_;
 };
 
 }  // namespace tryeditor

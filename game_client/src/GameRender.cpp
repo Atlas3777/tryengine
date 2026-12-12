@@ -21,14 +21,14 @@ GameRender::GameRender(tryengine::graphics::VulkanDevice& device, tryengine::gra
                        tryengine::graphics::VulkanSwapchain& swapchain, tryengine::graphics::FrameSync& frame_sync)
     : rg_(render_graph), swapchain_(swapchain), frame_sync_(frame_sync) {
     rg_.AddNode<tryengine::graphics::TlasPass>(kMainScope);
-    rg_.AddNode<tryengine::graphics::OpaquePass>(kMainScope, true);
+    rg_.AddNode<tryengine::graphics::OpaquePass>(kMainScope);
     // The sky is the background of the scene colour: it goes right after the pass that owns
     // that colour/depth pair, and before the UI overlay.
     rg_.AddNode<tryengine::graphics::SkyPass>(kMainScope);
     rg_.AddNode<tryengine::graphics::TonemapPass>(kMainScope);
     // Everything that writes the scene colour in this scope leaves motion vectors, so the
     // upscaler may keep a history of it.
-    rg_.AddNode<tryengine::graphics::UpscalePass>(kMainScope, true);
+    rg_.AddNode<tryengine::graphics::UpscalePass>(kMainScope);
     // Overlay over the scene colour; BlitPass copies the composited image to the swapchain.
     rg_.AddNode<tryengine::graphics::UiPass>(kMainScope, kMainScope);
     rg_.AddNode<tryengine::graphics::BlitPass>(kMainScope);

@@ -32,6 +32,10 @@ struct DlssExtensions {
 //! драйвера, умеет ли эта карта апскейлить, и держит ответ. Решение «включён ли апскейл» —
 //! это `RenderSettings`, а не здесь: тут только «умеет ли железо».
 //!
+//! Фич внутри сессии столько, сколько временных картинок в процессе (в редакторе — Scene
+//! View и Game View): история кадров живёт в фиче, и общая на два вида пересоздавалась бы
+//! каждый кадр. Номер фичи выбирает вызывающий (`Evaluate`), а не сам класс.
+//!
 //! NGX не потокобезопасен и грузит модель из `libnvidia-ngx-dlss.so.*` рядом с бинарником;
 //! стаб-библиотека (`libnvsdk_ngx.a`) только объявляет API, а работает настоящий код из
 //! драйвера. Если движок собран без SDK (`TRY_DLSS=OFF`), объект живёт и честно отвечает
@@ -83,11 +87,27 @@ public:
     //! Записывает в `cmd` один вызов NGX и возвращает false, когда апскейла не будет:
     //! недоступен, фича не создалась или NGX отказал. Вызывающий обязан иметь запасной путь —
     //! это не ошибка, а ответ.
-    bool Evaluate(VkCommandBuffer cmd, const Frame& frame);
+    //!
+    //! `slot` — владелец фичи. У каждого временного scope своя: NGX держит историю кадров
+    //! внутри фичи, поэтому две живые картинки (Scene View и Game View редактора) в одной
+    //! фиче пересоздавали бы её и сбрасывали историю на каждом кадре.
+    bool Evaluate(uint32_t slot, VkCommandBuffer cmd, const Frame& frame);
 
 private:
-    bool EnsureFeature(VkCommandBuffer cmd, const Frame& frame);
-    void ReleaseFeature();
+    //! Одна фича NGX на слот: своя история и запомненные при создании размеры.
+    struct Feature {
+        void* handle = nullptr;
+        VkExtent2D render{};
+        VkExtent2D target{};
+        UpscaleQuality quality = UpscaleQuality::Quality;
+        UpscalePreset preset = UpscalePreset::Default;
+        //! Первый вызов после создания фичи обязан сбросить историю: в ней кадр другого размера.
+        bool reset = true;
+    };
+
+    bool EnsureFeature(uint32_t slot, VkCommandBuffer cmd, const Frame& frame);
+    static void ReleaseFeature(Feature& feature);
+    void ReleaseFeatures();
 
     VkDevice device_ = VK_NULL_HANDLE;
     bool available_ = false;
@@ -100,14 +120,9 @@ private:
     //! Параметры возможностей NGX. Один объект на всё: по документации его же заполняет
     //! создание фичи, а второй экземпляр от `GetCapabilityParameters` разошёлся бы с первым.
     void* params_ = nullptr;
-    //! `NVSDK_NGX_Handle` фичи Super Resolution; создаётся лениво, на первом кадре.
-    void* feature_ = nullptr;
-    VkExtent2D feature_render_{};
-    VkExtent2D feature_target_{};
-    UpscaleQuality feature_quality_ = UpscaleQuality::Quality;
-    UpscalePreset feature_preset_ = UpscalePreset::Default;
-    //! Первый вызов после создания фичи обязан сбросить историю: в ней кадр другого размера.
-    bool feature_reset_ = true;
+    //! Фичи NGX по слотам: `NVSDK_NGX_Handle` Super Resolution, создаётся лениво, на первом
+    //! кадре. Вектор, а не одна фича: у каждого временного scope своя история.
+    eastl::vector<Feature> features_;
 };
 
 }  // namespace tryengine::graphics

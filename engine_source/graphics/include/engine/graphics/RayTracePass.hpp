@@ -18,8 +18,9 @@ class VulkanDevice;
 //!
 //! It walks the same sorted draw list the opaque pass hands to the TLAS, so a hit's instance
 //! custom index is the slot in that list: per-draw geometry and material records line up
-//! without a second sort. The pass overwrites the raster image, so it runs after every other
-//! writer of `SceneColor` and only when the display setting asks for it.
+//! without a second sort. The pass overwrites the finished image, so it runs after the
+//! upscaler and every overlay writer of `ForwardColor`, and only when the display setting
+//! asks for it.
 class RayTracePass final : public IRenderPass {
 public:
     explicit RayTracePass(ScopeId scope) : scope_(scope) {}

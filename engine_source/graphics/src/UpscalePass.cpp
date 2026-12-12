@@ -27,7 +27,7 @@ void UpscalePass::Collect(CollectContext& ctx) {
 
     // Решение принимается здесь, а не в `Execute`: форма графа зависит от него, а `Setup`
     // идёт после `Collect` и покадровые данные читать не может.
-    ngx_ = temporal_ && TemporalUpscaleActive(ctx.engine);
+    ngx_ = TemporalUpscaleActive(ctx.engine);
 }
 
 void UpscalePass::Setup(RenderGraphBuilder& builder) {
@@ -97,7 +97,7 @@ void UpscalePass::Execute(RGExecuteContext& ctx) {
             frame.jitter_y = camera_motion->jitter_y;
         }
 
-        if (dlss_->Evaluate(ctx.cmd_buffer, frame))
+        if (dlss_->Evaluate(feature_slot_, ctx.cmd_buffer, frame))
             return;
 
         // NGX отказал на живой карте: кадр всё равно нужен, поэтому его собирает билинейка.

@@ -77,7 +77,7 @@ void RayTracePass::Collect(CollectContext& ctx) {
         return;
 
     const auto* camera = ctx.cpu_bb.GetAs<CameraData>(RGTag_v<"Camera">);
-    const auto* extent = ctx.cpu_bb.GetAs<VkExtent2D>(RGTag_v<"RenderSize">);
+    const auto* extent = ctx.cpu_bb.GetAs<VkExtent2D>(RGTag_v<"ViewportSize">);
     if (camera == nullptr || extent == nullptr)
         return;
     // Before the first scene load the blackboard holds a zero projection; inverting it would
@@ -255,7 +255,9 @@ void RayTracePass::BuildTables() {
 }
 
 void RayTracePass::Setup(RenderGraphBuilder& builder) {
-    color_ = builder.Write(RGTag_v<"DisplayColor">, RGUsageHint::ColorAttachment);
+    // The tracer overwrites the finished image, so it runs after the upscaler and lives in
+    // the target resolution: it produces display-referred pixels, not a scene to be upscaled.
+    color_ = builder.Write(RGTag_v<"ForwardColor">, RGUsageHint::ColorAttachment);
 }
 
 void RayTracePass::Execute(RGExecuteContext& ctx) {

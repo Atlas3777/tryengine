@@ -148,8 +148,12 @@ void PickingPass::Setup(tryengine::graphics::RenderGraphBuilder& builder) {
 
     picking_ = builder.CreateTexture("PickingTexture", picking_desc);
     picking_ = builder.Write(picking_, tryengine::graphics::RGUsageHint::ColorAttachment);
-    depth_ = builder.Write(tryengine::graphics::RGTag_v<"SceneDepth">,
-                           tryengine::graphics::RGUsageHint::DepthStencilAttachment);
+    // Глубину picking только читает: его depth-тест отбирает видимые пиксели, а те же
+    // значения обратно писать незачем. Read-only важен и порядку графа: пока пасс числился
+    // писателем `SceneDepth`, сетка (читает глубину уже после апскейла) получала зависимость
+    // от picking и рисовалась поверх отладочных линий и гизмо.
+    depth_ = builder.Read(tryengine::graphics::RGTag_v<"SceneDepth">,
+                          tryengine::graphics::RGUsageHint::DepthStencilReadOnly);
     readback_handle_ =
         builder.Write(tryengine::graphics::RGTag_v<"PickingReadback">, tryengine::graphics::RGUsageHint::TransferDst);
 
@@ -212,7 +216,8 @@ void PickingPass::Execute(tryengine::graphics::RGExecuteContext& ctx) {
     tryengine::graphics::RGDepthStencilAttachment depth_att{};
     depth_att.handle = depth_;
     depth_att.depth_load_op = VK_ATTACHMENT_LOAD_OP_LOAD;
-    depth_att.depth_store_op = VK_ATTACHMENT_STORE_OP_STORE;
+    // Read-only layout: писать в глубину нельзя, значит и store нет.
+    depth_att.depth_store_op = VK_ATTACHMENT_STORE_OP_NONE;
 
     const VkRect2D render_area{{0, 0}, *extent};
     ctx.BeginRendering(eastl::span(&color_att, 1), &depth_att, render_area);
@@ -229,7 +234,7 @@ void PickingPass::Execute(tryengine::graphics::RGExecuteContext& ctx) {
     vkCmdSetVertexInputEXT(ctx.cmd_buffer, 0, nullptr, 0, nullptr);
 
     vkCmdSetDepthTestEnableEXT(ctx.cmd_buffer, VK_TRUE);
-    vkCmdSetDepthWriteEnableEXT(ctx.cmd_buffer, VK_TRUE);
+    vkCmdSetDepthWriteEnableEXT(ctx.cmd_buffer, VK_FALSE);
     vkCmdSetDepthCompareOpEXT(ctx.cmd_buffer, VK_COMPARE_OP_LESS_OR_EQUAL);
     vkCmdSetDepthBiasEnableEXT(ctx.cmd_buffer, VK_FALSE);
     vkCmdSetStencilTestEnableEXT(ctx.cmd_buffer, VK_FALSE);

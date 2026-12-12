@@ -63,15 +63,16 @@ void DebugPass::Collect(CollectContext& ctx) {
 }
 
 void DebugPass::Setup(RenderGraphBuilder& builder) {
-    color_ = builder.Write(RGTag_v<"DisplayColor">, RGUsageHint::ColorAttachment);
-    depth_ = builder.Write(RGTag_v<"SceneDepth">, RGUsageHint::DepthStencilAttachment);
+    // Overlay of the finished image: it runs after the upscaler, so it lives in the target
+    // resolution and needs neither the scene depth nor a temporal history.
+    color_ = builder.Write(RGTag_v<"ForwardColor">, RGUsageHint::ColorAttachment);
 }
 
 void DebugPass::Execute(RGExecuteContext& ctx) {
     if (lines_.empty())
         return;
 
-    const auto* extent = ctx.cpu_bb->GetAs<VkExtent2D>(RGTag_v<"RenderSize">);
+    const auto* extent = ctx.cpu_bb->GetAs<VkExtent2D>(RGTag_v<"ViewportSize">);
     const auto* camera_cpu = ctx.cpu_bb->GetAs<CameraData>(RGTag_v<"Camera">);
     TRY_ASSERT(extent && camera_cpu, "RenderSize/Camera missing in CPUBlackboard!");
 
@@ -84,19 +85,13 @@ void DebugPass::Execute(RGExecuteContext& ctx) {
     color_att.load_op = VK_ATTACHMENT_LOAD_OP_LOAD;
     color_att.store_op = VK_ATTACHMENT_STORE_OP_STORE;
 
-    RGDepthStencilAttachment depth_att{};
-    depth_att.handle = depth_;
-    depth_att.depth_load_op = VK_ATTACHMENT_LOAD_OP_LOAD;
-    depth_att.depth_store_op = VK_ATTACHMENT_STORE_OP_STORE;
-
     const VkRect2D render_area{{0, 0}, *extent};
-    ctx.BeginRendering(eastl::span(&color_att, 1), &depth_att, render_area);
+    ctx.BeginRendering(eastl::span(&color_att, 1), nullptr, render_area);
 
     SetViewportScissor(ctx.cmd_buffer, *extent);
-    // Отладочные линии рисуются поверх геометрии: сравнение Always и без записи глубины.
-    // Иначе скелет и коллайдеры прячутся внутри меша, хотя нужны именно как оверлей.
-    ApplyRasterState(ctx.cmd_buffer,
-                     {.cull_mode = VK_CULL_MODE_NONE, .depth_write = false, .depth_compare = VK_COMPARE_OP_ALWAYS});
+    // Отладочные линии рисуются поверх изображения: без depth-теста (он и не нужен —
+    // скелет и коллайдеры должны читаться сквозь меш).
+    ApplyRasterState(ctx.cmd_buffer, {.cull_mode = VK_CULL_MODE_NONE, .depth_test = false, .depth_write = false});
 
     Shader* shader = shader_.Get();
     VkShaderStageFlagBits stages[] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};

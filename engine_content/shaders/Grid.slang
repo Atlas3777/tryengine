@@ -6,10 +6,10 @@
 // минорная клетка выбирается по LOD, линии антиалиасятся footprint'ом пикселя, а
 // непрозрачность гаснет с расстоянием от камеры по плоскости.
 //
-// Глубина точки пересечения уходит в SV_Depth: геометрия, отрисованная раньше обычным
-// opaque-проходом, перекрывает сетку тем же depth-тестом. discard не используется:
-// устройство не включает shaderDemoteToHelperInvocation, а пиксель без попадания и так
-// отдаёт нулевую альфу.
+// Сетка рисуется поверх готового кадра (после апскейла), поэтому depth-аттачмента у неё нет:
+// глубина точки пересечения сравнивается с `SceneDepth` сцены, которую шейдер читает как
+// текстуру. discard не используется: устройство не включает shaderDemoteToHelperInvocation,
+// а пиксель без попадания и так отдаёт нулевую альфу.
 
 // Fullscreen editor grid, not a mesh material.
 public static const uint MESH_ATTRIBUTES = 0xFFFFFFFEu;
@@ -36,6 +36,11 @@ struct GridPushConstants
 
 [vk::push_constant] GridPushConstants pc;
 
+// Глубина сцены в разрешении рендера: сетка живёт в целевом разрешении, поэтому
+// перекрытие проверяется выборкой по нормированным координатам, а не depth-тестом.
+[[vk::binding(1, 1)]]
+Sampler2D depth_map;
+
 struct VSOutput
 {
     float4 position : SV_Position;
@@ -44,7 +49,6 @@ struct VSOutput
 struct FSOutput
 {
     float4 color : SV_Target;
-    float  depth : SV_Depth;
 };
 
 // Цвета линий: тонкие и толстые отличаются и цветом, и непрозрачностью — толстый уровень
@@ -163,10 +167,15 @@ FSOutput fsMain(float4 position : SV_Position)
     color = AXIS_Y_COLOR * axisY + color * (1.0f - axisY);
     alpha = axisY + alpha * (1.0f - axisY);
 
-    // Пиксель без пересечения с плоскостью или за пределами near/far не рисуется. Альфа 0
-    // не меняет цвет сцены, а глубина 1.0 гарантированно проходит depth-тест.
-    bool visible = hitsPlane && depth >= 0.0f && depth <= 1.0f;
+    // Перекрытие геометрией сцены: глубина нарисована в разрешении рендера, но нормированные
+    // координаты у неё те же, что у целевого пикселя. Допуск — два шага глубины этого
+    // пикселя: глубина сцены приходит из меньшего разрешения и сдвинута джиттером DLSS,
+    // поэтому на горизонте точное сравнение мигает линиями.
+    float sceneDepth = depth_map.Sample(position.xy / pc.screenSize).r;
+    float depth_step = max(2.0f * fwidth(depth), 4.0e-4f);
+    // Пиксель без пересечения с плоскостью, за пределами near/far или за геометрией не
+    // рисуется. Альфа 0 не меняет цвет сцены.
+    bool visible = hitsPlane && depth >= 0.0f && depth <= 1.0f && depth <= sceneDepth + depth_step;
     output.color = visible ? float4(color, alpha) : float4(0.0f, 0.0f, 0.0f, 0.0f);
-    output.depth = visible ? depth : 1.0f;
     return output;
 }
