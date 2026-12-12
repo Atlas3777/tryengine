@@ -230,12 +230,8 @@ void ScriptSystem::StartCompile(CompileMode mode, eastl::string before_hook_erro
         auto compile = [&]() {
             auto result = CompileMainScript(state->path, use_module_cache, file_access, state->timing);
             state->timing.wall_ms = ElapsedMs(state->requested_at, std::chrono::steady_clock::now());
-            {
-                std::lock_guard lock(state->mutex);
-                state->result.emplace(eastl::move(result));
-                state->done = true;
-            }
-            state->cv.notify_all();
+            std::lock_guard lock(state->mutex);
+            state->result.emplace(eastl::move(result));
         };
 
         if (background) {
@@ -244,6 +240,17 @@ void ScriptSystem::StartCompile(CompileMode mode, eastl::string before_hook_erro
         } else {
             compile();
         }
+        // `done` must be published only after the worker scope is gone: the environment
+        // binding and the reuse caches are the worker's, and the host that wakes up here may
+        // destroy the context and the module group immediately. Signalling from inside the
+        // scope let the destructor free the generation while the compiler still held its
+        // caches — a heap corruption that surfaced as "free(): chunks in smallbin corrupted"
+        // when the host shut down during a background compile.
+        {
+            std::lock_guard lock(state->mutex);
+            state->done = true;
+        }
+        state->cv.notify_all();
     };
 
     LogInfo(LogCategory::Script, "Script '{}': {}", state->path.c_str(),
