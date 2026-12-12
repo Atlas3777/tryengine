@@ -45,7 +45,9 @@ def public MakeWorld(local : Transform) : WorldTransform {
 //! local value; the next pass composes the hierarchy.
 def public ApplyEntityTransform(eid : EntityId; transform : Transform) {
     EcsSet(eid, transform)
-    EcsSet(eid, MakeWorld(transform))
+    let world = MakeWorld(transform)
+    EcsSet(eid, world)
+    EcsSet(eid, PrevWorldTransform(position = world.position, rotation = world.rotation, scale = world.scale))
 }
 
 //! Same, from the three values a creation site usually has at hand.
@@ -87,8 +89,11 @@ def private ComposeFrames(var stack : array<Frame>) {
                 *unsafe(reinterpret<WorldTransform?>(world_ptr)) = world
             } else {
                 // A scene stores the authored transform only: the derived one is added here,
-                // on the first pass after the entities exist.
+                // on the first pass after the entities exist. The previous pose starts equal
+                // to it, so the first interpolation has something to blend from.
                 EcsSet(frame.eid, world)
+                EcsSet(frame.eid, PrevWorldTransform(position = world.position, rotation = world.rotation,
+                                                     scale = world.scale))
             }
         }
         ChildrenInto(frame.eid, children)

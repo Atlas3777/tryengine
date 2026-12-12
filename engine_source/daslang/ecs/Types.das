@@ -91,6 +91,18 @@ struct WorldTransform {
     scale    : float3 = float3(1.0f, 1.0f, 1.0f)
 }
 
+// The world transform of the previous logical frame, kept only to blend towards it: the
+// simulation runs at a fixed 60 Hz while the display runs at whatever the monitor has, and a
+// transform pass that lands on a new pose in one frame makes 500 fps look like 60. Written by
+// `TransformSystem` on every new world transform and by the interpolation pass, never by
+// content: derived data like `WorldTransform`, so hidden and transient.
+[Component(hidden, transient)]
+struct PrevWorldTransform {
+    position : float3 = float3(0.0f, 0.0f, 0.0f)
+    rotation : float4 = float4(0.0f, 0.0f, 0.0f, 1.0f)
+    scale    : float3 = float3(1.0f, 1.0f, 1.0f)
+}
+
 // Free-form name of an entity. Not a gameplay component: the editor and the tools show it in
 // the Hierarchy and the Inspector, and it survives a scene save because it is authored data.
 [Component]

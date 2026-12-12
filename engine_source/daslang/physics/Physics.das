@@ -125,6 +125,13 @@ def public EndFixedFrame() {
     EndFixedFrame(g_fixed_clock)
 }
 
+//! How far the renderer is into the next step, `0..1`: the fraction of `kFixedStep` left in the
+//! accumulator. This is the blend factor of the render interpolation pass — rendering the
+//! current pose (alpha `1`) would put the whole step into one display frame.
+def public FixedAlpha() : float {
+    return g_fixed_clock.alpha
+}
+
 //! Resets the physics fixed clock and attaches the physics clock if the engine root exists.
 def public ResetFixedClock() {
     EnsurePhysicsClock()

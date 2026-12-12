@@ -21,6 +21,7 @@ require tryengine/render/Model
 require tryengine/world/Scene
 require tryengine/core/Profiling
 require tryengine/core/Time
+require tryengine/ecs/Interpolation
 require tryengine/ecs/TransformSystem
 require tryengine/ui/Ui
 require tryengine/ecs/Types
@@ -149,7 +150,9 @@ def EditorUpdate(){
         Ui::Begin()
         Ui::End()
         // Edit mode has no player loop, but the editor camera and gizmos still move the world:
-        // this loop owns the one pass before render, not EngineUpdate.
+        // this loop owns the one pass before render, not EngineUpdate. Nothing simulates here,
+        // so the interpolation pass draws the current pose (`alpha = 1`) instead of blending.
         UpdateWorldTransforms()
+        UpdateRenderTransforms(1.0f)
     }
 }
