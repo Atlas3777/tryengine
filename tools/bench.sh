@@ -12,10 +12,16 @@
 #   tools/bench.sh --repeats 3 --save       # 3 runs, keep the median as the baseline
 #   tools/bench.sh --sweep lights=0,10,24   # one run per value of one knob
 #   tools/bench.sh --sweep shadows=false,true
+#   tools/bench.sh --upscaler dlss-quality      # scene at 1280x720, NVIDIA DLSS up to the target
+#   tools/bench.sh --upscaler performance        # same, bilinear composite (no model)
+#   tools/bench.sh --upscaler dlss-quality --dlss-preset convolutional   # cheaper model
+#   tools/bench.sh --exposure 2.0                # tonemap exposure (default 1.0)
 #   tools/bench.sh --fullscreen --size 1920x1080
 #   tools/bench.sh --offscreen              # the frame cost without the compositor
 #   tools/bench.sh --frames 1200            # fixed mode: identical work, not a player's speed
 #   tools/bench.sh --offscreen --video logs/bench.mp4   # 60 fps clip of the scene
+#   tools/bench.sh --shot logs/frame.ppm    # the last measured frame, lossless, no encoder
+#   tools/bench.sh --shot logs/frame.ppm --upscaler dlss-quality --camera fixed
 #
 # What a run is: the `bench` app compiles `tools/bench/EntryPoint.das` from disk (systems are
 # configured exactly as in game_client) and builds one scene out of the committed primitive
@@ -35,11 +41,14 @@
 # does not block, so the loop can outrun the monitor. `--offscreen` renders into its own image
 # without a swapchain and measures the work itself.
 #
-# Output: mean fps, 1% and 0.1% low, frame percentiles, where the frame goes, and the hottest
-# scopes per run. The full report of one run is `tools/prof-report.sh <capture>`; the capture
+# Output: mean fps, 1% and 0.1% low, frame percentiles, where the frame goes, what the frame
+# drew (draw calls, triangles, descriptor writes), and the hottest scopes per run. The full report of one run is `tools/prof-report.sh <capture>`; the capture
 # path is printed at the end. `--video` writes the measured frames (BGRA8, straight from the GPU)
 # into a fifo that ffmpeg turns into an mp4 — recording adds a PCIe readback and the encoder's CPU
-# time, so take the numbers from a run without it.
+# time, so take the numbers from a run without it. `--shot` writes the same readback as a PPM of
+# the last measured frame: no encoder, so the file is what the GPU produced and nothing else. An
+# mp4 is for watching, a PPM is for measuring — even a lossy codec rounds the edges it is asked to
+# judge.
 #
 # The GPU matters: inside an agent sandbox there is no /dev/dri and Vulkan falls back to
 # llvmpipe, so numbers from a sandbox are a smoke test, not a measurement. Run it on the
@@ -63,6 +72,7 @@ show_window=1
 fullscreen=0
 offscreen=0
 video=""
+shot=""
 size="${TRY_BENCH_SIZE:-1280x720}"
 camera="${TRY_BENCH_CAMERA:-orbit}"
 steps="${TRY_BENCH_STEPS:-1}"
@@ -75,6 +85,9 @@ shadows=""
 sweep=""
 present_note=""
 scene_note=""
+upscaler=""
+preset=""
+exposure=""
 
 usage() {
     sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2
@@ -98,6 +111,9 @@ while [[ $# -gt 0 ]]; do
         --camera) camera="${2:?}"; shift ;;
         --sun) sun="${2:?}"; shift ;;
         --shadows) shadows="${2:?}"; shift ;;
+        --upscaler) upscaler="${2:?}"; shift ;;
+        --dlss-preset) preset="${2:?}"; shift ;;
+        --exposure) exposure="${2:?}"; shift ;;
         --sweep) sweep="${2:?}"; shift ;;
         --save) save_baseline=1 ;;
         --no-build) do_build=0 ;;
@@ -106,12 +122,19 @@ while [[ $# -gt 0 ]]; do
         --fullscreen) fullscreen=1 ;;
         --offscreen) offscreen=1 ;;
         --video) video="${2:?}"; shift ;;
+        --shot) shot="${2:?}"; shift ;;
         -*) die "unknown option: $1 (try --help)" ;;
         *) die "unexpected argument: $1 (the scene is fixed; use --sweep for variants)" ;;
     esac
     shift
 done
 
+# Кадр-дамп: PNG-подобный PPM прямо из выгрузки, без кодировщика. Это единственный честный
+# способ сравнивать качество картинки — компрессор сглаживает края сам.
+if [[ -n "$shot" ]]; then
+    [[ "$repeats" == 1 ]] || die "--shot takes --repeats 1, got $repeats"
+    offscreen=1
+fi
 # Видео снимает один прогон: клип склеенный из разных сцен и повторов ничего не показывает.
 if [[ -n "$video" ]]; then
     [[ -z "$sweep" ]] || die "--video cannot be combined with --sweep"
@@ -158,6 +181,21 @@ fi
 sdk_root="$(cd -- "$(dirname -- "$DASLANG")/.." && pwd)"
 export LD_LIBRARY_PATH="$sdk_root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
+# Апскейл — режим рендера, а не аргумент сцены: приложение читает его из окружения.
+if [[ -n "$upscaler" ]]; then
+    export TRY_UPSCALER="$upscaler"
+fi
+
+# Модель DLSS — такая же часть режима рендера: у трансформера и свёрточной модели цена
+# кадра отличается вдвое, поэтому «dlss медленнее натива» почти всегда означает пресет.
+if [[ -n "$preset" ]]; then
+    export TRY_DLSS_PRESET="$preset"
+fi
+
+if [[ -n "$exposure" ]]; then
+    export TRY_BENCH_EXPOSURE="$exposure"
+fi
+
 # Two hard stops, both safety nets rather than measurements: the frame limit counts frames of the
 # capture (so loading frames cannot eat it) and the timeout catches a scene that never builds. In
 # real time the window is wall clock, so the frame limit is off and only the timeout remains.
@@ -186,14 +224,26 @@ if [[ -n "$video" ]]; then
     video_out="$video"
     video_fifo="$runs_dir/video.fifo"
     mkfifo "$video_fifo"
+    # `.mkv` is the lossless path (FFV1, RGB): the codec reads for the eye and the codec to
+    # measure image quality need different settings, and a 4:2:0 mpeg4 at crf 20 blurs an edge
+    # by itself — never judge sharpness from it.
     video_codec=libx264
-    if ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libx264'; then
-        video_codec=mpeg4
-        log "ffmpeg has no libx264 here, encoding $video_out with mpeg4"
-    fi
+    video_args=(-preset veryfast -crf 20 -pix_fmt yuv420p)
+    case "$video_out" in
+        *.mkv | *.nut)
+            video_codec=ffv1
+            video_args=(-pix_fmt bgr0)
+            ;;
+        *)
+            if ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libx264'; then
+                video_codec=mpeg4
+                log "ffmpeg has no libx264 here, encoding $video_out with mpeg4 (use .mkv for lossless)"
+            fi
+            ;;
+    esac
     ffmpeg -nostdin -hide_banner -loglevel error -y \
         -f rawvideo -pix_fmt bgra -s "$size" -r 60 -i "$video_fifo" \
-        -c:v "$video_codec" -preset veryfast -crf 20 -pix_fmt yuv420p "$video_out" &
+        -c:v "$video_codec" "${video_args[@]}" "$video_out" &
     video_pid=$!
 fi
 summary="$runs_dir/summary.tsv"
@@ -223,6 +273,7 @@ run_once() {
     # Без TRY_BENCH_FRAMES сцена идёт в реальном времени.
     [[ -n "$frames" ]] && env_args+=("TRY_BENCH_FRAMES=$frames" "TRY_BENCH_WARMUP=$warmup")
     [[ -n "$video_fifo" ]] && env_args+=("TRY_BENCH_VIDEO=$video_fifo")
+    [[ -n "$shot" ]] && env_args+=("TRY_BENCH_SCREENSHOT=$shot")
     [[ -n "$spawn" ]] && env_args+=("TRY_BENCH_SPAWN=$spawn")
     [[ -n "$bodies" ]] && env_args+=("TRY_BENCH_BODIES=$bodies")
     [[ -n "$basin" ]] && env_args+=("TRY_BENCH_BASIN=$basin")
@@ -269,7 +320,7 @@ run_once() {
     [[ -n "$capture" ]] || die "no capture written by '$label' (app log: $(rel "$app_log"))"
 
     # Только строки отчёта: инструмент пишет в stdout и строки журнала.
-    "$ROOT/tools/prof-report.sh" --tsv "$capture" 2>/dev/null | grep -E '^(run|zone)' >"$prefix.tsv" ||
+    "$ROOT/tools/prof-report.sh" --tsv "$capture" 2>/dev/null | grep -E '^(run|zone|counter)' >"$prefix.tsv" ||
         die "report failed for $capture"
     [[ -s "$prefix.tsv" ]] || die "empty report for $capture"
     printf '%s\n' "$capture" >"$prefix.capture"
@@ -326,8 +377,9 @@ if [[ -n "$frames" ]]; then
     printf 'settings    %s frames (fixed mode: %s step(s) each) + %s warmup, %s%s, camera %s' \
         "$frames" "$steps" "$warmup" "$size" "$( (( fullscreen )) && printf ', fullscreen' )" "$camera"
 else
-    printf 'settings    %s s of wall clock + %s s warmup, %s%s, camera %s' \
-        "$seconds" "$warmup_s" "$size" "$( (( fullscreen )) && printf ', fullscreen' )" "$camera"
+    printf 'settings    %s s of wall clock + %s s warmup, %s%s, camera %s%s' \
+        "$seconds" "$warmup_s" "$size" "$( (( fullscreen )) && printf ', fullscreen' )" "$camera" \
+        "$( [[ -n "$upscaler" ]] && printf ', upscaler %s' "$upscaler" )$( [[ -n "$preset" ]] && printf ', dlss preset %s' "$preset" )$( [[ -n "$exposure" ]] && printf ', exposure %s' "$exposure" )"
 fi
 printf '\n'
 if (( offscreen )); then
@@ -372,19 +424,26 @@ if (( $(wc -l <"$summary") > 1 )); then
 fi
 
 # --- where the frame goes ------------------------------------------------------------------
-# Two questions, two tables. The first one is a partition: the direct children of the frame root
-# add up to the frame (plus the time the loop spends outside any phase), so it says *what* the
-# frame is spent on and the column can be checked by eye. The second one is a ranking by self
-# time: it says which function to open, and its percentages overlap on purpose (a nested scope
-# is inside its parent). The depths come from the events, not from the zone table: a zone called
-# at two levels reports the level of its last registration there, which is how the partition used
-# to add up to 128%.
+# Four questions, four tables, each with its own section line and a blank line before it: they
+# share the column layout, and without the break the old header of one read as the last row of
+# another.
+#   * CPU phases is a partition: the direct children of the frame root add up to the frame (plus
+#     the time the loop spends outside any phase), so it says *what* the frame is spent on.
+#   * GPU passes are their own clock: the sum is GPU work, not the frame, and on a vblank-locked
+#     frame the gap between it and the frame time is the GPU waiting.
+#   * Counts are work, not time: how many draws, triangles and descriptor sets the frame asked
+#     for, which a time table cannot show.
+#   * Hottest self time is a ranking: it says which function to open, and its percentages
+#     overlap on purpose (a nested scope is inside its parent). The depths come from the events,
+#     not from the zone table: a zone called at two levels reports the level of its last
+#     registration there, which is how the partition used to add up to 128%.
 printf '\n%s\n' "== where the frame goes =="
 while IFS=$'\t' read -r label _frames mean _fps _low1 _low01 p95 _p99 _max _run_s _all_s tsv _capture scene_note; do
     frame="$(awk -F'\t' '$1 == "run" { print $7 }' "$tsv")"
-    printf '%s\n' "-- $label (frame mean $frame ms)"
+    printf '\n%s\n' "-- $label (frame mean $frame ms)"
     [[ -n "$scene_note" ]] && printf '   scene: %s\n' "$scene_note"
-    printf '  %-26s %9s %9s %9s\n' "phase (child of root)" "total ms" "% frame" "self ms"
+    printf '\n  %s\n' "CPU phases, children of the frame root: they add up to the frame"
+    printf '  %-26s %9s %9s %9s\n' "phase" "total ms" "% frame" "self ms"
     awk -F'\t' -v frame="$frame" '
         $1 == "zone" && $3 == "cpu" && $4 == 1 {
             n += 1; name[n] = $2; total[n] = $6; self[n] = $5; covered += $6
@@ -403,17 +462,22 @@ while IFS=$'\t' read -r label _frames mean _fps _low1 _low01 p95 _p99 _max _run_
             printf "  %-26s %9.3f %8.1f%%\n", "sum of phases", covered, 100.0 * covered / frame
             printf "  %-26s %9.3f %8.1f%%\n", "outside the phases", frame - covered, 100.0 * (frame - covered) / frame
         }' "$tsv"
-    # GPU timestamps are their own clock: they do not add up with the CPU column above, and on a
-    # vblank-locked frame the sum is far below the frame time — that gap is the GPU waiting.
-    printf '  %-26s %9s %9s\n' "gpu pass" "gpu ms" "% frame"
+    printf '\n  %s\n' "GPU passes, their own clock: the sum is GPU work, not the frame time"
+    printf '  %-26s %9s %9s\n' "pass" "gpu ms" "% frame"
     awk -F'\t' -v frame="$frame" '
         $1 == "zone" && $3 == "gpu" {
             printf "  %-26s %9.3f %8.1f%%\n", $2, $6, 100.0 * $6 / frame
             busy += $6
         }
         END { printf "  %-26s %9.3f %8.1f%%\n", "gpu busy (sum of passes)", busy, 100.0 * busy / frame }' "$tsv"
+    if grep -q '^counter' "$tsv"; then
+        printf '\n  %s\n' "counts per frame, work and not time: draws, triangles, descriptor sets"
+        printf '  %-26s %9s %9s\n' "counter" "mean" "max"
+        awk -F'\t' '$1 == "counter" { printf "  %-26s %9.0f %9.0f\n", $2, $3, $4 }' "$tsv"
+    fi
     # Self time is where the work actually sits; the root is left out (it is the line above).
-    printf '  %-26s %9s %9s %9s\n' "hottest self time" "self ms" "% frame" "total ms"
+    printf '\n  %s\n' "hottest self time, children subtracted: which function to open"
+    printf '  %-26s %9s %9s %9s\n' "scope" "self ms" "% frame" "total ms"
     awk -F'\t' '$1 == "zone" && $3 == "cpu" && $4 > 0 { printf "%s\t%.4f\t%.1f\t%.4f\n", $2, $5, $7, $6 }' "$tsv" |
         sort -k2 -nr | head -6 |
         while IFS=$'\t' read -r name self share total; do

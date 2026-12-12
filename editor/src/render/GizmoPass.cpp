@@ -622,14 +622,14 @@ void GizmoPass::Collect(CollectContext& ctx) {
 }
 
 void GizmoPass::Setup(RenderGraphBuilder& builder) {
-    color_ = builder.Write(RGTag_v<"SceneColor">, RGUsageHint::ColorAttachment);
+    color_ = builder.Write(RGTag_v<"DisplayColor">, RGUsageHint::ColorAttachment);
 }
 
 void GizmoPass::Execute(RGExecuteContext& ctx) {
     if (!state_.visible || state_.size <= 0.0f)
         return;
 
-    const auto* extent = ctx.cpu_bb->GetAs<VkExtent2D>(RGTag_v<"ViewportSize">);
+    const auto* extent = ctx.cpu_bb->GetAs<VkExtent2D>(RGTag_v<"RenderSize">);
     const auto* camera_cpu = ctx.cpu_bb->GetAs<CameraData>(RGTag_v<"Camera">);
     if (!extent || !camera_cpu)
         return;

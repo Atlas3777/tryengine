@@ -48,6 +48,8 @@ def public ApplyEntityTransform(eid : EntityId; transform : Transform) {
     let world = MakeWorld(transform)
     EcsSet(eid, world)
     EcsSet(eid, PrevWorldTransform(position = world.position, rotation = world.rotation, scale = world.scale))
+    EcsSet(eid, PrevRenderTransform(position = world.position, rotation = world.rotation, scale = world.scale))
+    EcsSet(eid, LastDrawnTransform(position = world.position, rotation = world.rotation, scale = world.scale))
 }
 
 //! Same, from the three values a creation site usually has at hand.
@@ -94,6 +96,10 @@ def private ComposeFrames(var stack : array<Frame>) {
                 EcsSet(frame.eid, world)
                 EcsSet(frame.eid, PrevWorldTransform(position = world.position, rotation = world.rotation,
                                                      scale = world.scale))
+                EcsSet(frame.eid, PrevRenderTransform(position = world.position, rotation = world.rotation,
+                                                      scale = world.scale))
+                EcsSet(frame.eid, LastDrawnTransform(position = world.position, rotation = world.rotation,
+                                                     scale = world.scale))
             }
         }
         ChildrenInto(frame.eid, children)
@@ -103,9 +109,11 @@ def private ComposeFrames(var stack : array<Frame>) {
     }
 }
 
-//! Recomputes `WorldTransform` for every entity with a local Transform. Runs once per frame
-//! after game/editor logic and before rendering. Each tree is walked from its root exactly
-//! once: a node whose parent has a transform is reached through that parent.
+//! Recomputes `WorldTransform` for every entity with a local Transform. A simulation calls it
+//! at the start of the frame and once after every fixed tick, so the rendered pose never keeps
+//! the blend of the previous frame; an editor without a simulation calls it once per frame.
+//! Each tree is walked from its root exactly once: a node whose parent has a transform is
+//! reached through that parent.
 [export, profile]
 def UpdateWorldTransforms() {
     // Roots are collected inside the query and walked after it: adding the missing
@@ -136,6 +144,23 @@ def UpdateWorldTransforms() {
         stack |> push(Frame(eid = root, parent = WorldTransform(), has_parent = false, depth = 0))
     }
     ComposeFrames(stack)
+}
+
+//! Remembers the composed pose of the step that is about to end as the previous one. A fixed
+//! tick calls it before the tick moves anything, while `WorldTransform` still holds the pose of
+//! the step before: both endpoints of the render interpolation are then poses of the logical
+//! grid, a step apart.
+//!
+//! Called on every frame instead (from the render pass), the previous pose collapses onto the
+//! current one on every frame without a tick, and the interpolation turns into a stall plus a
+//! jump. `Interpolation` documents the whole order.
+[profile]
+def SnapshotPrevWorldTransforms() {
+    query() $(eid : EntityId; world : WorldTransform; prev : PrevWorldTransform) {
+        prev.position = world.position
+        prev.rotation = world.rotation
+        prev.scale = world.scale
+    }
 }
 
 //! Composes the world transform of one subtree, using the parent's already composed world

@@ -18,9 +18,18 @@ public static const uint MESH_ATTRIBUTES = 0xFFFFFFFEu;
 struct SkyCamera
 {
     float4x4 view;
+    // Projection with this frame's sub-pixel jitter: the ray direction comes from its inverse,
+    // so the background moves with the geometry instead of sitting still under it.
     float4x4 proj;
     float4x4 viewInverse;
     float4x4 projInverse;
+    // The same projection without the jitter, for the motion vector: NGX adds the jitter back
+    // itself, so a vector that already contains it is counted twice.
+    float4x4 viewProj;
+    // Projection of the previous frame, for the sky's own motion vectors. The sky is the
+    // background of the same colour target the upscaler reads, and without a vector of its
+    // own it would stay where it was while the camera turns.
+    float4x4 prevViewProj;
     float3   position;
     float    _pad;
 };
@@ -42,8 +51,10 @@ struct VSOutput
 
 struct FSOutput
 {
-    float4 color : SV_Target;
-    float  depth : SV_Depth;
+    float4 color  : SV_Target0;
+    // Previous minus current clip position of the same direction, in NDC (see screenMotion).
+    float2 motion : SV_Target1;
+    float  depth  : SV_Depth;
 };
 
 // The gradient constants and the sun disc come from engine.sky: the standard material takes
@@ -83,6 +94,11 @@ FSOutput fsMain(float4 position : SV_Position)
     }
 
     output.color = float4(sky, 1.0f);
+    // A point at infinity: w = 0 drops the camera translation out and leaves only rotation,
+    // which is the whole motion of the sky.
+    float4 directionH = float4(direction, 0.0);
+    float4 curClip = mul(directionH, pc.camera->viewProj);
+    output.motion = screenMotion(curClip, mul(directionH, pc.camera->prevViewProj));
     // The far depth: fragments where geometry was drawn are behind their own depth and are
     // rejected by the depth test, so the sky never paints over an object.
     output.depth = 1.0f;

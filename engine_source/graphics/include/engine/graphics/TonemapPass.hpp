@@ -1,0 +1,58 @@
+#pragma once
+
+#include <EASTL/unique_ptr.h>
+
+#include "engine/graphics/RenderCommon.hpp"
+#include "engine/graphics/rg/IRenderPass.hpp"
+#include "engine/graphics/rg/RenderGraph.hpp"
+#include "engine/resources/ResourceHandle.hpp"
+
+namespace tryengine::graphics {
+
+struct Material;
+struct Shader;
+class VulkanDevice;
+
+//! HDR -> display: the only place where linear radiance leaves the scene target.
+//!
+//! The scene is drawn into `R16G16B16A16_SFLOAT` and keeps values above one, so a sunlit
+//! highlight is still a highlight when it reaches this pass instead of a flat 255. Here it is
+//! scaled by the scene exposure, pushed through a filmic curve and encoded to sRGB into an
+//! 8-bit target — the form a monitor shows and the form a temporal upscaler was trained on.
+//!
+//! Overlays (grid, gizmo, debug lines) draw into the display target after this pass, so their
+//! authored colours are not curved and the editor viewport keeps the colours it always had.
+//! Both scopes run the pass, which is what keeps the viewport and the game on one picture.
+class TonemapPass final : public IRenderPass {
+public:
+    //! Asset guid of engine_content/shaders/Tonemap.slang (see its .meta).
+    static constexpr uint64_t kTonemapShaderGuid = 1253078596692855494ULL;
+
+    TonemapPass() = default;
+    ~TonemapPass() override;
+
+    [[nodiscard]] const char* Name() const override {
+        return "Tonemap";
+    }
+
+    void Collect(CollectContext& ctx) override;
+    void Setup(RenderGraphBuilder& builder) override;
+    void Execute(RGExecuteContext& ctx) override;
+
+private:
+    //! Материал на шейдер тональной компрессии: он же держит дескриптор входной картинки.
+    //! Пересобирается, когда граф пересоздал `SceneColor` (ресайз, смена апскейла).
+    void BindSource(VulkanDevice& device, VkImageView view);
+
+    resources::ResourceHandle<Shader> shader_;
+    bool load_requested_ = false;
+    VulkanDevice* device_ = nullptr;
+    eastl::unique_ptr<Material> material_;
+    VkImageView source_view_ = VK_NULL_HANDLE;
+    float exposure_ = 1.0f;
+
+    RGResourceHandle color_;
+    RGResourceHandle display_;
+};
+
+}  // namespace tryengine::graphics

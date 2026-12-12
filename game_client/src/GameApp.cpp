@@ -9,8 +9,10 @@
 #include "engine/core/LogFileSink.hpp"
 #include "engine/core/Profiler.hpp"
 #include "engine/core/ScriptSystem.hpp"
+#include "engine/graphics/Dlss.hpp"
 #include "engine/graphics/ProceduralMesh.hpp"
 #include "engine/graphics/RayTracing.hpp"
+#include "engine/graphics/RenderFeatures.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/UiSystem.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
@@ -63,6 +65,11 @@ void GameApp::Init() {
     // Runtime-generated geometry (editor shapes, cables, later terrain chunks) owns its meshes.
     engine_->RegisterSystem<tryengine::graphics::ProceduralMeshCache>(*vulkan_device_);
     engine_->RegisterSystem<tryengine::graphics::RenderSettings>();
+    // DLSS и потолок MSAA спрашиваются у устройства один раз, до компиляции скриптов: меню
+    // читает готовый ответ и не предлагает то, чего на этой машине нет.
+    auto& dlss = engine_->RegisterSystem<tryengine::graphics::Dlss>(*vulkan_device_);
+    engine_->RegisterSystem<tryengine::graphics::RenderFeatures>(
+        tryengine::graphics::ProbeRenderFeatures(*vulkan_device_, dlss));
     engine_->RegisterSystem<RenderGraph>(*vulkan_device_);
     engine_->RegisterSystem<GameRender>(*vulkan_device_, engine_->Get<RenderGraph>(), *swapchain_, *frame_sync_);
     engine_->RegisterSystem<InputService>();

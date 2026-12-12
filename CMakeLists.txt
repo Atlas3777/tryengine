@@ -24,6 +24,17 @@ set(CPM_SOURCE_CACHE "${CMAKE_SOURCE_DIR}/3rdparty" CACHE PATH "Shared third-par
 include(cmake/get_cpm.cmake)
 include(cmake/DasModule.cmake)
 
+# DLSS (NVIDIA NGX) — необязательная фича рендера и единственная внешняя зависимость,
+# которой нет в CPM: SDK лежит в своём репозитории (см. cmake/DlssSdk.cmake). Вне Linux
+# x86_64 DLSS не существует, а без сети файлы не скачать, поэтому сборка без него — это
+# штатный режим: движок видит RenderFeatures::dlss = false и меню не предлагает функцию.
+option(TRY_DLSS "Fetch the NVIDIA DLSS (NGX) SDK and build the DLSS upscaler" ON)
+if(TRY_DLSS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    include(cmake/DlssSdk.cmake)
+elseif(TRY_DLSS)
+    message(STATUS "DLSS: disabled, only Linux x86_64 is supported")
+endif()
+
 # Кеш
 find_program(CCACHE_PROGRAM ccache)
 if(CCACHE_PROGRAM)

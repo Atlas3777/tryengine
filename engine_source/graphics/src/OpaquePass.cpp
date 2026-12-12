@@ -4,6 +4,7 @@
 #include <daScript/simulate/aot_builtin_matrix.h>
 
 #include "engine/core/Engine.hpp"
+#include "engine/core/Profiler.hpp"
 #include "engine/core/ScriptSystem.hpp"
 #include "engine/graphics/ProceduralMesh.hpp"
 #include "engine/graphics/RasterState.hpp"
@@ -11,6 +12,7 @@
 #include "engine/graphics/RenderCommon.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/ShaderReflection.hpp"
+#include "engine/graphics/UpscalePass.hpp"
 #include "engine/graphics/rg/RenderGraph.hpp"
 
 namespace tryengine::graphics {
@@ -19,15 +21,17 @@ namespace {
 
 struct DaslangDrawCall {
     das::float4x4 world_matrix;
+    das::float4x4 prev_world_matrix;
     uint64_t mesh;
     uint64_t material;
     uint64_t entity_id;
     const das::float4x4* palette;  // совпадает с [cpp_layout] struct DrawCall в Render.das
+    const das::float4x4* prev_palette;
     uint32_t joint_count;
     uint32_t _pad;
 };
 
-static_assert(sizeof(DaslangDrawCall) == 104);
+static_assert(sizeof(DaslangDrawCall) == 176);
 
 struct GeometryPointers {
     VkDeviceAddress positions;   // BDA: Массив позиций (12 байт / вершина)
@@ -38,14 +42,25 @@ struct GeometryPointers {
 
 struct alignas(16) GPUObjectData {
     das::float4x4 model;
+    das::float4x4 prev_model;
     das::float4x4 normalMatrix;
     GeometryPointers pointers;
     VkDeviceAddress palette;  // BDA: палитра скелета, 0 у жёсткого меша
+    VkDeviceAddress prev_palette;
     uint32_t joint_count;
     uint32_t _pad;
 };
 
-static_assert(sizeof(GPUObjectData) == 176, "GPUObjectData size must match Standard.slang layout");
+// Оба поля-указателя выравнивают структуру на 8, а `GeometryPointers` занимает 24 байта, а не
+// 16: два адреса и две uint32. Смещения ниже — те же, что у Slang в `ObjectData`, поэтому
+// раскладка совпадает целиком, а не только до первого несовпадения.
+static_assert(sizeof(GPUObjectData) == 240, "GPUObjectData size must match ObjectData in engine/geometry.slang");
+static_assert(offsetof(GPUObjectData, prev_model) == 64);
+static_assert(offsetof(GPUObjectData, normalMatrix) == 128);
+static_assert(offsetof(GPUObjectData, pointers) == 192);
+static_assert(offsetof(GPUObjectData, palette) == 216);
+static_assert(offsetof(GPUObjectData, prev_palette) == 224);
+static_assert(offsetof(GPUObjectData, joint_count) == 232);
 
 struct alignas(16) FragmentDataGPU {
     VkDeviceAddress camera;  // BDA на CameraGPU
@@ -57,14 +72,29 @@ struct alignas(16) FragmentDataGPU {
     // Хвост блока: шейдер, собранный до directional light'а, его не читает, а добавление
     // в конец не сдвигает ни одного поля, которое он уже видит.
     DirectionalLightGPU sun;
+    //! Отрицательный сдвиг выборки мипа при рендере ниже целевого разрешения. Лежит в хвосте
+    //! за `sun` (смещение 92), поэтому размер блока не изменился.
+    float mip_bias = 0.0f;
 };
 
 static_assert(sizeof(FragmentDataGPU) == 96, "FragmentDataGPU must match FragmentData in engine/opaque.slang");
+static_assert(offsetof(FragmentDataGPU, mip_bias) == 92);
 
 struct PushConstants {
     VkDeviceAddress objects;   // BDA массив объектов GPUObjectData
     VkDeviceAddress fragment;  // BDA указатель на FragmentData (Camera, Lights)
 };
+
+//! Отрицательный сдвиг уровня мипа для рендера ниже целевого разрешения: аппаратные
+//! производные в меньшем таргете крупнее, поэтому выборка уезжает на более грубый мип и
+//! апскейлер получает уже потерянную деталь. `log2(render / target)` возвращает уровень на
+//! место; зажим — защита от бессмысленных значений при экстремальном апскейле.
+float MipBias(VkExtent2D render, VkExtent2D target) {
+    if (render.width == 0 || target.width == 0 || render.width >= target.width)
+        return 0.0f;
+    const float bias = std::log2(static_cast<float>(render.width) / static_cast<float>(target.width));
+    return std::max(bias, -3.0f);
+}
 
 eastl::vector<MeshDrawCall> CollectDrawable(core::Engine& engine, ProceduralMeshCache* procedural, uint64_t frame) {
     eastl::vector<MeshDrawCall> draw_calls;
@@ -96,8 +126,10 @@ eastl::vector<MeshDrawCall> CollectDrawable(core::Engine& engine, ProceduralMesh
         cmd.mesh = mesh;
         cmd.material = material;
         cmd.model_matrix = draw_call.world_matrix;
+        cmd.prev_model_matrix = draw_call.prev_world_matrix;
         cmd.entity_id = draw_call.entity_id;
         cmd.palette = draw_call.palette;
+        cmd.prev_palette = draw_call.prev_palette;
         cmd.joint_count = draw_call.joint_count;
 
         const uint16_t shader_id = static_cast<uint16_t>(reinterpret_cast<uintptr_t>(&material->shader) & 0xFFFF);
@@ -120,9 +152,40 @@ eastl::vector<MeshDrawCall> CollectDrawable(core::Engine& engine, ProceduralMesh
 }  // namespace
 
 void OpaquePass::Collect(CollectContext& ctx) {
+    TRY_PROFILE_SCOPE("Opaque.Collect");
     auto camera = ctx.cpu_bb.GetAs<CameraData>(RGTag_v<"Camera">);
-    const auto viewport_size = ctx.cpu_bb.GetAs<VkExtent2D>(RGTag_v<"ViewportSize">);
+    const auto viewport_size = ctx.cpu_bb.GetAs<VkExtent2D>(RGTag_v<"RenderSize">);
     viewport_ = *viewport_size;
+    const auto* target_size = ctx.cpu_bb.GetAs<VkExtent2D>(RGTag_v<"ViewportSize">);
+    target_ = target_size != nullptr ? *target_size : viewport_;
+
+    // Камера этого кадра в форме апскейлера. Проекция без сдвига — то, из чего считаются
+    // векторы движения; сдвиг прошлого кадра нужен там же, поэтому история хранится здесь,
+    // а не в каждом проходе сцены по своей копии.
+    CameraMotion motion{};
+    motion.view_proj = das::float4x4_mul(camera->view, camera->proj);
+    motion.prev_view_proj = prev_view_proj_.m[0].x != 0.0f ? prev_view_proj_ : motion.view_proj;
+    prev_view_proj_ = motion.view_proj;
+    // Сцена сдвигается только тогда, когда этот сдвиг кто-то прочитает: субпиксельная сетка
+    // нужна апскейлеру с историей, а без неё это ровно одно пиксельное дрожание всей картинки
+    // на кадр — оно и было видно как «камеру трясёт» при `--upscaler off`.
+    const das::float2 jitter =
+        temporal_ && TemporalUpscaleActive(ctx.engine) ? HaltonJitter(jitter_frame_++) : das::float2(0.0f, 0.0f);
+    motion.jitter_x = jitter.x;
+    motion.jitter_y = jitter.y;
+    // Сдвиг проекции кладётся в саму матрицу: сцена рисуется с ним, а `view_proj` без него
+    // остаётся тем, из чего шейдер считает векторы движения. Считается он здесь, потому что
+    // дальше его использует ещё и небо: у неба та же картинка, и полпикселя разницы с
+    // геометрией NGX прочитать не может.
+    //
+    // У перспективной матрицы `m[2].w == -1`, то есть `clip.w == -z`, поэтому прибавление
+    // `2 * пикселя / размер` к `m[2]` смещает отсчёт на `-пиксель`. NGX же сообщают
+    // `+пиксель` — он вычитает сдвиг при перепроецировании истории. Знак поэтому минус:
+    // тогда смещение отсчёта совпадает с сообщённым, и история не уезжает на пиксель.
+    motion.jittered_proj = camera->proj;
+    motion.jittered_proj.m[2].x -= 2.0f * jitter.x / static_cast<float>(viewport_.width);
+    motion.jittered_proj.m[2].y -= 2.0f * jitter.y / static_cast<float>(viewport_.height);
+    ctx.cpu_bb.Put(RGTag_v<"CameraMotion">, motion);
 
     GlobalLight light;
     light.ambient_color = das::float4(0.1f, 0.1f, 0.1f, 0.0f);
@@ -132,8 +195,6 @@ void OpaquePass::Collect(CollectContext& ctx) {
 
     point_lights_ = CollectLight(ctx.engine);
     sun_ = CollectDirectionalLight(ctx.engine);
-    // Один TLAS на кадр на сцену: его строит первый Opaque-проход, который дошёл до записи
-    // команд (в редакторе проходов два, но команда и сцена у них общие).
     ray_tracing_ = &ctx.engine.Get<RayTracingScene>();
     frame_index_ = ctx.frame_index;
 
@@ -144,9 +205,22 @@ void OpaquePass::Collect(CollectContext& ctx) {
         procedural->Purge(ctx.frame_index);
     if (auto* settings = ctx.engine.TryGet<RenderSettings>())
         wireframe_ = settings->wireframe;
-    draw_queue_ = CollectDrawable(ctx.engine, procedural, ctx.frame_index);
-    std::sort(draw_queue_.begin(), draw_queue_.end(),
-              [](const MeshDrawCall& a, const MeshDrawCall& b) { return a.sorting_key < b.sorting_key; });
+    {
+        TRY_PROFILE_SCOPE("Opaque.SceneRead");
+        draw_queue_ = CollectDrawable(ctx.engine, procedural, ctx.frame_index);
+    }
+    {
+        TRY_PROFILE_SCOPE("Opaque.Sort");
+        std::sort(draw_queue_.begin(), draw_queue_.end(),
+                  [](const MeshDrawCall& a, const MeshDrawCall& b) { return a.sorting_key < b.sorting_key; });
+    }
+
+    // The TLAS pass instantiates exactly this list. The span stays valid until the next
+    // Collect, and every Collect of the frame runs before any Execute, so the pass that builds
+    // the structure may execute before this pass does.
+    ctx.cpu_bb.Put(RGTag_v<"TlasBuild">,
+                   TlasBuildRequest{eastl::span<const MeshDrawCall>(draw_queue_.data(), draw_queue_.size()),
+                                    sun_.cast_shadows > 0.5f});
 }
 
 void OpaquePass::Setup(RenderGraphBuilder& builder) {
@@ -155,7 +229,10 @@ void OpaquePass::Setup(RenderGraphBuilder& builder) {
         .height = viewport_.height,
         .layers = 1,
         .mips = 1,
-        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        // Полу-float, а не 8 бит: солнце и спекуляр дают значения больше единицы, и только
+        // здесь они ещё пересветы. Тонмаппинг (`TonemapPass`) сводит их к дисплею, поэтому
+        // оба scope-а рисуют в один и тот же формат.
+        .format = VK_FORMAT_R16G16B16A16_SFLOAT,
         .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         .aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT,
         .debug_name = "SceneColor"};
@@ -165,17 +242,35 @@ void OpaquePass::Setup(RenderGraphBuilder& builder) {
                                    .layers = 1,
                                    .mips = 1,
                                    .format = VK_FORMAT_D32_SFLOAT,
-                                   .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                                   .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                                    .aspect_mask = VK_IMAGE_ASPECT_DEPTH_BIT,
                                    .debug_name = "SceneDepth"};
 
+    // Векторы движения: пара float на пиксель, в NDC. Второй цветовой таргет того же прохода —
+    // единственное место, где они ещё дёшевы: отдельный проход стоил бы повторной отрисовки
+    // всей сцены.
+    RGTextureDesc scene_motion_desc{.width = viewport_.width,
+                                    .height = viewport_.height,
+                                    .layers = 1,
+                                    .mips = 1,
+                                    .format = VK_FORMAT_R16G16_SFLOAT,
+                                    .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                    .aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                    .debug_name = "SceneMotion"};
+
     RGResourceHandle color_rt = builder.CreateTexture("SceneColor", scene_color_desc);
     RGResourceHandle depth_rt = builder.CreateTexture("SceneDepth", scene_depth_desc);
+    RGResourceHandle motion_rt = builder.CreateTexture("SceneMotion", scene_motion_desc);
 
     color_ = builder.Write(color_rt, RGUsageHint::ColorAttachment);
     depth_ = builder.Write(depth_rt, RGUsageHint::DepthStencilAttachment);
+    motion_ = builder.Write(motion_rt, RGUsageHint::ColorAttachment);
 
-    builder.Export(RGTag_v<"ForwardColor">, color_);
+    // Экспортируем именно тот тег, который пишут остальные проходы сцены (небо, сетка,
+    // гизмо): апскейл читает его и отдаёт в `ForwardColor` уже в целевом разрешении.
+    builder.Export(RGTag_v<"SceneColor">, color_);
+    builder.Export(RGTag_v<"SceneMotion">, motion_);
+    builder.Export(RGTag_v<"SceneDepth">, depth_);
 }
 
 void OpaquePass::Execute(RGExecuteContext& ctx) {
@@ -185,26 +280,33 @@ void OpaquePass::Execute(RGExecuteContext& ctx) {
     color_attachment.store_op = VK_ATTACHMENT_STORE_OP_STORE;
     color_attachment.clear_value.color = {{0.1f, 0.1f, 0.12f, 1.0f}};
 
+    // Векторы движения чистятся в ноль: фон не двигался, и это же значение получает небо,
+    // которое дописывает свою часть в том же таргете.
+    RGColorAttachment motion_attachment{};
+    motion_attachment.handle = motion_;
+    motion_attachment.load_op = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    motion_attachment.store_op = VK_ATTACHMENT_STORE_OP_STORE;
+    motion_attachment.clear_value.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
+
     RGDepthStencilAttachment depth_attachment{};
     depth_attachment.handle = depth_;
     depth_attachment.depth_load_op = VK_ATTACHMENT_LOAD_OP_CLEAR;
     depth_attachment.depth_store_op = VK_ATTACHMENT_STORE_OP_STORE;
     depth_attachment.clear_value.depthStencil = {1.0f, 0};
 
-    // Сборка TLAS — команда, которая записывается до начала render pass: внутри него
-    // vkCmdBuildAccelerationStructuresKHR запрещён.
-    if (ray_tracing_)
-        ray_tracing_->RecordBuild(ctx.cmd_buffer, frame_index_, draw_queue_);
-
     const VkRect2D render_area{{0, 0}, viewport_};
-    ctx.BeginRendering({&color_attachment, 1}, &depth_attachment, render_area);
+    const RGColorAttachment color_attachments[] = {color_attachment, motion_attachment};
+    ctx.BeginRendering(color_attachments, &depth_attachment, render_area);
 
     SetViewportScissor(ctx.cmd_buffer, viewport_);
     RasterState raster{};
     raster.polygon_mode = wireframe_ ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
     ApplyRasterState(ctx.cmd_buffer, raster);
 
-    RecordDraws(ctx);
+    {
+        TRY_PROFILE_SCOPE("Opaque.Draws");
+        RecordDraws(ctx);
+    }
 
     ctx.EndRendering();
 }
@@ -216,9 +318,13 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
 
     const auto* camera_cpu = ctx.cpu_bb->GetAs<CameraData>(RGTag_v<"Camera">);
     const auto* light_ubo = ctx.cpu_bb->GetAs<GlobalLight>(RGTag_v<"GlobalLightUBO">);
-    TRY_ASSERT(camera_cpu && light_ubo, "Camera or LightUBO missing in CPUBlackboard!");
+    const auto* motion = ctx.cpu_bb->GetAs<CameraMotion>(RGTag_v<"CameraMotion">);
+    TRY_ASSERT(camera_cpu && light_ubo && motion, "Camera, LightUBO or CameraMotion missing in CPUBlackboard!");
 
-    CameraGPU camera_gpu{.view = camera_cpu->view, .proj = camera_cpu->proj};
+    CameraGPU camera_gpu{.view = camera_cpu->view,
+                         .proj = motion->jittered_proj,
+                         .view_proj = motion->view_proj,
+                         .prev_view_proj = motion->prev_view_proj};
     TransientAllocation camera_alloc = ctx.AllocateTransient(&camera_gpu, sizeof(CameraGPU), alignof(CameraGPU));
 
     TransientAllocation lights_alloc = ctx.AllocateTransient(
@@ -229,7 +335,8 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
                               .light_count = static_cast<uint32_t>(point_lights_.size()),
                               .ambient_color = light_ubo->ambient_color,
                               .view_pos = light_ubo->view_pos,
-                              .sun = sun_};
+                              .sun = sun_,
+                              .mip_bias = MipBias(viewport_, target_)};
     TransientAllocation frag_alloc =
         ctx.AllocateTransient(&frag_data, sizeof(FragmentDataGPU), alignof(FragmentDataGPU));
 
@@ -247,6 +354,11 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
     TransientAllocation palette_alloc = ctx.AllocateTransient(
         nullptr, sizeof(das::float4x4) * (total_joints > 0 ? total_joints : 1), alignof(das::float4x4));
     auto* mapped_palette = reinterpret_cast<das::float4x4*>(palette_alloc.mapped_ptr);
+    // Палитра прошлого кадра едет рядом: у скелета без истории это его же текущая поза, и
+    // тогда векторы движения нулевые, что для первого кадра и есть правда.
+    TransientAllocation prev_palette_alloc = ctx.AllocateTransient(
+        nullptr, sizeof(das::float4x4) * (total_joints > 0 ? total_joints : 1), alignof(das::float4x4));
+    auto* mapped_prev_palette = reinterpret_cast<das::float4x4*>(prev_palette_alloc.mapped_ptr);
     size_t palette_cursor = 0;
 
     // TLAS текущего слота кадра: его передаёт push-дескриптор set 0, потому что структура
@@ -257,6 +369,12 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
     const Material* current_material = nullptr;
     // Binding of the shader's acceleration structure (set 0), null for shaders without one.
     const ShaderReflectedBinding* current_as_binding = nullptr;
+
+    // What the frame's opaque work comes down to: a draw per object, the triangles those draws
+    // cover and the descriptor sets written on their way. Counted per frame, not per pass.
+    int64_t draws = 0;
+    int64_t triangles = 0;
+    int64_t descriptors = 0;
 
     // One draw per object, with that object's slot in the push constants.
     //
@@ -307,6 +425,7 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
                 vkCmdBindDescriptorSets(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader.layout,
                                         static_cast<uint32_t>(BindingScope::Material), 1, &material.descriptor_set, 0,
                                         nullptr);
+                ++descriptors;
             }
             current_material = &material;
         }
@@ -314,16 +433,21 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
         // Записываем данные объекта прямо в маппленный транзиентный буфер.
         GPUObjectData& obj = mapped_objects[i];
         obj.model = cmd.model_matrix;
+        obj.prev_model = cmd.prev_model_matrix;
         obj.normalMatrix = das::float4x4_transpose(das::float4x4_inverse(cmd.model_matrix));
         obj.pointers = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
                         (uint32_t) cmd.mesh->attribute_flags, cmd.mesh->attribute_stride};
         obj.palette = 0;
+        obj.prev_palette = 0;
         obj.joint_count = 0;
         obj._pad = 0;
         if (cmd.joint_count > 0 && cmd.palette != nullptr) {
             das::float4x4* dst = mapped_palette + palette_cursor;
             memcpy(dst, cmd.palette, sizeof(das::float4x4) * cmd.joint_count);
+            const das::float4x4* prev = cmd.prev_palette != nullptr ? cmd.prev_palette : cmd.palette;
+            memcpy(mapped_prev_palette + palette_cursor, prev, sizeof(das::float4x4) * cmd.joint_count);
             obj.palette = palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
+            obj.prev_palette = prev_palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
             obj.joint_count = cmd.joint_count;
             palette_cursor += cmd.joint_count;
         }
@@ -351,10 +475,17 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
 
             vkCmdPushDescriptorSet(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader.layout,
                                    current_as_binding->set, 1, &write);
+            ++descriptors;
         }
 
         vkCmdDrawIndexed(ctx.cmd_buffer, mesh.num_indices, 1, 0, 0, 0);
+        ++draws;
+        triangles += mesh.num_indices / 3;
     }
+
+    TRY_PROFILE_COUNTER("opaque.draws", draws);
+    TRY_PROFILE_COUNTER("opaque.triangles", triangles);
+    TRY_PROFILE_COUNTER("opaque.descriptors", descriptors);
 }
 
 }  // namespace tryengine::graphics

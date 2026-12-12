@@ -101,11 +101,15 @@ def private SceneSteps() : int {
 
 //! Camera position for a simulation step. `fixed` keeps the first spline point, so a run can
 //! measure the frame without the shadow-ray and culling noise a moving camera brings.
-def private CameraAt(step : int) : float3 {
+//!
+//! The step is fractional because the frame draws the pose between the last two ticks: a
+//! camera driven by the integer step alone would jump at 60 Hz while the objects around it
+//! moved smoothly, which reads as the whole picture stuttering.
+def private CameraAt(step : float) : float3 {
     if (g_config.camera == "fixed") {
         return BenchSpline::Sample(g_path, 0.0)
     }
-    return BenchSpline::Sample(g_path, float(step) / float(SceneSteps()))
+    return BenchSpline::Sample(g_path, step / float(SceneSteps()))
 }
 
 //! One simulation step: spawn what is due at this scene time, then advance the world. The spawn
@@ -161,31 +165,42 @@ def GameUpdate() {
         }
     }
 
-    // Frozen at the start of the loop during the warmup, then moving with the window: no jump
-    // when the capture opens.
-    let cam_step = g_capturing ? g_step - g_capture_step : 0
-    let position = CameraAt(cam_step)
-    BenchWorld::MoveCamera(g_camera, position, BenchSpline::LookRotation(position, kTarget))
-
+    // Every tick remembers the pose it is about to replace, then composes the new one: the two
+    // endpoints of the render interpolation are a logical step apart whatever the frame rate.
     if (IsFixedFrames()) {
         for (i in range(g_config.steps)) {
+            SnapshotPrevWorldTransforms()
             DoStep()
+            UpdateWorldTransforms()
         }
     } else {
         // The game's loop: the accumulator takes the real frame delta, so physics advances by
         // `kFixedStep` whatever the frame rate is, and a slow frame gets more steps.
         Physics::BeginFixedFrame()
         while (Physics::NextFixedStep()) {
+            SnapshotPrevWorldTransforms()
             DoStep()
+            UpdateWorldTransforms()
         }
         Physics::EndFixedFrame()
     }
 
-    UpdateWorldTransforms()
     // Draw the pose between the last two steps, blended by the fraction of the step already
     // elapsed: six display frames then show one 60 Hz step smoothly instead of six duplicates.
-    // The fixed mode never runs the clock, so its alpha stays 0.
-    UpdateRenderTransforms(Physics::FixedAlpha())
+    // The fixed mode never runs the clock, so its alpha stays 0. Until the capture opens the
+    // camera stands at the first point of the path, so nothing jumps when it starts.
+    let alpha = Physics::FixedAlpha()
+    let cam_step = g_capturing ? max(0.0f, float(g_step - g_capture_step) - 1.0f + alpha) : 0.0f
+    UpdateWorldTransforms()
+    UpdateRenderTransforms(alpha)
+    // The camera is placed after the blend and is not part of it: its position already follows
+    // the interpolated time `step - 1 + alpha`, so blending it again would move it by the frame
+    // fraction twice and shake it — hardest where the path moves fastest, which is the vertical
+    // arc of this one. Only the camera's own subtree is composed here, or the pass would
+    // recompose the bodies and drop their blend.
+    let position = CameraAt(cam_step)
+    BenchWorld::MoveCamera(g_camera, position, BenchSpline::LookRotation(position, kTarget))
+    UpdateWorldTransformsFor(g_camera)
     g_frame += 1
     if (g_capturing) {
         g_measured += 1

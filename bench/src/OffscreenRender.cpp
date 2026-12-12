@@ -1,5 +1,8 @@
 #include "bench/OffscreenRender.hpp"
 
+#include <EASTL/vector.h>
+#include <cstdio>
+
 #include "bench/VideoSink.hpp"
 #include "engine/core/Assert.hpp"
 #include "engine/core/Engine.hpp"
@@ -9,8 +12,12 @@
 #include "engine/graphics/BlitPass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/RenderCommon.hpp"
+#include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/SkyPass.hpp"
+#include "engine/graphics/TlasPass.hpp"
+#include "engine/graphics/TonemapPass.hpp"
 #include "engine/graphics/UiPass.hpp"
+#include "engine/graphics/UpscalePass.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
 
 namespace trybench {
@@ -25,13 +32,16 @@ constexpr uint32_t kMainScope = 1;
 }  // namespace
 
 OffscreenRender::OffscreenRender(RenderGraph& render_graph, FrameSync& frame_sync, OffscreenTarget& target,
-                                 VideoSink& video)
-    : rg_(render_graph), frame_sync_(frame_sync), target_(target), video_(video) {
+                                 VideoSink& video, eastl::string dump_path)
+    : rg_(render_graph), frame_sync_(frame_sync), target_(target), video_(video), dump_path_(std::move(dump_path)) {
     // Проходы те же и в том же порядке, что у `trygame::GameRender`, кроме `PresentPass`.
     // Правка порядка в одном месте без другого развалит композит: `UiPass` обязан быть
     // последним писателем `ForwardColor`, `BlitPass` — читателем.
-    rg_.AddNode<OpaquePass>(kMainScope);
+    rg_.AddNode<TlasPass>(kMainScope);
+    rg_.AddNode<OpaquePass>(kMainScope, true);
     rg_.AddNode<SkyPass>(kMainScope);
+    rg_.AddNode<TonemapPass>(kMainScope);
+    rg_.AddNode<UpscalePass>(kMainScope, true);
     rg_.AddNode<UiPass>(kMainScope, kMainScope);
     rg_.AddNode<BlitPass>(kMainScope);
 }
@@ -83,7 +93,17 @@ void OffscreenRender::Render(Engine& engine, VulkanDevice& device) {
     if (camera_res.has_value() && *camera_res != nullptr)
         cam_data = *(*camera_res);
 
+    auto& render_settings = engine.Get<tryengine::graphics::RenderSettings>();
+    // Экспозиция: из сцены, если скрипт её объявил; иначе остаётся то, что задал бенчмарк.
+    auto look_res = script.SimpleReturnUnsafe<"GetSceneSettings", SceneSettingsData*>();
+    if (look_res.has_value() && *look_res != nullptr)
+        render_settings.exposure = (*look_res)->exposure;
+    if (render_settings.version != last_settings_version_) {
+        last_settings_version_ = render_settings.version;
+        rg_.Invalidate();
+    }
     rg_.GetCPUBlackboard().Put(kMainScope, RGTag_v<"ViewportSize">, viewport);
+    rg_.GetCPUBlackboard().Put(kMainScope, RGTag_v<"RenderSize">, RenderExtent(viewport, render_settings));
     rg_.GetCPUBlackboard().Put(kMainScope, RGTag_v<"Camera">, cam_data);
 
     {
@@ -95,9 +115,12 @@ void OffscreenRender::Render(Engine& engine, VulkanDevice& device) {
 
     // Выгрузка идёт только на кадрах замера: прогревочные в клип не попадают, а readback
     // идёт по PCIe и не должен попадать в цифры.
-    if (video_.IsOpen() && Profiler::Instance().IsCapturing()) {
+    if ((video_.IsOpen() || !dump_path_.empty()) && Profiler::Instance().IsCapturing()) {
         RecordReadback(cmd, slot);
         pending_video_[frame_index] = true;
+        dump_slot_ = frame_index;
+        dump_fence_ = frame.in_flight_fence;
+        dump_pending_ = true;
     }
 
     TRY_CHECK(vkEndCommandBuffer(cmd) == VK_SUCCESS, "Не удалось завершить запись командного буфера бенчмарка");
@@ -120,6 +143,43 @@ void OffscreenRender::Render(Engine& engine, VulkanDevice& device) {
     }
 
     frame_sync_.AdvanceFrame();
+}
+
+void OffscreenRender::WriteDump(VulkanDevice& device) {
+    if (dump_path_.empty() || !dump_pending_)
+        return;
+    if (vkWaitForFences(device.GetDevice(), 1, &dump_fence_, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+        LogWarn(LogCategory::Graphics, "screenshot skipped: no fence for frame slot {}", dump_slot_);
+        return;
+    }
+
+    const VkExtent2D extent = target_.Extent();
+    const uint8_t* pixels = target_.At(dump_slot_).mapped;
+    if (pixels == nullptr) {
+        LogWarn(LogCategory::Graphics, "screenshot skipped: frame slot {} has no readback", dump_slot_);
+        return;
+    }
+
+    std::FILE* file = std::fopen(dump_path_.c_str(), "wb");
+    if (file == nullptr) {
+        LogWarn(LogCategory::Graphics, "screenshot: cannot open '{}'", dump_path_.c_str());
+        return;
+    }
+    std::fprintf(file, "P6\n%u %u\n255\n", extent.width, extent.height);
+    // Выгрузка BGRA8: в PPM кладётся RGB без альфы, построчно.
+    eastl::vector<uint8_t> row(static_cast<size_t>(extent.width) * 3);
+    for (uint32_t y = 0; y < extent.height; ++y) {
+        const uint8_t* source = pixels + static_cast<size_t>(y) * extent.width * 4;
+        for (uint32_t x = 0; x < extent.width; ++x) {
+            row[x * 3 + 0] = source[x * 4 + 2];
+            row[x * 3 + 1] = source[x * 4 + 1];
+            row[x * 3 + 2] = source[x * 4 + 0];
+        }
+        std::fwrite(row.data(), 1, row.size(), file);
+    }
+    std::fclose(file);
+    dump_pending_ = false;
+    LogInfo(LogCategory::Graphics, "screenshot {}x{} -> {}", extent.width, extent.height, dump_path_.c_str());
 }
 
 void OffscreenRender::ImportTarget(const OffscreenTarget::Slot& slot) const {

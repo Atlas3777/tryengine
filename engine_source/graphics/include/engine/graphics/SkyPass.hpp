@@ -40,6 +40,7 @@ private:
 
     RGResourceHandle color_;
     RGResourceHandle depth_;
+    RGResourceHandle motion_;
 };
 
 }  // namespace tryengine::graphics

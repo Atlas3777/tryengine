@@ -58,6 +58,9 @@ private:
 
     VkExtent2D last_viewport_size_{0, 0};
     VkExtent2D last_game_viewport_size_{0, 0};
+    //! Версия RenderSettings прошлого кадра: смена апскейла меняет разрешение рендера, а
+    //! граф собран под старое, поэтому он пересобирается ровно один раз.
+    uint32_t last_settings_version_ = 0;
     tryengine::graphics::RenderGraph& rg_;
     tryengine::graphics::VulkanSwapchain& swapchain_;
     tryengine::graphics::FrameSync& frame_sync_;

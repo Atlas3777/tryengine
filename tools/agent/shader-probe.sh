@@ -3,6 +3,11 @@
 #
 #   tools/agent/shader-probe.sh                       # engine_content/shaders + game/shaders
 #   tools/agent/shader-probe.sh path/to/Shader.slang  # one file
+#   tools/agent/shader-probe.sh --write               # and drop the .tshd artifacts the runtime reads
+#
+# The artifacts are what the runtime actually loads, so after a shader edit `--write` is what
+# lets a change be measured without opening the editor. The import stamp is left alone: the
+# editor reimports the shader on its next start and writes the reflection dump too.
 #
 # The probe links the editor's ShaderCompilerSystem.cpp against engine_core and the bundled
 # Slang library, so it checks the same entry-point lookup, module search paths and dependency
@@ -73,11 +78,19 @@ if [[ ! -x "$bin" || "$src" -nt "$bin" || "$src_compiler" -nt "$bin" || "$src_ma
 fi
 
 cd "$ROOT"
+
+# `--write` — флаг, а не путь: без файлов он собирает и пишет весь набор.
+write=0
+if [[ "${1:-}" == "--write" ]]; then
+    write=1
+    shift
+fi
 if [[ $# -gt 0 ]]; then
-    exec "$bin" "$@"
+    if (( write )); then exec "$bin" --write "$@"; else exec "$bin" "$@"; fi
 fi
 
 shopt -s nullglob
 shaders=(engine_content/shaders/*.slang game/shaders/*.slang)
 [[ ${#shaders[@]} -gt 0 ]] || die "no .slang shaders found"
+if (( write )); then exec "$bin" --write "${shaders[@]}"; fi
 exec "$bin" "${shaders[@]}"

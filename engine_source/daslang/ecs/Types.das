@@ -103,6 +103,29 @@ struct PrevWorldTransform {
     scale    : float3 = float3(1.0f, 1.0f, 1.0f)
 }
 
+// The pose the object was actually drawn with in the previous frame. Motion vectors need it:
+// interpolation keeps moving `WorldTransform` towards the current logical pose every frame, so
+// "the previous `WorldTransform`" is not what the eye saw — it is one logical step back, not one
+// frame back. Written by the interpolation pass, derived data, hence hidden and transient.
+[Component(hidden, transient)]
+struct PrevRenderTransform {
+    position : float3 = float3(0.0f, 0.0f, 0.0f)
+    rotation : float4 = float4(0.0f, 0.0f, 0.0f, 1.0f)
+    scale    : float3 = float3(1.0f, 1.0f, 1.0f)
+}
+
+// The pose the object was drawn with in the current frame, carried into the next one so that
+// `PrevRenderTransform` can name the frame the eye saw. The carry is needed because
+// `WorldTransform` holds the drawn pose only until the next frame recomposes it: a pass that
+// wrote it straight into `PrevRenderTransform` would store the current frame instead of the
+// previous one, and every object would then report zero motion. Hidden and transient.
+[Component(hidden, transient)]
+struct LastDrawnTransform {
+    position : float3 = float3(0.0f, 0.0f, 0.0f)
+    rotation : float4 = float4(0.0f, 0.0f, 0.0f, 1.0f)
+    scale    : float3 = float3(1.0f, 1.0f, 1.0f)
+}
+
 // Free-form name of an entity. Not a gameplay component: the editor and the tools show it in
 // the Hierarchy and the Inspector, and it survives a scene save because it is authored data.
 [Component]
@@ -119,6 +142,18 @@ struct Camera {
     @max = 10000.0
     near_plane  : float = 0.1f
     far_plane   : float = 1000.0f
+}
+
+//! The look of the rendered frame: one entity per scene carries it, the way the sun does.
+//! `exposure` scales the radiance before the tonemap curve, so it decides whether the scene
+//! reads as noon or as dusk. It lives in the scene and not on a camera because both cameras of
+//! a scene — the editor viewport and the game — must show the same picture, and two cameras
+//! with their own exposure would make the viewport a lie while authoring.
+[Component]
+struct SceneSettings {
+    @min = 0.05
+    @max = 16.0
+    exposure : float = 1.0f
 }
 
 [Component]

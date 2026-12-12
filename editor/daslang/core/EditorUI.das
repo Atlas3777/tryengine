@@ -417,6 +417,57 @@ def DrawMainMenu() {
             if (menu_label(VIEW_RAY_SAMPLES_64, (text = "Ray tracing: 64 rays", selected = rays == 64))) {
                 SetRayTraceSamples(64)
             }
+            separator(VIEW_UPSCALER_SEP)
+            // Апскейл — режим кадра, а не свойство объекта: пункты называют пару «модель +
+            // качество», потому что разрешение рендера задаёт именно качество. Без DLSS на
+            // машине остаётся только Off: билинейный композит — запасной путь прохода, а не
+            // выбор пользователя, и предлагать его в меню значило бы показывать то же самое
+            // под другим именем.
+            let upscaler = UpscalerMode()
+            let quality = UpscaleQualityLevel()
+            let dlss_ok = DlssAvailable()
+            if (menu_label(VIEW_UPSCALER_OFF, (text = "Upscaler: off", selected = upscaler == 0))) {
+                SetUpscalerMode(0)
+            }
+            if (menu_label(VIEW_UPSCALER_QUALITY, (text = "Upscaler: DLSS quality",
+                                                   selected = upscaler == 2 && quality == 0, enabled = dlss_ok))) {
+                SetUpscaleQualityLevel(0)
+                SetUpscalerMode(2)
+            }
+            if (menu_label(VIEW_UPSCALER_BALANCED, (text = "Upscaler: DLSS balanced",
+                                                    selected = upscaler == 2 && quality == 1, enabled = dlss_ok))) {
+                SetUpscaleQualityLevel(1)
+                SetUpscalerMode(2)
+            }
+            if (menu_label(VIEW_UPSCALER_PERFORMANCE, (text = "Upscaler: DLSS performance",
+                                                       selected = upscaler == 2 && quality == 2, enabled = dlss_ok))) {
+                SetUpscaleQualityLevel(2)
+                SetUpscalerMode(2)
+            }
+            if (menu_label(VIEW_UPSCALER_ULTRA, (text = "Upscaler: DLSS ultra performance",
+                                                 selected = upscaler == 2 && quality == 3, enabled = dlss_ok))) {
+                SetUpscaleQualityLevel(3)
+                SetUpscalerMode(2)
+            }
+            // Модель — вторая половина выбора: трансформер рисует чище, но стоит вдвое дороже
+            // свёрточной, и на слабой карте именно она решает, окупится апскейл или нет.
+            separator(VIEW_UPSCALER_PRESET_SEP)
+            let preset = UpscalePresetKind()
+            if (menu_label(VIEW_UPSCALER_PRESET_CONVOLUTIONAL,
+                           (text = "DLSS model: convolutional (fast)",
+                            selected = preset == 2, enabled = dlss_ok))) {
+                SetUpscalePresetKind(2)
+            }
+            if (menu_label(VIEW_UPSCALER_PRESET_TRANSFORMER,
+                           (text = "DLSS model: transformer (best)",
+                            selected = preset == 1, enabled = dlss_ok))) {
+                SetUpscalePresetKind(1)
+            }
+            if (menu_label(VIEW_UPSCALER_PRESET_DEFAULT,
+                           (text = "DLSS model: driver default",
+                            selected = preset == 0, enabled = dlss_ok))) {
+                SetUpscalePresetKind(0)
+            }
         }
 
         menu(WINDOW_MENU, (text = "Window", enabled = true)) {

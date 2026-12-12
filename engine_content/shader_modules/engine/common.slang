@@ -11,8 +11,25 @@
 public struct Camera
 {
     public float4x4 view;
+    // Projection of the current frame with the sub-pixel jitter folded in. Rendering reads
+    // this one: the jitter is what gives the upscaler its extra samples.
     public float4x4 proj;
+    // The same projection without the jitter, and the previous frame's version of it. Motion
+    // vectors are computed from these two, so they describe where the surface was rather
+    // than where the sample point hopped: NGX wants unjittered vectors and removes the
+    // jitter itself, through the offset it is given at Evaluate.
+    public float4x4 viewProj;
+    public float4x4 prevViewProj;
 };
+
+// Screen motion of a clip position, previous to current, in normalized device coordinates.
+// NGX turns that into pixels with the scale it is given (half the render size per axis), so
+// the shader needs no resolution of its own. Vulkan's NDC has +Y down, the same as the pixel
+// space NGX expects, so neither axis is flipped here.
+public float2 screenMotion(float4 curClip, float4 prevClip)
+{
+    return prevClip.xy / prevClip.w - curClip.xy / curClip.w;
+}
 
 // The scene's directional light (the sun). Declared here rather than in engine.opaque
 // because the sky shader has its own push-constant root and therefore cannot import

@@ -11,8 +11,12 @@
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/PresentPass.hpp"
 #include "engine/graphics/RayTracePass.hpp"
+#include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/SkyPass.hpp"
+#include "engine/graphics/TlasPass.hpp"
+#include "engine/graphics/TonemapPass.hpp"
 #include "engine/graphics/UiPass.hpp"
+#include "engine/graphics/UpscalePass.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
 #include "engine/resources/ResourceManager.hpp"
 
@@ -44,16 +48,27 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     TRY_ASSERT(gizmo_shader.has_value(), "Нет шейдера gizmo");
 
     rg_.AddNode<ImGuiPass>(kEditorScope, rg_, device, swapchain);
+    // The acceleration structure is built once per frame, before the draws that bind it; it
+    // is a node of its own so its price is not folded into `Opaque`.
+    rg_.AddNode<tryengine::graphics::TlasPass>(kEditorScope);
     rg_.AddNode<tryengine::graphics::OpaquePass>(kEditorScope);
     // Небо — фон SceneColor/SceneDepth этого scope: сразу после пасса, которому принадлежит
     // эта пара, и до сетки с отладочными линиями.
     rg_.AddNode<tryengine::graphics::SkyPass>(kEditorScope);
+    // Сцена HDR-ная: тонмаппинг сводит её к дисплею до сетки, гизмо и отладочных линий —
+    // те пишут авторские цвета и не должны проходить через кривую.
+    rg_.AddNode<tryengine::graphics::TonemapPass>(kEditorScope);
     // Сетка идёт сразу после opaque: depth-тест уже есть, отладочные линии и picking
     // рисуются поверх неё. Порядок задаёт порядок AddNode — граф разводит пассы по
     // зависимостям, а у обоих писателей SceneColor зависимостей нет.
     rg_.AddNode<GridPass>(kEditorScope, *grid_shader);
-    rg_.AddNode<tryengine::graphics::OpaquePass>(kGameScope);
+    rg_.AddNode<tryengine::graphics::TlasPass>(kGameScope);
+    rg_.AddNode<tryengine::graphics::OpaquePass>(kGameScope, true);
     rg_.AddNode<tryengine::graphics::SkyPass>(kGameScope);
+    // Тот же проход и в игровом scope: вьюпорт и игра обязаны показывать одну картинку.
+    rg_.AddNode<tryengine::graphics::TonemapPass>(kGameScope);
+    // The game view is the temporal scope: it draws only what carries motion vectors.
+    rg_.AddNode<tryengine::graphics::UpscalePass>(kGameScope, true);
     // The game UI composites into the game-scope scene colour: the SceneGameView image shows it,
     // and ImGuiPass reads ForwardColor after this node. Register it right after its producer.
     rg_.AddNode<tryengine::graphics::UiPass>(kGameScope, kGameScope);
@@ -64,6 +79,10 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     // The tracer (View -> Ray tracing) overwrites everything drawn before it, so it runs after
     // every other writer of the scene colour and before the picking readback.
     rg_.AddNode<tryengine::graphics::RayTracePass>(kEditorScope, kEditorScope);
+    // The scene view keeps the spatial composite: the grid, the gizmo and the ray-traced
+    // preview write colour without motion vectors, and a temporal upscaler would drag them
+    // behind the camera.
+    rg_.AddNode<tryengine::graphics::UpscalePass>(kEditorScope, false);
     rg_.AddNode<PickingPass>(kEditorScope, device, *pick_shader);
     rg_.AddNode<tryengine::graphics::PresentPass>(kEditorScope);
 }
@@ -159,11 +178,29 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
     if (game_camera_res.has_value() && *game_camera_res != nullptr)
         game_cam_data = *(*game_camera_res);
 
+    // Разрешение рендера отдельно от целевого: сцена рисуется меньше, апскейл растягивает её
+    // в вьюпорт. Смена режима или качества меняет размер, а граф собран под старый, поэтому
+    // версия настроек сбрасывает граф.
+    auto& render_settings = engine.Get<tryengine::graphics::RenderSettings>();
+    // Экспозиция — свойство сцены (компонент `SceneSettings`), а поле в настройках только
+    // транспорт для тонмаппинга. Без компонента ничего не трогаем: остаётся умолчание 1.
+    auto look_res = script.SimpleReturnUnsafe<"GetSceneSettings", tryengine::graphics::SceneSettingsData*>();
+    if (look_res.has_value() && *look_res != nullptr)
+        render_settings.exposure = (*look_res)->exposure;
+    if (render_settings.version != last_settings_version_) {
+        last_settings_version_ = render_settings.version;
+        rg_.Invalidate();
+    }
+    const VkExtent2D render_viewport = tryengine::graphics::RenderExtent(scene_viewport, render_settings);
+    const VkExtent2D render_game_viewport = tryengine::graphics::RenderExtent(scene_game_viewport, render_settings);
+
     rg_.GetCPUBlackboard().Put(kEditorScope, tryengine::graphics::RGTag_v<"ViewportSize">, scene_viewport);
+    rg_.GetCPUBlackboard().Put(kEditorScope, tryengine::graphics::RGTag_v<"RenderSize">, render_viewport);
     rg_.GetCPUBlackboard().Put(kEditorScope, tryengine::graphics::RGTag_v<"Camera">, cam_data);
 
     rg_.GetCPUBlackboard().Put(kGameScope, tryengine::graphics::RGTag_v<"Camera">, game_cam_data);
     rg_.GetCPUBlackboard().Put(kGameScope, tryengine::graphics::RGTag_v<"ViewportSize">, scene_game_viewport);
+    rg_.GetCPUBlackboard().Put(kGameScope, tryengine::graphics::RGTag_v<"RenderSize">, render_game_viewport);
 
     // Сборка, компиляция и запись графа — это та часть кадра, которая идёт между ожиданиями.
     // Внутри Execute редактор вызывает скрипт, который строит интерфейс (DrawEditor и панели),

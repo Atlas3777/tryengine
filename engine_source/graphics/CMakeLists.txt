@@ -113,6 +113,14 @@ target_link_libraries(engine_graphics PUBLIC
 
 target_compile_definitions(engine_graphics PUBLIC VK_NO_PROTOTYPES)
 
+# DLSS собирается, только если SDK скачался. Без него Dlss.cpp компилируется в честную
+# заглушку, а весь остальной движок не знает разницы: спрашивает RenderFeatures.
+if(TARGET nvsdk::ngx)
+    target_link_libraries(engine_graphics PUBLIC nvsdk::ngx ${CMAKE_DL_LIBS})
+    target_compile_definitions(engine_graphics PUBLIC TRY_HAVE_DLSS=1)
+    add_dependencies(engine_graphics nvsdk_ngx_runtime)
+endif()
+
 # C++-биндинги daslang: один модуль — один файл и одна shared-библиотека
 # modules/<имя модуля>/. Те же .cpp уже собраны в engine_graphics выше — там они
 # регистрируются статически (PULL_MODULE), а shared-копии читает внешний daslang.

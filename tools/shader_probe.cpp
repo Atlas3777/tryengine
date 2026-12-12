@@ -7,12 +7,19 @@
 //
 // Run through tools/agent/shader-probe.sh; it builds this file against the editor's engine_core
 // and the bundled Slang library.
+//
+// `--write` additionally drops the packed `.tshd` where the runtime looks for it, so a shader
+// can be changed and measured without the editor: the importer is the only other writer of
+// that file, and it needs a display.
 
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <sys/stat.h>
 
+#include "editor/meta/AssetMetaHeader.hpp"
 #include "editor/shader/ShaderCompilerSystem.hpp"
 #include "engine/core/FormatUtils.h"
 #include "engine/graphics/MaterialConfig.hpp"
@@ -31,11 +38,63 @@ bool ReadFile(const char* path, std::string& out) {
     return true;
 }
 
+//! Каталог артефактов того слоя, которому принадлежит шейдер: движок и игра держат их
+//! раздельно, и один и тот же sha пути не должен их путать.
+std::string ArtifactRoot(const char* path) {
+    const std::string_view view(path);
+    if (view.starts_with("game/"))
+        return "game/artifacts";
+    return "engine_content/artifacts";
+}
+
+//! Записывает упакованный шейдер туда, откуда его читает рантайм: `<root>/runtime/<guid>/0`.
+//! Штамп импорта не трогается — редактор на следующем открытии увидит устаревшие зависимости
+//! и переимпортирует шейдер сам, уже вместе с `.reflection.txt`.
+bool WriteRuntimeArtifact(const char* path, uint64_t guid, const eastl::vector<uint8_t>& bytes) {
+    const std::string dir = ArtifactRoot(path) + "/runtime/" + std::to_string(guid);
+    if (::mkdir(dir.c_str(), 0755) != 0 && errno != EEXIST) {
+        std::printf("FAIL %s: cannot create %s\n", path, dir.c_str());
+        return false;
+    }
+    std::ofstream file(dir + "/0", std::ios::binary | std::ios::trunc);
+    if (!file.is_open()) {
+        std::printf("FAIL %s: cannot write %s/0\n", path, dir.c_str());
+        return false;
+    }
+    file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    return file.good();
+}
+
+//! guid шейдера берётся из его `.slang.meta`: под ним лежит артефакт и на него смотрят
+//! материалы. Мета в git, поэтому вторая копия номера здесь не нужна.
+bool ReadShaderGuid(const char* path, uint64_t& guid) {
+    std::string meta;
+    if (!ReadFile((std::string(path) + ".meta").c_str(), meta))
+        return false;
+    const auto header = tryeditor::ParseMetaHeader(
+        eastl::span<const uint8_t>(reinterpret_cast<const uint8_t*>(meta.data()), meta.size()));
+    if (!header.has_value())
+        return false;
+    guid = header->guid;
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::printf("usage: shader-probe <shader.slang>...\n");
+        std::printf("usage: shader-probe [--write] <shader.slang>...\n");
+        return 2;
+    }
+
+    bool write_artifacts = false;
+    int first_path = 1;
+    if (std::strcmp(argv[1], "--write") == 0) {
+        write_artifacts = true;
+        first_path = 2;
+    }
+    if (first_path >= argc) {
+        std::printf("usage: shader-probe [--write] <shader.slang>...\n");
         return 2;
     }
 
@@ -45,7 +104,7 @@ int main(int argc, char** argv) {
     });
 
     bool ok = true;
-    for (int i = 1; i < argc; ++i) {
+    for (int i = first_path; i < argc; ++i) {
         const char* path = argv[i];
         std::string source;
         if (!ReadFile(path, source)) {
@@ -170,6 +229,19 @@ int main(int argc, char** argv) {
             std::printf("FAIL %s: shader binary round-trip changed a parameter's type or attributes\n", path);
             ok = false;
             continue;
+        }
+
+        if (write_artifacts) {
+            uint64_t guid = 0;
+            if (!ReadShaderGuid(path, guid)) {
+                std::printf("FAIL %s: cannot read the guid from its .meta\n", path);
+                ok = false;
+                continue;
+            }
+            if (!WriteRuntimeArtifact(path, guid, packed)) {
+                ok = false;
+                continue;
+            }
         }
 
         eastl::string meta_text;

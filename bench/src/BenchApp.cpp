@@ -13,8 +13,10 @@
 #include "engine/core/LogFileSink.hpp"
 #include "engine/core/Profiler.hpp"
 #include "engine/core/ScriptSystem.hpp"
+#include "engine/graphics/Dlss.hpp"
 #include "engine/graphics/ProceduralMesh.hpp"
 #include "engine/graphics/RayTracing.hpp"
+#include "engine/graphics/RenderFeatures.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/UiSystem.hpp"
 #include "engine/graphics/loaders/FontLoader.hpp"
@@ -93,13 +95,63 @@ void BenchApp::Init(const BenchOptions& options) {
     // TLAS кадра для лучевых теней солнца; меши приносят свой BLAS из загрузчика.
     engine_->RegisterSystem<tryengine::graphics::RayTracingScene>(*vulkan_device_);
     engine_->RegisterSystem<ProceduralMeshCache>(*vulkan_device_);
-    engine_->RegisterSystem<RenderSettings>();
+    // Режим апскейла для сравнительных прогонов: TRY_UPSCALER=quality|balanced|performance|ultra.
+    // Флагом CLI это было бы частью интерфейса бенчмарка, а он пока меряет одну сцену; переменная
+    // окружения не перегружает разбор аргументов, но даёт тот же замер без UI.
+    {
+        auto& settings = engine_->RegisterSystem<RenderSettings>();
+        if (const char* upscaler = std::getenv("TRY_UPSCALER")) {
+            eastl::string_view mode(upscaler);
+            // `dlss-quality` — путь называет префикс, качество хвост. Без снятия префикса
+            // `dlss-performance` остался бы в режиме Quality, то есть не тем, что просили.
+            settings.upscaler = mode.starts_with("dlss") ? Upscaler::Dlss : Upscaler::Spatial;
+            if (mode == "dlss")
+                mode = "quality";
+            else if (mode.starts_with("dlss-"))
+                mode.remove_prefix(5);
+            if (mode == "quality")
+                settings.upscale_quality = UpscaleQuality::Quality;
+            else if (mode == "balanced")
+                settings.upscale_quality = UpscaleQuality::Balanced;
+            else if (mode == "performance")
+                settings.upscale_quality = UpscaleQuality::Performance;
+            else if (mode == "ultra")
+                settings.upscale_quality = UpscaleQuality::UltraPerformance;
+            else
+                settings.upscaler = Upscaler::Off;
+            settings.version++;
+        }
+        // Экспозиция тонмаппинга: у сцены бенчмарка нет компонента `SceneSettings`, поэтому
+        // число приходит из окружения, как и режим апскейла.
+        if (const char* exposure = std::getenv("TRY_BENCH_EXPOSURE")) {
+            settings.exposure = static_cast<float>(atof(exposure));
+            settings.version++;
+        }
+        // Модель DLSS для того же замера: у трансформера и свёрточной модели вдвое разная
+        // цена кадра, и без этой переменной сравнивать `--upscaler dlss-*` можно только с
+        // тем пресетом, который драйвер выбрал сам.
+        if (const char* preset = std::getenv("TRY_DLSS_PRESET")) {
+            eastl::string_view mode(preset);
+            if (mode == "transformer")
+                settings.upscale_preset = UpscalePreset::Transformer;
+            else if (mode == "convolutional")
+                settings.upscale_preset = UpscalePreset::Convolutional;
+            else
+                settings.upscale_preset = UpscalePreset::Default;
+            settings.version++;
+        }
+    }
+    // DLSS и потолок MSAA спрашиваются у устройства один раз, до компиляции скриптов: меню
+    // читает готовый ответ и не предлагает то, чего на этой машине нет.
+    auto& dlss = engine_->RegisterSystem<tryengine::graphics::Dlss>(*vulkan_device_);
+    engine_->RegisterSystem<tryengine::graphics::RenderFeatures>(
+        tryengine::graphics::ProbeRenderFeatures(*vulkan_device_, dlss));
     engine_->RegisterSystem<RenderGraph>(*vulkan_device_);
     if (options.offscreen) {
         // `PresentPass` перевёл бы образ в PRESENT_SRC, а презентовать в offscreen-режиме нечего,
         // поэтому рендер-путь здесь свой — с тем же набором проходов, кроме него.
-        offscreen_render_ =
-            std::make_unique<OffscreenRender>(engine_->Get<RenderGraph>(), *frame_sync_, offscreen_target_, video_);
+        offscreen_render_ = std::make_unique<OffscreenRender>(engine_->Get<RenderGraph>(), *frame_sync_,
+                                                              offscreen_target_, video_, options.dump_path);
     } else {
         engine_->RegisterSystem<trygame::GameRender>(*vulkan_device_, engine_->Get<RenderGraph>(), *swapchain_,
                                                      *frame_sync_);
@@ -220,6 +272,9 @@ void BenchApp::Run() {
 void BenchApp::Shutdown() {
     Profiler::Instance().StopCapture();
     video_.Close();
+    // Дамп берётся до WaitIdle/Destroy: он читает буфер выгрузки последнего измеренного кадра.
+    if (offscreen_render_ != nullptr)
+        offscreen_render_->WriteDump(*vulkan_device_);
     vulkan_device_->WaitIdle();
     offscreen_target_.Destroy(*vulkan_device_);
     LogInfo("BenchApp shutting down...");

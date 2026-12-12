@@ -27,6 +27,8 @@ private:
     void ImportSwapchain(uint32_t image_index) const;
 
     VkExtent2D last_viewport_size_{0, 0};
+    //! Версия RenderSettings прошлого кадра: смена апскейла меняет разрешение рендера.
+    uint32_t last_settings_version_ = 0;
     tryengine::graphics::RenderGraph& rg_;
     tryengine::graphics::VulkanSwapchain& swapchain_;
     tryengine::graphics::FrameSync& frame_sync_;

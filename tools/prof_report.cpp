@@ -174,6 +174,10 @@ int main(const int argc, char** argv) {
             std::printf("zone\t%s\t%s\t%u\t%.4f\t%.4f\t%.1f\n", entry.name.c_str(), kind, keys[i].depth, self_frame,
                         stat.total_ms / static_cast<double>(frames), 100.0 * self_frame / mean_ms);
         }
+        // Counters are not time, so they get their own rows: draws, triangles, descriptor writes.
+        for (uint32_t i = 0; i < profiler.CounterCount(); ++i)
+            std::printf("counter\t%s\t%.1f\t%lld\n", profiler.CounterName(i).c_str(), profiler.CounterMean(i),
+                        static_cast<long long>(profiler.CounterMax(i)));
         return 0;
     }
 
@@ -185,6 +189,16 @@ int main(const int argc, char** argv) {
                 Percentile(sorted_dt, 0.95), Percentile(sorted_dt, 0.99), sorted_dt.back());
     std::printf("fps         mean %.1f  p50 %.1f  1%% low %.1f  0.1%% low %.1f\n", fps_mean,
                 1000.0 / std::max(Percentile(sorted_dt, 0.50), 0.001f), fps_low1, fps_low01);
+
+    // Work done per frame, as opposed to time spent: what a draw call or a triangle costs is a
+    // different question from where the milliseconds went.
+    if (profiler.CounterCount() > 0) {
+        std::printf("\n== frame work ==\n");
+        std::printf("  %-24s %10s %10s\n", "counter", "mean", "max");
+        for (uint32_t i = 0; i < profiler.CounterCount(); ++i)
+            std::printf("  %-24s %10.1f %10lld\n", profiler.CounterName(i).c_str(), profiler.CounterMean(i),
+                        static_cast<long long>(profiler.CounterMax(i)));
+    }
 
     // Total and self time, busiest first.
     std::vector<uint32_t> order;

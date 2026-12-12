@@ -6,6 +6,7 @@
 
 #include "engine/core/Assert.hpp"
 #include "engine/core/Log.hpp"
+#include "engine/graphics/Dlss.hpp"
 
 namespace tryengine::graphics {
 
@@ -143,6 +144,22 @@ VulkanDevice::VulkanDevice(const uint32_t width, const uint32_t height, const ea
                                                                              : "other",
                 VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),
                 VK_VERSION_PATCH(props.apiVersion), props.driverVersion);
+    }
+
+    // NGX (DLSS) спрашивает свои расширения до создания устройства, и включает их оно же:
+    // `VK_NVX_binary_import` и `VK_NVX_image_view_handle` нужны ему, чтобы импортировать
+    // ядра модели DLSS. Без них NGX инициализируется и рапортует
+    // `SuperSampling.Available = 0` — ровно это и было причиной «DLSS недоступен».
+    {
+        const DlssExtensions dlss_extensions = QueryDlssExtensions(instance_, physical_device_);
+        // Инстанс уже создан; `VK_KHR_get_physical_device_properties2` стал ядром в 1.1, а
+        // инстанс у нас 1.4, поэтому требование NGX выполнено самим API.
+        for (const eastl::string& name : dlss_extensions.device)
+            if (vkb_phys_device.enable_extension_if_present(name.c_str()))
+                LogInfo(LogCategory::Graphics, "DLSS: NGX device extension {} enabled", name.c_str());
+            else
+                LogWarn(LogCategory::Graphics, "DLSS: NGX needs device extension {}, but the adapter does not offer it",
+                        name.c_str());
     }
 
     vkb::DeviceBuilder device_builder{vkb_phys_device};

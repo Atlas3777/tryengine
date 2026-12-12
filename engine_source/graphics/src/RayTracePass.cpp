@@ -52,6 +52,15 @@ void RayTracePass::Collect(CollectContext& ctx) {
     if (settings == nullptr || !settings->ray_trace)
         return;
 
+    // The tracer is a consumer of the frame's acceleration structure even when the sun casts
+    // no shadow ray, so the build is asked for before the pass that records it executes. A
+    // stale structure would trace last frame's world, and a missing one skips this frame.
+    if (ctx.cpu_bb.Has(RGTag_v<"TlasBuild">)) {
+        const auto* request = ctx.cpu_bb.GetAs<TlasBuildRequest>(RGTag_v<"TlasBuild">);
+        if (request != nullptr)
+            ctx.cpu_bb.Put(RGTag_v<"TlasBuild">, TlasBuildRequest{request->draws, true});
+    }
+
     // The shader is an engine asset: loaded once and kept for the lifetime of the pass, like
     // the sky shader. A missing asset logs once instead of retrying every frame.
     if (!load_requested_) {
@@ -68,7 +77,7 @@ void RayTracePass::Collect(CollectContext& ctx) {
         return;
 
     const auto* camera = ctx.cpu_bb.GetAs<CameraData>(RGTag_v<"Camera">);
-    const auto* extent = ctx.cpu_bb.GetAs<VkExtent2D>(RGTag_v<"ViewportSize">);
+    const auto* extent = ctx.cpu_bb.GetAs<VkExtent2D>(RGTag_v<"RenderSize">);
     if (camera == nullptr || extent == nullptr)
         return;
     // Before the first scene load the blackboard holds a zero projection; inverting it would
@@ -246,7 +255,7 @@ void RayTracePass::BuildTables() {
 }
 
 void RayTracePass::Setup(RenderGraphBuilder& builder) {
-    color_ = builder.Write(RGTag_v<"SceneColor">, RGUsageHint::ColorAttachment);
+    color_ = builder.Write(RGTag_v<"DisplayColor">, RGUsageHint::ColorAttachment);
 }
 
 void RayTracePass::Execute(RGExecuteContext& ctx) {

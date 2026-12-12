@@ -19,11 +19,13 @@ struct alignas(16) SkyCameraGPU {
     das::float4x4 proj;
     das::float4x4 view_inverse;
     das::float4x4 proj_inverse;
+    das::float4x4 view_proj;
+    das::float4x4 prev_view_proj;
     das::float3 position;
     float _pad = 0.0f;
 };
 
-static_assert(sizeof(SkyCameraGPU) == 272, "SkyCameraGPU must match SkyCamera in Sky.slang");
+static_assert(sizeof(SkyCameraGPU) == 400, "SkyCameraGPU must match SkyCamera in Sky.slang");
 
 // Mirror of SkyPushConstants in Sky.slang.
 struct SkyPushConstants {
@@ -62,6 +64,9 @@ void SkyPass::Setup(RenderGraphBuilder& builder) {
     // colour/depth pair and is ordered after it by registration.
     color_ = builder.Write(RGTag_v<"SceneColor">, RGUsageHint::ColorAttachment);
     depth_ = builder.Write(RGTag_v<"SceneDepth">, RGUsageHint::DepthStencilAttachment);
+    // The sky's own motion vectors land in the target the opaque pass cleared: the background
+    // is not static when the camera turns, and an upscaler that believes it is will smear it.
+    motion_ = builder.Write(RGTag_v<"SceneMotion">, RGUsageHint::ColorAttachment);
 }
 
 void SkyPass::Execute(RGExecuteContext& ctx) {
@@ -69,7 +74,7 @@ void SkyPass::Execute(RGExecuteContext& ctx) {
     if (!shader)
         return;
 
-    const auto* extent = ctx.cpu_bb->GetAs<VkExtent2D>(RGTag_v<"ViewportSize">);
+    const auto* extent = ctx.cpu_bb->GetAs<VkExtent2D>(RGTag_v<"RenderSize">);
     const auto* camera_cpu = ctx.cpu_bb->GetAs<CameraData>(RGTag_v<"Camera">);
     if (!extent || !camera_cpu)
         return;
@@ -79,11 +84,19 @@ void SkyPass::Execute(RGExecuteContext& ctx) {
     if (camera_cpu->proj.m[0].x == 0.0f)
         return;
 
+    // The sky writes into the same motion target as the opaque pass and needs the camera
+    // history for it; the pass that drew the scene is the one that owns that history.
+    const auto* motion = ctx.cpu_bb->GetAs<CameraMotion>(RGTag_v<"CameraMotion">);
+    if (motion == nullptr)
+        return;
+
     SkyCameraGPU camera{};
     camera.view = camera_cpu->view;
-    camera.proj = camera_cpu->proj;
+    camera.proj = motion->jittered_proj;
     camera.view_inverse = das::float4x4_inverse(camera_cpu->view);
-    camera.proj_inverse = das::float4x4_inverse(camera_cpu->proj);
+    camera.proj_inverse = das::float4x4_inverse(motion->jittered_proj);
+    camera.view_proj = motion->view_proj;
+    camera.prev_view_proj = motion->prev_view_proj;
     camera.position = camera_cpu->position;
 
     TransientAllocation camera_alloc = ctx.AllocateTransient(&camera, sizeof(camera), alignof(SkyCameraGPU));
@@ -94,13 +107,19 @@ void SkyPass::Execute(RGExecuteContext& ctx) {
     color_attachment.load_op = VK_ATTACHMENT_LOAD_OP_LOAD;
     color_attachment.store_op = VK_ATTACHMENT_STORE_OP_STORE;
 
+    RGColorAttachment motion_attachment{};
+    motion_attachment.handle = motion_;
+    motion_attachment.load_op = VK_ATTACHMENT_LOAD_OP_LOAD;
+    motion_attachment.store_op = VK_ATTACHMENT_STORE_OP_STORE;
+
     RGDepthStencilAttachment depth_attachment{};
     depth_attachment.handle = depth_;
     depth_attachment.depth_load_op = VK_ATTACHMENT_LOAD_OP_LOAD;
     depth_attachment.depth_store_op = VK_ATTACHMENT_STORE_OP_STORE;
 
     const VkRect2D render_area{{0, 0}, *extent};
-    ctx.BeginRendering({&color_attachment, 1}, &depth_attachment, render_area);
+    const RGColorAttachment color_attachments[] = {color_attachment, motion_attachment};
+    ctx.BeginRendering(color_attachments, &depth_attachment, render_area);
 
     SetViewportScissor(ctx.cmd_buffer, *extent);
     // The fragment stage emits SV_Depth = 1, so the test keeps the sky only where the opaque

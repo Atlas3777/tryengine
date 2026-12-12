@@ -41,7 +41,7 @@ static_assert(sizeof(GridPushConstants) == 32, "GridPushConstants должен �
 }  // namespace
 
 void GridPass::Setup(RenderGraphBuilder& builder) {
-    color_ = builder.Write(RGTag_v<"SceneColor">, RGUsageHint::ColorAttachment);
+    color_ = builder.Write(RGTag_v<"DisplayColor">, RGUsageHint::ColorAttachment);
     depth_ = builder.Write(RGTag_v<"SceneDepth">, RGUsageHint::DepthStencilAttachment);
 }
 
@@ -50,9 +50,9 @@ void GridPass::Execute(RGExecuteContext& ctx) {
     if (!shader)
         return;
 
-    const auto* extent = ctx.cpu_bb->GetAs<VkExtent2D>(RGTag_v<"ViewportSize">);
+    const auto* extent = ctx.cpu_bb->GetAs<VkExtent2D>(RGTag_v<"RenderSize">);
     const auto* camera_cpu = ctx.cpu_bb->GetAs<CameraData>(RGTag_v<"Camera">);
-    TRY_ASSERT(extent && camera_cpu, "ViewportSize/Camera missing in CPUBlackboard!");
+    TRY_ASSERT(extent && camera_cpu, "RenderSize/Camera missing in CPUBlackboard!");
     if (!extent || !camera_cpu)
         return;
 

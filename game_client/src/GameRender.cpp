@@ -5,8 +5,12 @@
 #include "engine/graphics/BlitPass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/PresentPass.hpp"
+#include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/SkyPass.hpp"
+#include "engine/graphics/TlasPass.hpp"
+#include "engine/graphics/TonemapPass.hpp"
 #include "engine/graphics/UiPass.hpp"
+#include "engine/graphics/UpscalePass.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
 
 namespace trygame {
@@ -16,10 +20,15 @@ constexpr uint32_t kMainScope = 1;
 GameRender::GameRender(tryengine::graphics::VulkanDevice& device, tryengine::graphics::RenderGraph& render_graph,
                        tryengine::graphics::VulkanSwapchain& swapchain, tryengine::graphics::FrameSync& frame_sync)
     : rg_(render_graph), swapchain_(swapchain), frame_sync_(frame_sync) {
-    rg_.AddNode<tryengine::graphics::OpaquePass>(kMainScope);
+    rg_.AddNode<tryengine::graphics::TlasPass>(kMainScope);
+    rg_.AddNode<tryengine::graphics::OpaquePass>(kMainScope, true);
     // The sky is the background of the scene colour: it goes right after the pass that owns
     // that colour/depth pair, and before the UI overlay.
     rg_.AddNode<tryengine::graphics::SkyPass>(kMainScope);
+    rg_.AddNode<tryengine::graphics::TonemapPass>(kMainScope);
+    // Everything that writes the scene colour in this scope leaves motion vectors, so the
+    // upscaler may keep a history of it.
+    rg_.AddNode<tryengine::graphics::UpscalePass>(kMainScope, true);
     // Overlay over the scene colour; BlitPass copies the composited image to the swapchain.
     rg_.AddNode<tryengine::graphics::UiPass>(kMainScope, kMainScope);
     rg_.AddNode<tryengine::graphics::BlitPass>(kMainScope);
@@ -80,7 +89,19 @@ void GameRender::Render(tryengine::core::Engine& engine, tryengine::graphics::Vu
     if (camera_res.has_value() && *camera_res != nullptr)
         cam_data = *(*camera_res);
 
+    // Апскейл: сцена рисуется в меньшем разрешении, композит растягивает её в вьюпорт.
+    auto& render_settings = engine.Get<tryengine::graphics::RenderSettings>();
+    // Экспозиция приходит из сцены, поле настроек — транспорт для тонмаппинга.
+    auto look_res = script.SimpleReturnUnsafe<"GetSceneSettings", tryengine::graphics::SceneSettingsData*>();
+    if (look_res.has_value() && *look_res != nullptr)
+        render_settings.exposure = (*look_res)->exposure;
+    if (render_settings.version != last_settings_version_) {
+        last_settings_version_ = render_settings.version;
+        rg_.Invalidate();
+    }
     rg_.GetCPUBlackboard().Put(kMainScope, tryengine::graphics::RGTag_v<"ViewportSize">, game_viewport);
+    rg_.GetCPUBlackboard().Put(kMainScope, tryengine::graphics::RGTag_v<"RenderSize">,
+                               tryengine::graphics::RenderExtent(game_viewport, render_settings));
     rg_.GetCPUBlackboard().Put(kMainScope, tryengine::graphics::RGTag_v<"Camera">, cam_data);
 
     {

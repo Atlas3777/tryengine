@@ -51,6 +51,37 @@ struct DirectionalLightC {
     cast_shadows : float
 }
 
+//! Mirrors `SceneSettingsData` in RenderCommon.hpp: exposure and three pads that keep the
+//! struct 16 bytes, the size the script side allocates.
+struct SceneSettingsC {
+    exposure : float
+    _pad0    : float
+    _pad1    : float
+    _pad2    : float
+}
+
+var scene_settingsC : SceneSettingsC
+
+//! The scene's look for the tonemap pass. The first entity that carries `SceneSettings` wins;
+//! a scene without one renders at exposure 1, so an old scene keeps the brightness it had.
+//! The name is the C++ contract: `SimpleReturnUnsafe<"GetSceneSettings">` looks it up verbatim,
+//! and a snake_case spelling here silently leaves the exposure at its default.
+[export]
+def GetSceneSettings() : SceneSettingsC? {
+    scene_settingsC = SceneSettingsC(exposure = 1.0f, _pad0 = 0.0f, _pad1 = 0.0f, _pad2 = 0.0f)
+
+    var found = false
+    query() $(eid : EntityId; look : SceneSettings) {
+        if (found) {
+            return
+        }
+        found = true
+        scene_settingsC.exposure = look.exposure
+    }
+
+    return unsafe(addr(scene_settingsC))
+}
+
 var directional_lightC : DirectionalLightC
 
 // One directional light per scene: the first entity that carries the component wins and the
@@ -99,12 +130,18 @@ def get_directional_light() : DirectionalLightC? {
 [cpp_layout]
 struct DrawCall{
     matrix : float4x4
+    // Where the draw put this object in the previous frame. Motion vectors are the difference
+    // between the two: the pose the eye saw, not the previous logical step, which is why it
+    // comes from `PrevRenderTransform` and not from `PrevWorldTransform`.
+    prev_matrix : float4x4
     mesh_id : TryMesh const?
     material_id : TryMat const?
     entity_id : uint64
     // Skin palette in the skeleton root's frame (null for a rigid mesh). It already carries
     // the model's placement, so a skinned draw uses an identity model matrix.
     palette : float4x4 const?
+    // The same palette as the previous frame drew it; null when the rig has no history yet.
+    prev_palette : float4x4 const?
     joint_count : uint
     _pad : uint
 }
@@ -115,8 +152,9 @@ def private IdentityMatrix() : float4x4 {
 
 var dcs : array<DrawCall>
 
-def private PushDraw(eid : EntityId; world : WorldTransform; mesh : TryMesh?; material : TryMat?; mesh_scale : float3;
-                     palette : float4x4 const?; joint_count : uint) {
+def private PushDraw(eid : EntityId; world : WorldTransform; prev : PrevRenderTransform; mesh : TryMesh?;
+                     material : TryMat?; mesh_scale : float3; palette : float4x4 const?;
+                     prev_palette : float4x4 const?; joint_count : uint) {
     if (mesh == null || material == null) {
         return
     }
@@ -124,8 +162,11 @@ def private PushDraw(eid : EntityId; world : WorldTransform; mesh : TryMesh?; ma
         mesh_id = mesh,
         material_id = material,
         matrix = joint_count > 0u ? IdentityMatrix() : compose(world.position, world.rotation, world.scale * mesh_scale),
+        prev_matrix = joint_count > 0u ? IdentityMatrix()
+                                       : compose(prev.position, prev.rotation, prev.scale * mesh_scale),
         entity_id = Ecs::EcsRaw(eid),
         palette = palette,
+        prev_palette = prev_palette,
         joint_count = joint_count
     ))
 }
@@ -154,15 +195,25 @@ def get_render_obj() : array<DrawCall>? {
             mesh_scale = scale_cmp.scale
         }
 
+        // The pose the previous frame actually drew. An entity that has never been drawn has
+        // no history, and motion vectors of zero are the right answer for it: nothing moved.
+        var prev_pose := PrevRenderTransform(
+            position = world.position,
+            rotation = world.rotation,
+            scale = world.scale
+        )
+        EcsTryGet(eid, type<PrevRenderTransform>, prev_pose)
+
         var binding := SkinBinding()
         if (EcsTryGet(eid, type<SkinBinding>, binding) && binding.joint_count > 0u) {
             let palette = PaletteOf(binding.pose)
             if (palette != null) {
-                PushDraw(eid, world, mesh.mesh, material.material, mesh_scale, palette, binding.joint_count)
+                PushDraw(eid, world, prev_pose, mesh.mesh, material.material, mesh_scale, palette,
+                         PrevPaletteOf(binding.pose), binding.joint_count)
                 return
             }
         }
-        PushDraw(eid, world, mesh.mesh, material.material, mesh_scale, null, 0u)
+        PushDraw(eid, world, prev_pose, mesh.mesh, material.material, mesh_scale, null, null, 0u)
     }
 
     return unsafe(addr(dcs))

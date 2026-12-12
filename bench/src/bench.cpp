@@ -43,6 +43,8 @@ int main(const int argc, char** argv) {
     options.offscreen = offscreen != nullptr && std::strcmp(offscreen, "0") != 0 && offscreen[0] != '\0';
     if (const char* video = std::getenv("TRY_BENCH_VIDEO"); video != nullptr && *video != '\0')
         options.video_path = video;
+    if (const char* dump = std::getenv("TRY_BENCH_SCREENSHOT"); dump != nullptr && *dump != '\0')
+        options.dump_path = dump;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--show") == 0) {
@@ -67,6 +69,10 @@ int main(const int argc, char** argv) {
         }
         if (std::strcmp(argv[i], "--video") == 0 && i + 1 < argc) {
             options.video_path = argv[++i];
+            continue;
+        }
+        if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
+            options.dump_path = argv[++i];
             continue;
         }
         if (argv[i][0] == '-') {

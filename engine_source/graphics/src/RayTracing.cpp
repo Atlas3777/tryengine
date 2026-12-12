@@ -6,6 +6,7 @@
 #include "engine/core/Assert.hpp"
 #include "engine/core/Log.hpp"
 #include "engine/core/MakeError.hpp"
+#include "engine/core/Profiler.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
 
 namespace tryengine::graphics {
@@ -290,6 +291,7 @@ void RayTracingScene::EnsureCapacity(Slot& slot, uint32_t instance_count) {
 
     // Recreating the slot's structure is safe here: FrameSync waited on this slot's fence in
     // BeginFrame, so the submission that last traced it has finished.
+    TRY_PROFILE_SCOPE("RT.TlasResize");
     DestroySlot(slot);
 
     const VkDevice vk_device = device_.GetDevice();
@@ -303,9 +305,15 @@ void RayTracingScene::EnsureCapacity(Slot& slot, uint32_t instance_count) {
                           VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     instance_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
+    // The instance list is rewritten on the CPU every frame and read once by the build, so it
+    // belongs in cached host memory. Two traps cost 6x each here, both measured on a 3050 with
+    // resizable BAR: `AUTO` prefers device-local and lands in host-visible VRAM (~1.7 us per
+    // instance — every store a PCIe write), and sequential-write access asks for write-combined
+    // memory, which punishes the field-by-field fill of a 64-byte struct (~0.29 us per instance).
+    // Random access is what this buffer actually is: VMA then picks host-cached memory.
     VmaAllocationCreateInfo instance_alloc{};
-    instance_alloc.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-    instance_alloc.usage = VMA_MEMORY_USAGE_AUTO;
+    instance_alloc.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    instance_alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
 
     VmaAllocationInfo instance_alloc_info{};
     if (vmaCreateBuffer(allocator, &instance_info, &instance_alloc, &slot.instance_buffer, &slot.instance_allocation,
@@ -397,6 +405,10 @@ void RayTracingScene::RecordBuild(VkCommandBuffer cmd, uint32_t frame_slot, east
         return;
     last_build_cmd_ = cmd;
 
+    // The build is the frame's most expensive CPU command in a shadowed scene, so it is named
+    // here rather than left inside the caller: whichever pass records it, this is the price.
+    TRY_PROFILE_SCOPE("RT.TlasBuild");
+
     // Skinned meshes are skipped: a skinned mesh's device positions stay in the bind pose, and
     // a shadow that does not follow the animation is worse than no shadow.
     uint32_t instance_count = 0;
@@ -411,25 +423,31 @@ void RayTracingScene::RecordBuild(VkCommandBuffer cmd, uint32_t frame_slot, east
 
     auto* instances = static_cast<VkAccelerationStructureInstanceKHR*>(slot.instance_mapped);
     uint32_t written = 0;
-    for (size_t draw_index = 0; draw_index < draws.size(); ++draw_index) {
-        const MeshDrawCall& draw = draws[draw_index];
-        if (!draw.mesh || draw.mesh->blas.handle == VK_NULL_HANDLE || draw.joint_count != 0)
-            continue;
+    {
+        // Filling the instance list is the part that lives or dies by the buffer's memory type
+        // (see the allocation below): field-by-field stores into the wrong heap cost more than
+        // the build itself.
+        TRY_PROFILE_SCOPE("RT.TlasFill");
+        for (size_t draw_index = 0; draw_index < draws.size(); ++draw_index) {
+            const MeshDrawCall& draw = draws[draw_index];
+            if (!draw.mesh || draw.mesh->blas.handle == VK_NULL_HANDLE || draw.joint_count != 0)
+                continue;
 
-        VkAccelerationStructureInstanceKHR& instance = instances[written++];
-        instance = VkAccelerationStructureInstanceKHR{};
-        instance.transform = ToVkTransform(draw.model_matrix);
-        // The slot in the frame's draw list, not the packed instance number: a pass that walks
-        // the same list (the ray tracer) can address its per-draw table by the hit's custom
-        // index without knowing which draws were skipped.
-        instance.instanceCustomIndex = static_cast<uint32_t>(draw_index);
-        instance.mask = 0xFF;
-        instance.instanceShaderBindingTableRecordOffset = 0;
-        // Face culling is disabled per instance: an occluder must block the shadow ray from
-        // either side, otherwise a thin or inverted mesh leaks light under the surface.
-        instance.flags =
-            static_cast<VkGeometryInstanceFlagsKHR>(VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR);
-        instance.accelerationStructureReference = draw.mesh->blas.address;
+            VkAccelerationStructureInstanceKHR& instance = instances[written++];
+            instance = VkAccelerationStructureInstanceKHR{};
+            instance.transform = ToVkTransform(draw.model_matrix);
+            // The slot in the frame's draw list, not the packed instance number: a pass that walks
+            // the same list (the ray tracer) can address its per-draw table by the hit's custom
+            // index without knowing which draws were skipped.
+            instance.instanceCustomIndex = static_cast<uint32_t>(draw_index);
+            instance.mask = 0xFF;
+            instance.instanceShaderBindingTableRecordOffset = 0;
+            // Face culling is disabled per instance: an occluder must block the shadow ray from
+            // either side, otherwise a thin or inverted mesh leaks light under the surface.
+            instance.flags =
+                static_cast<VkGeometryInstanceFlagsKHR>(VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR);
+            instance.accelerationStructureReference = draw.mesh->blas.address;
+        }
     }
 
     VkAccelerationStructureGeometryInstancesDataKHR instances_data{
@@ -456,7 +474,10 @@ void RayTracingScene::RecordBuild(VkCommandBuffer cmd, uint32_t frame_slot, east
     range.primitiveCount = written;
 
     const VkAccelerationStructureBuildRangeInfoKHR* ranges[] = {&range};
-    vkCmdBuildAccelerationStructuresKHR(cmd, 1, &build_info, ranges);
+    {
+        TRY_PROFILE_SCOPE("RT.TlasRecord");
+        vkCmdBuildAccelerationStructuresKHR(cmd, 1, &build_info, ranges);
+    }
 
     // Shadow rays read the structure from the fragment stage of the draws that follow.
     VkMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};

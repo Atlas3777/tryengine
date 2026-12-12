@@ -16,11 +16,17 @@
 //!   Repeat   u8 tag=3, varint dt_us, count x (varint start_us, varint duration_us)
 //!   event    varint scope, varint start_us, varint duration_us, varint parent_code,
 //!            u8 depth | kind << 5
+//!   Counter  u8 tag=5, varint id, varint length, name bytes
+//!   Values   u8 tag=4, varint count, count x (varint counter id, varint value)
 //!
 //! `parent_code` is 0 for a root and `index - parent` otherwise: 1 for the common "child of
 //! the call right before it", small for every real tree. A Repeat record reuses the previous
 //! frame's whole structure (scope, parent, depth and kind of every event), so a steady loop
 //! costs two varints per call instead of five.
+//!
+//! A Values record follows the frame it belongs to and carries that frame's counters (draw
+//! calls, triangles, ...). They are separate from events on purpose: a counter is a count of
+//! work, not a duration, and the time tables have nowhere to put it.
 //!
 //! At 1000 fps with 14 calls per frame that is ~60 bytes per frame: a capture of a few
 //! minutes is a couple of megabytes, where the CSV export of the same run was ~200 MB.
@@ -39,6 +45,7 @@
 namespace tryengine::core {
 
 struct ProfileEvent;
+struct ProfileCounterValue;
 
 /// `logs/<prefix>-YYYYMMDD-HHMMSS`; creates ./logs on the way. Callers append their own
 /// extension, so the two files of one capture share a timestamp.
@@ -92,6 +99,12 @@ public:
     /// One closed frame, with its calls in the order they were opened (parents before
     /// children, which is what makes `parent_code` a small number).
     void WriteFrame(float dt_ms, const ProfileEvent* events, size_t count);
+
+    /// Name table entry for a counter. Must precede the first Values record that uses `id`.
+    void WriteCounter(uint32_t id, const eastl::string_view name);
+
+    /// The counters of the frame just written.
+    void WriteCounters(const ProfileCounterValue* values, size_t count);
 
 private:
     /// Structure of one call: everything a Repeat record can take from the previous frame.

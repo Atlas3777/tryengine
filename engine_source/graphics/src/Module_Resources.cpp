@@ -4,8 +4,10 @@
 #include <daScript/simulate/aot_builtin_string.h>
 
 #include "engine/core/TryengineContext.hpp"
+#include "engine/graphics/Dlss.hpp"
 #include "engine/graphics/MaterialConfig.hpp"
 #include "engine/graphics/ProceduralMesh.hpp"
+#include "engine/graphics/RenderFeatures.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/RuntimeTypes.hpp"
 #include "engine/graphics/UiSystem.hpp"
@@ -202,6 +204,75 @@ void SetWireframeEnabled(bool enabled, das::Context* ctx) {
     auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
     if (settings)
         settings->wireframe = enabled;
+}
+
+//! Как сцена попадает в целевое разрешение, зеркало `RenderSettings::upscaler` для меню View:
+//! 0 — без апскейла, 1 — билинейный композит, 2 — DLSS. Меню предлагает не числа, а пары
+//! «режим + качество», поэтому режим и качество — отдельные сеттеры, и каждый поднимает
+//! `RenderSettings::version`: граф собран под разрешение рендера, и без пересборки сцена
+//! нарисуется в старом размере.
+int UpscalerMode(das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    return settings ? static_cast<int>(settings->upscaler) : 0;
+}
+
+void SetUpscalerMode(int mode, das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    if (settings == nullptr)
+        return;
+    const int clamped = mode < 0 ? 0 : (mode > 2 ? 2 : mode);
+    if (static_cast<int>(settings->upscaler) == clamped)
+        return;
+    settings->upscaler = static_cast<tryengine::graphics::Upscaler>(clamped);
+    settings->version++;
+}
+
+//! Качество апскейла в нумерации `UpscaleQuality`: 0 — Quality, 3 — Ultra Performance.
+int UpscaleQualityLevel(das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    return settings ? static_cast<int>(settings->upscale_quality) : 0;
+}
+
+void SetUpscaleQualityLevel(int level, das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    if (settings == nullptr)
+        return;
+    const int clamped = level < 0 ? 0 : (level > 3 ? 3 : level);
+    if (static_cast<int>(settings->upscale_quality) == clamped)
+        return;
+    settings->upscale_quality = static_cast<tryengine::graphics::UpscaleQuality>(clamped);
+    settings->version++;
+}
+
+//! Модель DLSS: 0 — выбор драйвера, 1 — трансформер (лучшая картинка), 2 — свёрточная
+//! (вдвое дешевле). Граф не меняется — фичу пересоздаёт сам `Dlss`, поэтому версии здесь нет.
+int UpscalePresetKind(das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    return settings ? static_cast<int>(settings->upscale_preset) : 0;
+}
+
+void SetUpscalePresetKind(int kind, das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
+    if (settings == nullptr)
+        return;
+    const int clamped = kind < 0 ? 0 : (kind > 2 ? 2 : kind);
+    settings->upscale_preset = static_cast<tryengine::graphics::UpscalePreset>(clamped);
+}
+
+//! Есть ли на этой машине DLSS: меню иначе предложит пункт, которого не будет.
+bool DlssAvailable(das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    if (try_ctx == nullptr)
+        return false;
+    const auto* features = try_ctx->engine.TryGet<tryengine::graphics::RenderFeatures>();
+    const auto* dlss = try_ctx->engine.TryGet<tryengine::graphics::Dlss>();
+    return features != nullptr && features->dlss && dlss != nullptr && dlss->Available();
 }
 
 //! Ray-traced preview of the scene, the View menu mirror of `RenderSettings::ray_trace`.
@@ -617,6 +688,20 @@ public:
                                                        "WireframeEnabled");
         das::addExtern<DAS_BIND_FUN(SetWireframeEnabled)>(*this, lib, "SetWireframeEnabled",
                                                           das::SideEffects::accessGlobal, "SetWireframeEnabled");
+        das::addExtern<DAS_BIND_FUN(UpscalerMode)>(*this, lib, "UpscalerMode", das::SideEffects::accessGlobal,
+                                                   "UpscalerMode");
+        das::addExtern<DAS_BIND_FUN(SetUpscalerMode)>(*this, lib, "SetUpscalerMode", das::SideEffects::accessGlobal,
+                                                      "SetUpscalerMode");
+        das::addExtern<DAS_BIND_FUN(UpscaleQualityLevel)>(*this, lib, "UpscaleQualityLevel",
+                                                          das::SideEffects::accessGlobal, "UpscaleQualityLevel");
+        das::addExtern<DAS_BIND_FUN(SetUpscaleQualityLevel)>(*this, lib, "SetUpscaleQualityLevel",
+                                                             das::SideEffects::accessGlobal, "SetUpscaleQualityLevel");
+        das::addExtern<DAS_BIND_FUN(UpscalePresetKind)>(*this, lib, "UpscalePresetKind", das::SideEffects::accessGlobal,
+                                                        "UpscalePresetKind");
+        das::addExtern<DAS_BIND_FUN(SetUpscalePresetKind)>(*this, lib, "SetUpscalePresetKind",
+                                                           das::SideEffects::accessGlobal, "SetUpscalePresetKind");
+        das::addExtern<DAS_BIND_FUN(DlssAvailable)>(*this, lib, "DlssAvailable", das::SideEffects::accessGlobal,
+                                                    "DlssAvailable");
         das::addExtern<DAS_BIND_FUN(RayTraceEnabled)>(*this, lib, "RayTraceEnabled", das::SideEffects::accessGlobal,
                                                       "RayTraceEnabled");
         das::addExtern<DAS_BIND_FUN(SetRayTraceAccumulateEnabled)>(

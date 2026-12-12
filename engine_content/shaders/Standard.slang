@@ -82,21 +82,31 @@ PBRVSOutput mainVS(uint vertexID : SV_VertexID, uint objectIndex : SV_InstanceID
     return vsMainGeneric<PBRVSOutput>(vertexID, objectIndex);
 }
 
+// Two targets out of one pass: the shaded colour and the screen motion of the surface. The
+// upscaler reads both, and a second pass over the object table to produce the vectors would
+// cost the whole opaque draw again.
+struct PBRFragOutput
+{
+    float4 color  : SV_Target0;
+    // Previous minus current clip position, in NDC: NGX scales it to render pixels itself.
+    float2 motion : SV_Target1;
+};
+
 [shader("fragment")]
 // The shadow ray needs the SPIR-V ray-query capability. Without an explicit requirement Slang
 // upgrades the profile on its own and logs a warning on every import; requiring it makes the
 // target explicit and the import log quiet.
 [require(spirv, spvRayQueryKHR)]
-float4 fsMain(PBRVSOutput input) : SV_Target
+PBRFragOutput fsMain(PBRVSOutput input)
 {
     // ---- 1. Material ----
     // The albedo texture is imported through an sRGB format, so the sampler already returned
     // linear values; the packed tint is decoded here. Both are multiplied in linear space.
-    float4 texel = albedo_map.Sample(input.outTexCoord);
+    float4 texel = albedo_map.SampleBias(input.outTexCoord, pc.fragment->mipBias);
     float4 tint = UnpackColor(albedo_color);
     float3 albedo = texel.rgb * tint.rgb;
 
-    float4 mr = metallic_roughness_map.Sample(input.outTexCoord);
+    float4 mr = metallic_roughness_map.SampleBias(input.outTexCoord, pc.fragment->mipBias);
     Surface surface = MakeSurface(albedo, roughness * mr.g, metallic * mr.b, transmission, ior);
 
     float3 N = normalize(input.outNormal);
@@ -131,5 +141,8 @@ float4 fsMain(PBRVSOutput input) : SV_Target
         color += EvaluateDirect(surface, N, V, L, radiance, shadow);
     }
 
-    return float4(color, texel.a * tint.a);  // alpha = albedo tint * texture alpha
+    PBRFragOutput output;
+    output.color  = float4(color, texel.a * tint.a);  // alpha = albedo tint * texture alpha
+    output.motion = screenMotion(input.outCurClip, input.outPrevClip);
+    return output;
 }

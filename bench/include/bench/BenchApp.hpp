@@ -31,6 +31,9 @@ struct BenchOptions {
     bool offscreen = false;
     //! FIFO, в который ffmpeg читает кадры замера (BGRA8). Пусто — без записи.
     eastl::string video_path;
+    //! Файл, в который пишется последний кадр замера (PPM, без кодировщика). Пусто — без дампа.
+    //! Ровно те байты, что видит игрок: сравнивать качество апскейла можно только по ним.
+    eastl::string dump_path;
 };
 
 class BenchApp {

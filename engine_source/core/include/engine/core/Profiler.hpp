@@ -14,6 +14,7 @@
 //!   TRY_PROFILE_BEGIN_FRAME("EditorApp::Run");  // top of the frame body, opens the root
 //!   TRY_PROFILE_SCOPE(name);                    // any block/function
 //!   TRY_PROFILE_FUNCTION();                     // name = __FUNCTION__
+//!   TRY_PROFILE_COUNTER(name, value);           // a count, not a duration (draws, triangles)
 //!   TRY_PROFILE_END_FRAME();                    // bottom of the frame body
 //!
 //! The frame is delimited by the profiler, not by the app: BeginFrame opens the root scope and
@@ -52,6 +53,8 @@ namespace tryengine::core {
 
 /// Upper bound of registered scopes; overflow is dropped instead of reallocating.
 inline constexpr uint32_t kProfilerMaxScopes = 512;
+/// Upper bound of registered counters, which are a handful by nature (draws, triangles, ...).
+inline constexpr uint32_t kProfilerMaxCounters = 32;
 /// Depth the timeline draws; deeper calls are clamped to the last lane.
 inline constexpr uint32_t kProfilerMaxDepth = 32;
 /// Hash table size for scope lookup: power of two, open addressing.
@@ -77,10 +80,26 @@ struct ProfileEvent {
     uint8_t kind = 0;     ///< ProfileScopeKind
 };
 
-/// A closed frame: total duration plus every call that happened in it.
+/// A number recorded for one frame that is not a duration: draw calls, triangles, descriptor
+/// writes. Scopes answer "where did the time go"; counters answer "how much work was there",
+/// and averaging them into the time table would only hide that.
+struct ProfileCounterValue {
+    uint32_t id = 0;
+    int64_t value = 0;
+};
+
+/// A closed frame: total duration plus every call and every counter that happened in it.
 struct ProfileFrameRecord {
     float delta_ms = 0.0f;
     eastl::vector<ProfileEvent> events;
+    eastl::vector<ProfileCounterValue> counters;
+};
+
+/// One registered counter. Values are not kept twice: they live in the frames that recorded
+/// them, which is also what the report walks.
+struct ProfileCounterEntry {
+    eastl::string name;
+    uint32_t first_frame = 0;
 };
 
 /// One registered name. `totals[i]` is the summed time in frame `first_frame + i`.
@@ -249,6 +268,27 @@ public:
                                       static_cast<uint8_t>(ProfileScopeKind::Gpu)});
     }
 
+    /// Adds to a counter of the frame being measured. Counters are counts of work (draw calls,
+    /// triangles, descriptor writes), not durations: two passes that each draw add to the same
+    /// frame total. Recording off drops the value, exactly like a scope.
+    void AddCounter(const eastl::string_view name, const int64_t value) {
+        if (!recording_.load(std::memory_order_relaxed))
+            return;
+        std::lock_guard lock(mutex_);
+        if (!frame_open_)
+            OpenFrameLocked(std::chrono::steady_clock::now());
+        const uint32_t id = GetOrRegisterCounter(name);
+        if (id == kInvalidId)
+            return;
+        for (ProfileCounterValue& counter : current_counters_) {
+            if (counter.id == id) {
+                counter.value += value;
+                return;
+            }
+        }
+        current_counters_.push_back(ProfileCounterValue{id, value});
+    }
+
     /// Opens a frame and its root scope. The frame runs from the end of the previous frame to
     /// the end of this one, so the root covers the loop tail as well: nothing the app does
     /// between iterations falls outside of the frame, and the frame time stays wall-clock true.
@@ -333,6 +373,54 @@ public:
         return scope_count_;
     }
 
+    [[nodiscard]] uint32_t CounterCount() const {
+        std::lock_guard lock(mutex_);
+        return counter_count_;
+    }
+
+    /// Name of a registered counter, or an empty string for an unknown index.
+    [[nodiscard]] eastl::string CounterName(const uint32_t index) const {
+        std::lock_guard lock(mutex_);
+        return index < counter_count_ ? counters_[index].name : eastl::string{};
+    }
+
+    /// Mean of a counter over the frames that recorded it: a draw count is not a duration, so
+    /// the time table has nowhere to put it and this is what a report prints instead.
+    [[nodiscard]] double CounterMean(const uint32_t index) const {
+        std::lock_guard lock(mutex_);
+        if (index >= counter_count_)
+            return 0.0;
+        int64_t sum = 0;
+        uint32_t frames = 0;
+        for (const ProfileFrameRecord& record : frames_) {
+            for (const ProfileCounterValue& counter : record.counters) {
+                if (counter.id != index)
+                    continue;
+                sum += counter.value;
+                ++frames;
+                break;
+            }
+        }
+        return frames > 0 ? static_cast<double>(sum) / static_cast<double>(frames) : 0.0;
+    }
+
+    /// Largest value a counter reached in the capture.
+    [[nodiscard]] int64_t CounterMax(const uint32_t index) const {
+        std::lock_guard lock(mutex_);
+        if (index >= counter_count_)
+            return 0;
+        int64_t result = 0;
+        for (const ProfileFrameRecord& record : frames_) {
+            for (const ProfileCounterValue& counter : record.counters) {
+                if (counter.id != index)
+                    continue;
+                result = eastl::max(result, counter.value);
+                break;
+            }
+        }
+        return result;
+    }
+
     [[nodiscard]] const ProfileScopeEntry& Scope(const uint32_t index) const {
         std::lock_guard lock(mutex_);
         if (index >= scope_count_) {
@@ -390,6 +478,7 @@ public:
         StopCaptureLocked();
         frames_.clear();
         current_events_.clear();
+        current_counters_.clear();
         frame_open_ = false;
         frame_root_id_ = 0;
         last_closed_ms_ = 0.0f;
@@ -398,6 +487,9 @@ public:
         for (uint32_t i = 0; i < scope_count_; ++i)
             entries_[i] = ProfileScopeEntry{};
         scope_count_ = 0;
+        for (uint32_t i = 0; i < counter_count_; ++i)
+            counters_[i] = ProfileCounterEntry{};
+        counter_count_ = 0;
         std::fill(std::begin(buckets_), std::end(buckets_), -1);
         status_prev_ms_.clear();
         status_prev_frames_ = 0;
@@ -439,6 +531,8 @@ public:
     [[nodiscard]] float RangeScopeMs(uint32_t scope, uint32_t first, uint32_t last) const;
 
 private:
+    static constexpr uint32_t kInvalidId = 0xFFFFFFFFu;
+
     Profiler() {
         std::fill(std::begin(buckets_), std::end(buckets_), -1);
     }
@@ -491,11 +585,14 @@ private:
     void CommitFrameLocked(const float frame_ms) {
         last_frame_ms_ = frame_ms;
         if (recording_.load(std::memory_order_relaxed)) {
-            frames_.push_back(ProfileFrameRecord{frame_ms, eastl::move(current_events_)});
+            ProfileFrameRecord record{frame_ms, eastl::move(current_events_)};
+            record.counters = eastl::move(current_counters_);
+            frames_.push_back(eastl::move(record));
             // Кадр стал историей — только теперь его можно отдать в лог и в строку статуса.
             WriteCaptureLocked();
         }
         current_events_.clear();
+        current_counters_.clear();
         frame_open_ = false;
         // Брони открытых зон теперь указывают в историю: пусть такие зоны закроются заново.
         ++serial_;
@@ -560,6 +657,20 @@ private:
 
     void StopCaptureLocked();
 
+    /// Id of the counter, registering it (and announcing it to a running capture) on first use.
+    uint32_t GetOrRegisterCounter(const eastl::string_view name) {
+        for (uint32_t i = 0; i < counter_count_; ++i)
+            if (counters_[i].name == name)
+                return i;
+        if (counter_count_ >= kProfilerMaxCounters)
+            return kInvalidId;
+        const uint32_t id = counter_count_++;
+        counters_[id].name = name;
+        counters_[id].first_frame = static_cast<uint32_t>(frames_.size());
+        capture_.WriteCounter(id, name);
+        return id;
+    }
+
     /// Отдаёт кадр в бинарный поток и раз в секунду дописывает строку статуса.
     void WriteCaptureLocked();
     void WritePendingFramesLocked(size_t ready);
@@ -567,11 +678,14 @@ private:
 
     mutable std::mutex mutex_;
     ProfileScopeEntry entries_[kProfilerMaxScopes]{};
+    ProfileCounterEntry counters_[kProfilerMaxCounters]{};
+    uint32_t counter_count_ = 0;
     int32_t buckets_[kProfilerHashSize];
     uint32_t scope_count_ = 0;
 
     eastl::vector<ProfileFrameRecord> frames_;
     eastl::vector<ProfileEvent> current_events_;
+    eastl::vector<ProfileCounterValue> current_counters_;
     bool frame_open_ = false;
     uint64_t frame_root_id_ = 0;   // token of the root scope opened by BeginFrame, 0 = none
     float last_closed_ms_ = 0.0f;  // duration of the call EndScope closed last: the frame delta
@@ -617,6 +731,7 @@ private:
 #define TRY_PROFILE_FUNCTION() TRY_PROFILE_SCOPE(__FUNCTION__)
 #define TRY_PROFILE_BEGIN_FRAME(name) ::tryengine::core::Profiler::Instance().BeginFrame(name)
 #define TRY_PROFILE_END_FRAME() ::tryengine::core::Profiler::Instance().EndFrame()
+#define TRY_PROFILE_COUNTER(name, value) ::tryengine::core::Profiler::Instance().AddCounter(name, value)
 
 #else  // TRY_PROFILE_ENABLED
 
@@ -626,5 +741,6 @@ private:
 #define TRY_PROFILE_FUNCTION() ((void) 0)
 #define TRY_PROFILE_BEGIN_FRAME(name) ((void) 0)
 #define TRY_PROFILE_END_FRAME() ((void) 0)
+#define TRY_PROFILE_COUNTER(name, value) ((void) 0)
 
 #endif  // TRY_PROFILE_ENABLED

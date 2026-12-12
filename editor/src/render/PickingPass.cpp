@@ -132,7 +132,7 @@ void PickingPass::Collect(tryengine::graphics::CollectContext& ctx) {
 }
 
 void PickingPass::Setup(tryengine::graphics::RenderGraphBuilder& builder) {
-    const auto* extent = builder.GetCPUBlackboard().GetAs<VkExtent2D>(tryengine::graphics::RGTag_v<"ViewportSize">);
+    const auto* extent = builder.GetCPUBlackboard().GetAs<VkExtent2D>(tryengine::graphics::RGTag_v<"RenderSize">);
     if (!extent || extent->width == 0 || extent->height == 0)
         return;
 
@@ -160,11 +160,19 @@ void PickingPass::Execute(tryengine::graphics::RGExecuteContext& ctx) {
     if (!requested_ || !opaque_)
         return;
 
-    const auto* extent = ctx.cpu_bb->GetAs<VkExtent2D>(tryengine::graphics::RGTag_v<"ViewportSize">);
+    const auto* extent = ctx.cpu_bb->GetAs<VkExtent2D>(tryengine::graphics::RGTag_v<"RenderSize">);
     const auto* camera_cpu = ctx.cpu_bb->GetAs<tryengine::graphics::CameraData>(tryengine::graphics::RGTag_v<"Camera">);
-    TRY_ASSERT(extent && camera_cpu, "ViewportSize/Camera missing in CPUBlackboard!");
+    TRY_ASSERT(extent && camera_cpu, "RenderSize/Camera missing in CPUBlackboard!");
     const uint32_t width = extent->width;
     const uint32_t height = extent->height;
+
+    // Мышь приходит в пикселях целевого разрешения, а пикинг рисуется в разрешении рендера:
+    // без пересчёта клик с включённым апскейлом попадал бы мимо курсора.
+    const auto* target_extent = ctx.cpu_bb->GetAs<VkExtent2D>(tryengine::graphics::RGTag_v<"ViewportSize">);
+    const uint32_t pick_x =
+        target_extent && target_extent->width > 0 ? mouse_x_ * width / target_extent->width : mouse_x_;
+    const uint32_t pick_y =
+        target_extent && target_extent->height > 0 ? mouse_y_ * height / target_extent->height : mouse_y_;
 
     // 1. Отбор валидных мешей из OpaquePass
     eastl::vector<tryengine::graphics::MeshDrawCall> valid_draws;
@@ -294,8 +302,8 @@ void PickingPass::Execute(tryengine::graphics::RGExecuteContext& ctx) {
     dep_info.pImageMemoryBarriers = &barrier;
     vkCmdPipelineBarrier2(ctx.cmd_buffer, &dep_info);
 
-    const int32_t x = std::clamp(static_cast<int32_t>(mouse_x_), 0, static_cast<int32_t>(width) - 1);
-    const int32_t y = std::clamp(static_cast<int32_t>(mouse_y_), 0, static_cast<int32_t>(height) - 1);
+    const int32_t x = std::clamp(static_cast<int32_t>(pick_x), 0, static_cast<int32_t>(width) - 1);
+    const int32_t y = std::clamp(static_cast<int32_t>(pick_y), 0, static_cast<int32_t>(height) - 1);
 
     VkBufferImageCopy2 copy_region{VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2};
     copy_region.bufferOffset = 0;

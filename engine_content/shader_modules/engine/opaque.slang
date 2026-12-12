@@ -28,6 +28,11 @@ public struct FragmentData
     public float4      ambientColor;
     public float4      viewPos;
     public DirectionalLight sun;
+    // Negative bias on every material texture sample while the scene is rendered below the
+    // target resolution. A smaller render target makes screen-space derivatives larger, so
+    // the hardware picks a coarser mip and the upscaler gets detail that is already gone;
+    // log2(render / target) puts the level back where it was at native resolution.
+    public float       mipBias;
 };
 
 public struct DrawPushConstants<TFragmentData>
@@ -61,6 +66,11 @@ public struct PBRVSOutput : IVertexOutput
     public float3 outFragPos  : TEXCOORD1;
     public float3 outNormal   : NORMAL;
     public float2 outTexCoord : TEXCOORD0;
+    // Clip positions of this vertex now and in the previous frame, both without the sub-pixel
+    // jitter (see `screenMotion`). Interpolated, they hand the fragment its own motion; the
+    // jittered projection never appears here, which is what NGX wants.
+    public float4 outCurClip  : TEXCOORD2;
+    public float4 outPrevClip : TEXCOORD3;
 
     public float4 position    : SV_Position;
 
@@ -72,6 +82,8 @@ public struct PBRVSOutput : IVertexOutput
         output.outFragPos  = worldPos.xyz;
         output.outNormal   = ctx.getNormal();
         output.outTexCoord = ctx.getTexCoord0();
+        output.outCurClip  = mul(worldPos, ctx.camera->viewProj);
+        output.outPrevClip = mul(ctx.getPrevWorldPosition(), ctx.camera->prevViewProj);
         output.position    = ctx.getClipPosition(worldPos);
 
         return output;

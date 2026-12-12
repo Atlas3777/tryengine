@@ -3,6 +3,7 @@
 #include <EASTL/algorithm.h>
 #include <algorithm>
 
+#include "engine/core/Profiler.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
 
 namespace tryengine::graphics {
@@ -658,6 +659,7 @@ void RenderGraph::RefreshActive() {
 }
 
 void RenderGraph::Collect(core::Engine& engine) {
+    TRY_PROFILE_SCOPE("Render.Collect");
     RefreshActive();
     for (size_t i = 0; i < nodes_.size(); ++i) {
         if (nodes_[i].active) {
@@ -698,6 +700,7 @@ void RenderGraph::ResolveTagBindings() {
 }
 
 void RenderGraph::Compile() {
+    TRY_PROFILE_SCOPE("Render.Compile");
     RefreshActive();
     if (dirty_) {
         Rebuild();
@@ -1032,6 +1035,7 @@ void RenderGraph::BuildBarriers() {
 }
 
 void RenderGraph::Execute(VkCommandBuffer cmd) {
+    TRY_PROFILE_SCOPE("Render.Execute");
     TRY_ASSERT(!dirty_, "RenderGraph::Execute вызван без Compile");
     RGExecuteContext ctx;
     ctx.device = device_.GetDevice();

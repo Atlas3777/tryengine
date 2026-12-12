@@ -25,6 +25,8 @@ constexpr char kMagic[8] = {'T', 'R', 'Y', 'P', 'F', 'L', '0', '1'};
 constexpr uint8_t kTagScope = 1;
 constexpr uint8_t kTagFrame = 2;
 constexpr uint8_t kTagRepeat = 3;
+constexpr uint8_t kTagValues = 4;
+constexpr uint8_t kTagCounter = 5;
 
 /// LEB128 reader over a FILE*. Every read answers false on EOF or garbage.
 struct LogReader {
@@ -90,6 +92,8 @@ bool Profiler::StartCapture(const uint64_t max_bytes) {
     // потока не узнал бы их имён.
     for (uint32_t i = 0; i < scope_count_; ++i)
         capture_.WriteScope(i, static_cast<uint8_t>(entries_[i].kind), entries_[i].depth, entries_[i].name);
+    for (uint32_t i = 0; i < counter_count_; ++i)
+        capture_.WriteCounter(i, counters_[i].name);
 
     eastl::string status_path = base;
     status_path += ".txt";
@@ -177,6 +181,7 @@ void Profiler::WritePendingFramesLocked(const size_t ready) {
     for (; capture_next_frame_ < ready && capture_.IsActive(); ++capture_next_frame_) {
         const ProfileFrameRecord& record = frames_[capture_next_frame_];
         capture_.WriteFrame(record.delta_ms, record.events.data(), record.events.size());
+        capture_.WriteCounters(record.counters.data(), record.counters.size());
     }
 }
 
@@ -289,9 +294,12 @@ eastl::string Profiler::ExportToLogs() const {
 
     for (uint32_t i = 0; i < scope_count_; ++i)
         log.WriteScope(i, static_cast<uint8_t>(entries_[i].kind), entries_[i].depth, entries_[i].name);
+    for (uint32_t i = 0; i < counter_count_; ++i)
+        log.WriteCounter(i, counters_[i].name);
     uint64_t events = 0;
     for (const auto& record : frames_) {
         log.WriteFrame(record.delta_ms, record.events.data(), record.events.size());
+        log.WriteCounters(record.counters.data(), record.counters.size());
         events += record.events.size();
     }
     log.Stop();
@@ -320,9 +328,11 @@ bool Profiler::ImportLog(const eastl::string_view path) {
     // Разбор идёт в отдельные контейнеры: история не должна пострадать от битого файла.
     eastl::vector<ProfileFrameRecord> frames;
     eastl::vector<ProfileScopeEntry> entries(kProfilerMaxScopes);
+    eastl::vector<ProfileCounterEntry> counters(kProfilerMaxCounters);
     eastl::vector<ImportedKey> structure;
     bool have_structure = false;
     uint32_t scope_count = 0;
+    uint32_t counter_count = 0;
 
     auto fail = [&](const char* reason) {
         std::fclose(file);
@@ -374,9 +384,42 @@ bool Profiler::ImportLog(const eastl::string_view path) {
             scope_count = eastl::max(scope_count, static_cast<uint32_t>(id) + 1);
             continue;
         }
+        if (tag == kTagCounter) {
+            uint64_t id = 0;
+            uint64_t length = 0;
+            if (!reader.Varint(id) || !reader.Varint(length))
+                return fail("truncated counter record");
+            if (id >= kProfilerMaxCounters || length > 4096)
+                return fail("bad counter record");
+            eastl::string name;
+            name.resize(static_cast<size_t>(length));
+            if (length > 0 && !reader.Raw(name.data(), static_cast<size_t>(length)))
+                return fail("truncated counter name");
+            counters[static_cast<size_t>(id)].name = eastl::move(name);
+            counters[static_cast<size_t>(id)].first_frame = static_cast<uint32_t>(frames.size());
+            counter_count = eastl::max(counter_count, static_cast<uint32_t>(id) + 1);
+            continue;
+        }
+        if (tag == kTagValues) {
+            if (frames.empty())
+                return fail("counter values before any frame");
+            uint64_t count = 0;
+            if (!reader.Varint(count) || count > kProfilerMaxCounters)
+                return fail("bad counter value count");
+            for (uint64_t i = 0; i < count; ++i) {
+                uint64_t id = 0;
+                uint64_t value = 0;
+                if (!reader.Varint(id) || !reader.Varint(value))
+                    return fail("truncated counter value");
+                if (id >= counter_count)
+                    return fail("counter value refers to an unknown counter");
+                frames.back().counters.push_back(
+                    ProfileCounterValue{static_cast<uint32_t>(id), static_cast<int64_t>(value)});
+            }
+            continue;
+        }
         if (tag != kTagFrame && tag != kTagRepeat)
             return fail("unknown record tag");
-
         uint64_t dt_us = 0;
         if (!reader.Varint(dt_us))
             return fail("truncated frame record");
@@ -458,6 +501,11 @@ bool Profiler::ImportLog(const eastl::string_view path) {
     for (uint32_t i = 0; i < scope_count; ++i)
         entries_[i] = eastl::move(entries[static_cast<size_t>(i)]);
     scope_count_ = scope_count;
+    for (uint32_t i = 0; i < counter_count_; ++i)
+        counters_[i] = ProfileCounterEntry{};
+    counter_count_ = counter_count;
+    for (uint32_t i = 0; i < counter_count; ++i)
+        counters_[i] = eastl::move(counters[static_cast<size_t>(i)]);
     std::fill(std::begin(buckets_), std::end(buckets_), -1);
     for (uint32_t i = 0; i < scope_count_; ++i) {
         if (entries_[i].name.empty())
@@ -475,7 +523,8 @@ bool Profiler::ImportLog(const eastl::string_view path) {
     status_prev_frames_ = 0;
     capture_next_frame_ = 0;
 
-    LogInfo("Profiler: импортирован {} ({} кадров, {} зон)", file_path.c_str(), frames_.size(), scope_count_);
+    LogInfo("Profiler: импортирован {} ({} кадров, {} зон, {} счётчиков)", file_path.c_str(), frames_.size(),
+            scope_count_, counter_count_);
     return true;
 }
 

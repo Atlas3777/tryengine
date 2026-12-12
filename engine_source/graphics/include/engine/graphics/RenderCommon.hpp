@@ -1,10 +1,13 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <daScript/misc/vectypes.h>
 #include <daScript/simulate/runtime_matrices.h>
 
 #include "RuntimeTypes.hpp"
+#include "engine/graphics/RenderSettings.hpp"
 
 namespace tryengine::graphics {
 
@@ -14,10 +17,73 @@ struct CameraData {
     das::float3 position;
 };
 
+//! Разрешение рендера сцены: целевое, ужатое по режиму апскейла. Обе стороны чётные —
+//! NGX и тайловые проходы требуют чётных размеров, — иначе ровно те же, что ждёт проекция.
+[[nodiscard]] inline VkExtent2D RenderExtent(VkExtent2D target, const RenderSettings& settings) {
+    if (settings.upscaler == Upscaler::Off || target.width == 0 || target.height == 0)
+        return target;
+    const auto even = [](const float value, const uint32_t limit) {
+        const auto rounded = static_cast<uint32_t>(std::lround(value));
+        return std::min(std::max(2u, rounded) & ~1u, limit);
+    };
+    const float scale = UpscaleRenderScale(settings.upscale_quality);
+    return VkExtent2D{.width = even(static_cast<float>(target.width) * scale, target.width),
+                      .height = even(static_cast<float>(target.height) * scale, target.height)};
+}
+
 struct alignas(16) CameraGPU {
     das::float4x4 view;
+    //! Проекция кадра с субпиксельным сдвигом: по ней рисуется геометрия.
     das::float4x4 proj;
+    //! Та же проекция без сдвига и её версия из прошлого кадра: из этой пары считаются
+    //! векторы движения, поэтому сдвиг кадра не попадает в них (NGX снимает его сам).
+    das::float4x4 view_proj;
+    das::float4x4 prev_view_proj;
 };
+
+//! Зеркало `SceneSettingsC` в Render.das: что сцена говорит о своём виде. Читает только
+//! тонмаппинг; компоновка — 16 байт, как у скриптовой структуры.
+struct SceneSettingsData {
+    float exposure = 1.0f;
+    float _pad[3] = {0.0f, 0.0f, 0.0f};
+};
+
+static_assert(sizeof(SceneSettingsData) == 16, "SceneSettingsData must match SceneSettingsC in Render.das");
+
+//! Камера кадра в форме, нужной апскейлеру. Публикует её `OpaquePass::Collect` — он один
+//! знает, с каким сдвигом нарисована сцена, — а читают `SkyPass` (векторы движения неба) и
+//! `UpscalePass` (сдвиг, который надо вернуть NGX). Второй владелец истории камеры рано или
+//! поздно разошёлся бы с первым на кадр, поэтому она одна.
+struct CameraMotion {
+    das::float4x4 view_proj;
+    das::float4x4 prev_view_proj;
+    //! Проекция со сдвигом этого кадра: по ней рисуется и сцена, и небо. Небо считает
+    //! направление луча из обратной матрицы, поэтому ему нужен ровно тот же сдвиг — иначе
+    //! фон окажется на полпикселя в стороне от геометрии, а NGX уверен, что сдвинут весь кадр.
+    das::float4x4 jittered_proj;
+    float jitter_x = 0.0f;  //!< в пикселях рендера, диапазон (-0.5, 0.5)
+    float jitter_y = 0.0f;
+};
+
+//! Субпиксельный сдвиг кадра по последовательности Холтона (2,3). Разные основания по осям
+//! дают равномерное покрытие пикселя за период, а не диагональную линию. Возвращает сдвиг в
+//! пикселях рендера — его же получает NGX, и его же надо внести в проекцию.
+[[nodiscard]] inline das::float2 HaltonJitter(uint32_t frame) {
+    const auto radical_inverse = [](uint32_t index, uint32_t base) {
+        float result = 0.0f;
+        float weight = 1.0f;
+        while (index > 0) {
+            weight /= static_cast<float>(base);
+            result += weight * static_cast<float>(index % base);
+            index /= base;
+        }
+        return result;
+    };
+    // Период 32 — та длина, на которой Холтон покрывает пиксель равномерно; длиннее DLSS и
+    // не хранит историю.
+    const uint32_t sample = frame % 32 + 1;
+    return das::float2(radical_inverse(sample, 2) - 0.5f, radical_inverse(sample, 3) - 0.5f);
+}
 
 struct AmbientSettings {
     das::float4 ambient_color{0.05f, 0.05f, 0.08f, 1.0f};

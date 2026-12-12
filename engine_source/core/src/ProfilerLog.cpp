@@ -17,6 +17,8 @@ constexpr char kMagic[8] = {'T', 'R', 'Y', 'P', 'F', 'L', '0', '1'};
 constexpr uint8_t kTagScope = 1;
 constexpr uint8_t kTagFrame = 2;
 constexpr uint8_t kTagRepeat = 3;
+constexpr uint8_t kTagValues = 4;
+constexpr uint8_t kTagCounter = 5;
 /// Big enough that a flush is one write syscall every ~16 frames at 1000 fps, small enough
 /// that a crash loses almost nothing.
 constexpr size_t kBufferBytes = 1 << 18;
@@ -205,10 +207,29 @@ void ProfilerLog::WriteFrame(const float dt_ms, const ProfileEvent* events, cons
     CheckCap();
 }
 
+void ProfilerLog::WriteCounter(const uint32_t id, const eastl::string_view name) {
+    if (file_ == nullptr)
+        return;
+    WriteByte(kTagCounter);
+    WriteVarint(id);
+    WriteVarint(name.size());
+    WriteRaw(name.data(), name.size());
+}
+
+void ProfilerLog::WriteCounters(const ProfileCounterValue* values, const size_t count) {
+    if (file_ == nullptr || count == 0)
+        return;
+    WriteByte(kTagValues);
+    WriteVarint(count);
+    for (size_t i = 0; i < count; ++i) {
+        WriteVarint(values[i].id);
+        WriteVarint(static_cast<uint64_t>(values[i].value));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ProfilerStatusLog
 // ---------------------------------------------------------------------------
-
 bool ProfilerStatusLog::Start(const eastl::string_view path) {
     Stop();
     path_ = eastl::string(path);

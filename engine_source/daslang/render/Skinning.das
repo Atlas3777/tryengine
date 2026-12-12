@@ -48,7 +48,12 @@ let private MAX_ANCESTOR_DEPTH : int = 512
 
 //! Palette of every skeleton, rebuilt each frame; `g_palette_offset` maps a skeleton to its
 //! first matrix. Both live for one frame.
+//!
+//! `g_prev_palette` is the same palette as the previous frame drew it, for motion vectors.
+//! Both arrays are filled in the same loop in the same order, so one offset table addresses
+//! both and the two can never disagree about where a skeleton starts.
 var g_palette : array<float4x4>
+var g_prev_palette : array<float4x4>
 var g_palette_offset : table<uint64; int>
 
 def private IdentityMatrix() : float4x4 {
@@ -61,6 +66,16 @@ def private WorldMatrix(eid : EntityId) : float4x4 {
         return compose(world.position, world.rotation, world.scale)
     }
     return IdentityMatrix()
+}
+
+//! The pose the joint was drawn with in the previous frame. A joint without history is where
+//! it is now: a rig that has never been drawn has not moved.
+def private PrevDrawMatrix(eid : EntityId) : float4x4 {
+    var prev := PrevRenderTransform()
+    if (EcsTryGet(eid, type<PrevRenderTransform>, prev)) {
+        return compose(prev.position, prev.rotation, prev.scale)
+    }
+    return WorldMatrix(eid)
 }
 
 def private TopmostAncestor(eid : EntityId) : EntityId {
@@ -193,6 +208,7 @@ def public EnsureSkins() {
 //! array. Must run after `UpdateWorldTransforms`.
 def public BuildPalettes() {
     g_palette.clear()
+    g_prev_palette.clear()
     clear(g_palette_offset)
 
     // A side-table component is not queryable by value, so the pass iterates the POD
@@ -207,6 +223,7 @@ def public BuildPalettes() {
         for (i in range(length(pose.joints))) {
             // Applied right to left: bind model -> bind world -> joint space -> world now.
             g_palette |> push(WorldMatrix(pose.joints[i]) * pose.ibm[i] * pose.bind_world)
+            g_prev_palette |> push(PrevDrawMatrix(pose.joints[i]) * pose.ibm[i] * pose.bind_world)
         }
     }
 }
@@ -222,4 +239,17 @@ def public PaletteOf(pose : EntityId) : float4x4 const? {
         return null
     }
     return unsafe(addr(g_palette[offset]))
+}
+
+//! The same first matrix as the previous frame drew it, null when the skeleton has no history.
+def public PrevPaletteOf(pose : EntityId) : float4x4 const? {
+    let key = EcsRaw(pose)
+    if (!key_exists(g_palette_offset, key)) {
+        return null
+    }
+    let offset = g_palette_offset[key]
+    if (offset < 0 || offset >= length(g_prev_palette)) {
+        return null
+    }
+    return unsafe(addr(g_prev_palette[offset]))
 }
