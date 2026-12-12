@@ -770,6 +770,13 @@
   `nvidia-ngx-updater` для нативных приложений не нужен: он обслуживает Wine/Proton-стор
   `/usr/lib64/nvidia/wine/ngx-builtins`, где лежат только Windows-модели (`nvngx_dlssd.dll`).
   Без сети и root DLSS работает, если модель лежит рядом с бинарником.
+- **`SDL_GetBasePath()` возвращает закешированный буфер SDL, а не копию.** Освобождает его
+  `SDL_QuitFilesystem` внутри `SDL_Quit`, поэтому `SDL_free` на этом указателе — второе
+  освобождение того же чанка. Падает не в момент вызова, а на первом `free` после него:
+  glibc печатает `double free or corruption (!prev)` в `~LogHistory` или в самом
+  `SDL_QuitFilesystem`, а рядом в памяти оказываются чужие строки (у нас — daslang), и это
+  выглядит как порча кучи в скриптах. Каталог исполняемого файла (`ExecutableDirWide`)
+  копируй в свой буфер, оригинал не освобождай.
 - **Без двух расширений устройства NGX рапортует «DLSS недоступен».** Спрашивать их нужно
   до создания `VkDevice`: `NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements` по
   документации вызывается без `NVSDK_NGX_VULKAN_Init`. На драйвере 620.x это

@@ -42,7 +42,9 @@ const wchar_t* ExecutableDirWide() {
             length = 511;
         for (size_t i = 0; i < length; ++i)
             path[i] = static_cast<wchar_t>(static_cast<unsigned char>(base[i]));
-        SDL_free(const_cast<char*>(base));
+        // SDL_GetBasePath отдаёт свой закешированный буфер, а не копию: его освобождает
+        // SDL_QuitFilesystem, и SDL_free здесь — второе освобождение того же чанка. glibc
+        // замечает это на первом же free после него: double free или порча кучи на выходе.
     }
     if (length == 0) {
         path[0] = L'.';
