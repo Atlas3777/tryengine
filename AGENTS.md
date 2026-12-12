@@ -382,15 +382,32 @@ transform pass, префабы, сцены, undo). Гейт компиляции
     Рядом с `WorldTransform` заводится `PrevWorldTransform` — поза предыдущего логического
     кадра, тоже hidden+transient.
   - Интерполяция рендера — `tryengine/ecs/Interpolation`, второй явный проход кадра
-    (`UpdateRenderTransforms(alpha)`), парный к `UpdateWorldTransforms`:
-    `WorldTransform` сдвигается к `PrevWorldTransform` на `alpha` (доля шага в аккумуляторе,
-    `Physics::FixedAlpha()`), а текущая поза остаётся как предыдущая. Порядок — контракт
-    вызоващего: ровно раз за кадр, после `UpdateWorldTransforms` и до рендера; `alpha = 1`
-    рисует текущую позу (так делает редактор в Edit, где никто не симулирует).
-    Блендинг идёт внутрь `WorldTransform`, поэтому Render, скиннинг и записинг читают один
-    тип: приложение, которое проход не зовёт, продолжает рисовать — просто без интерполяции.
-    Игровой цикл проекта игры (`game/scripts/Game.das`) зовёт `UpdateRenderTransforms` сам:
-    это его кадр, и правка живёт в проекте.
+    (`UpdateRenderTransforms(alpha)`), парный к `UpdateWorldTransforms`. Концы интерполяции —
+    две **логические** позы, шаг друг от друга: `PrevWorldTransform` снимается
+    `SnapshotPrevWorldTransforms` внутри fixed-цикла, перед тиком (в этот момент
+    `WorldTransform` ещё держит позу прошлого шага), а `WorldTransform` составляет
+    `UpdateWorldTransforms` после тика. `alpha` — доля шага в аккумуляторе
+    (`Physics::FixedAlpha()`).
+    Порядок — контракт вызовающего:
+    ```
+    UpdateWorldTransforms()                    // кадр начинается с чистой позы
+    while (Physics::NextFixedStep()) {
+        SnapshotPrevWorldTransforms()          // prev = поза, которую тик собирается заменить
+        <gameplay, Physics::Step()>
+        UpdateWorldTransforms()                // world = новая поза
+    }
+    UpdateRenderTransforms(Physics::FixedAlpha())
+    ```
+    Блендинг идёт внутрь `WorldTransform`, поэтому Render, скиннинг, записинг и игровая
+    камера читают один тип; следующий кадр перетирает блендинг через
+    `UpdateWorldTransforms`, и поза снова чистая. `alpha = 1` рисует текущую позу (так
+    делает редактор в Edit, где никто не симулирует).
+    Снимать `prev` раз в кадр, из самого прохода, нельзя: на кадре без тика он становится
+    равен текущей позе, блендинг вырождается в тождество, и объект стоит весь шаг, а потом
+    прыгает на целый шаг — ровно та лестница, от которой интерполяция и заводилась. Держит
+    `tools/tests/interpolation.das` (60 Гц тики против 400 Гц кадров).
+    Камера, которую двигает геймплей, наследует сглаженную позу тела: свой `Transform` она
+    получает раз в кадр, концы её блендинга совпадают, и лишнего запаздывания нет.
 - Префабы: `tryengine/world/Prefab.das` — `Prefab::Spawn("props/sword.prefab", origin)`
   синхронный cache-hit и `EntityId`; читает префаб только `Loader::Load`. Префаб — это
   `Ecs::EcsTemplate`, сцена компилируется в ту же форму, отдельного формата нет.
@@ -434,14 +451,15 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   `Game.das`, выше цикла. Если `CanRun()`, кадр идёт так: `RunSystems("input")` раз в
   кадр, fixed-цикл `Physics::BeginFixedFrame`/`NextFixedStep`/`EndFixedFrame` с
   `RunSystems("fixed")` и `Physics::Step()` на каждом тике, затем `RunSystems("present")`.
-  Потом один `UpdateWorldTransforms` и **последним** `GameUiFrame`: UI — представление, он
-  читает уже готовый кадр. Барьер после UI доставит события экранов следующему fixed-тику.
+  Тик кончается `UpdateWorldTransforms` (см. «Интерполяция рендера»), затем
+  `UpdateRenderTransforms(Physics::FixedAlpha())` и **последним** `GameUiFrame`: UI —
+  представление, он читает уже готовый кадр. Барьер после UI доставит события экранов следующему fixed-тику.
   `UpdateSession` — временное место для контролов, пока у игры нет отдельной точки ввода.
 - `EngineUpdate` — сервисный тик хоста, а не player loop: `TimeTick` и `tick_async_tasks`,
   без ECS, физики, UI и прохода поз. Он нужен и редактору в Edit, и экрану загрузки,
   поэтому игра его не заменяет. Player loop игры — `GameUpdate`, редактора —
   `EditorUpdate`; `UpdateWorldTransforms` вызывает тот цикл, который владеет миром
-  (Edit — `EditorUpdate`, Play — `GameUpdate`), ровно раз за кадр.
+  (Edit — `EditorUpdate` раз в кадр, Play — `GameUpdate` ещё и после каждого тика).
 - UI — часть `GameUpdate`, а не отдельная точка входа C++: `game_client` вызывает
   `EngineUpdate` → `GameUpdate`, редактор в Play зовёт `GameUpdate` каждый кадр, в том
   числе на своей `Pause` (UI живёт на своём клоке, fixed-цикл стоит). UI объявляется
