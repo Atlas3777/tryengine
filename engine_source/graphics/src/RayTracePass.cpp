@@ -51,6 +51,9 @@ void RayTracePass::Collect(CollectContext& ctx) {
     const auto* settings = ctx.engine.TryGet<RenderSettings>();
     if (settings == nullptr || !settings->ray_trace)
         return;
+    const auto* ray_tracing = ctx.engine.TryGet<RayTracingScene>();
+    if (ray_tracing == nullptr || !ray_tracing->Available())
+        return;
 
     // The tracer is a consumer of the frame's acceleration structure even when the sun casts
     // no shadow ray, so the build is asked for before the pass that records it executes. A

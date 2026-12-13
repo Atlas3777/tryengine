@@ -257,36 +257,44 @@ void PickingPass::Execute(tryengine::graphics::RGExecuteContext& ctx) {
     VkShaderEXT shaders[] = {shader->vertex_shader, shader->fragment_shader};
     vkCmdBindShadersEXT(ctx.cmd_buffer, 2, stages, shaders);
 
-    // 4. Отрисовка: один draw на объект, его слот — в push constant. Тот же путь, что и в
-    // OpaquePass: батч из трёх объектов одним indirect-вызовом вешал GPU (Xid 109), причина
-    // осталась в драйвере.
-    for (size_t i = 0; i < valid_draws.size(); ++i) {
-        const auto& cmd = valid_draws[i];
+    // 4. Отрисовка: один instanced draw на непрерывную группу одинаковых мешей. Слот
+    // объекта едет в push constant, а индекс инстанса выбирает его в таблице
+    // (`pc.objects[SV_InstanceID]`). Indirect-батчинг здесь не используется: именно он вешал
+    // GPU на 3050 (Xid 109), а обычный instanced draw — другая команда.
+    for (size_t i = 0; i < valid_draws.size();) {
+        const auto& first = valid_draws[i];
+        size_t end = i + 1;
+        while (end < valid_draws.size() && valid_draws[end].mesh == first.mesh)
+            ++end;
 
-        PickingObjectGPU& obj = mapped_objects[i];
-        obj.model = cmd.model_matrix;
-        obj.entity_id = cmd.entity_id;
-        obj.geometry = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
-                        static_cast<uint32_t>(cmd.mesh->attribute_flags), cmd.mesh->attribute_stride};
-        obj.palette = 0;
-        obj.joint_count = 0;
-        obj._pad = 0;
-        if (cmd.joint_count > 0 && cmd.palette != nullptr) {
-            das::float4x4* dst = mapped_palette + palette_cursor;
-            memcpy(dst, cmd.palette, sizeof(das::float4x4) * cmd.joint_count);
-            obj.palette = palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
-            obj.joint_count = cmd.joint_count;
-            palette_cursor += cmd.joint_count;
+        for (size_t k = i; k < end; ++k) {
+            const auto& cmd = valid_draws[k];
+            PickingObjectGPU& obj = mapped_objects[k];
+            obj.model = cmd.model_matrix;
+            obj.entity_id = cmd.entity_id;
+            obj.geometry = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
+                            static_cast<uint32_t>(cmd.mesh->attribute_flags), cmd.mesh->attribute_stride};
+            obj.palette = 0;
+            obj.joint_count = 0;
+            obj._pad = 0;
+            if (cmd.joint_count > 0 && cmd.palette != nullptr) {
+                das::float4x4* dst = mapped_palette + palette_cursor;
+                memcpy(dst, cmd.palette, sizeof(das::float4x4) * cmd.joint_count);
+                obj.palette = palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
+                obj.joint_count = cmd.joint_count;
+                palette_cursor += cmd.joint_count;
+            }
         }
 
-        vkCmdBindIndexBuffer(ctx.cmd_buffer, cmd.mesh->index_buffer, 0, cmd.mesh->index_type);
+        vkCmdBindIndexBuffer(ctx.cmd_buffer, first.mesh->index_buffer, 0, first.mesh->index_type);
 
         PickingPushConstants pc{.objects = objects_alloc.bda_address + (i * sizeof(PickingObjectGPU)),
                                 .camera = camera_alloc.bda_address};
         vkCmdPushConstants(ctx.cmd_buffer, shader->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(PickingPushConstants), &pc);
 
-        vkCmdDrawIndexed(ctx.cmd_buffer, cmd.mesh->num_indices, 1, 0, 0, 0);
+        vkCmdDrawIndexed(ctx.cmd_buffer, first.mesh->num_indices, static_cast<uint32_t>(end - i), 0, 0, 0);
+        i = end;
     }
 
     ctx.EndRendering();

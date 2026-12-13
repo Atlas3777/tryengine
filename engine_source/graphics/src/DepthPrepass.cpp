@@ -146,36 +146,53 @@ void DepthPrepass::Execute(RGExecuteContext& ctx) {
         size_t palette_cursor = 0;
 
         int64_t drawn = 0;
-        for (size_t i = 0; i < draws.size(); ++i) {
-            const auto& cmd = draws[i];
+        // The same runs as `Opaque`: one instanced draw per contiguous mesh+material group.
+        // The depth shader is shared, but keeping the grouping identical means the prepass and
+        // the shading pass see the same objects in the same order; the run length is the
+        // instance count and `pc.objects` points at its first slot.
+        auto drawable = [](const MeshDrawCall& cmd) {
+            return cmd.mesh && cmd.mesh->position_buffer_addr && cmd.mesh->attribute_buffer_addr &&
+                   cmd.mesh->index_buffer && cmd.material && cmd.material->shader;
+        };
+        for (size_t i = 0; i < draws.size();) {
+            const MeshDrawCall& first = draws[i];
             // Same draws as `Opaque`: a depth written for an object the shading pass skips
             // would leave a hole the sky cannot fill (its fragment is behind that depth).
-            if (!cmd.mesh || !cmd.mesh->position_buffer_addr || !cmd.mesh->attribute_buffer_addr ||
-                !cmd.mesh->index_buffer || !cmd.material || !cmd.material->shader) {
+            if (!drawable(first)) {
+                ++i;
                 continue;
             }
 
-            GPUObjectData& obj = mapped_objects[i];
-            obj.model = cmd.model_matrix;
-            obj.prev_model = cmd.model_matrix;
-            obj.normal_matrix = das::float4x4_transpose(das::float4x4_inverse(cmd.model_matrix));
-            obj.pointers = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
-                            static_cast<uint32_t>(cmd.mesh->attribute_flags), cmd.mesh->attribute_stride};
-            obj.palette = 0;
-            obj.prev_palette = 0;
-            obj.joint_count = 0;
-            obj._pad = 0;
-            if (cmd.joint_count > 0 && cmd.palette != nullptr) {
-                das::float4x4* dst = mapped_palette + palette_cursor;
-                memcpy(dst, cmd.palette, sizeof(das::float4x4) * cmd.joint_count);
-                const VkDeviceAddress base = palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
-                obj.palette = base;
-                obj.prev_palette = base;
-                obj.joint_count = cmd.joint_count;
-                palette_cursor += cmd.joint_count;
+            size_t end = i + 1;
+            while (end < draws.size() && draws[end].mesh == first.mesh && draws[end].material == first.material &&
+                   drawable(draws[end])) {
+                ++end;
             }
 
-            vkCmdBindIndexBuffer(ctx.cmd_buffer, cmd.mesh->index_buffer, 0, cmd.mesh->index_type);
+            for (size_t k = i; k < end; ++k) {
+                const MeshDrawCall& cmd = draws[k];
+                GPUObjectData& obj = mapped_objects[k];
+                obj.model = cmd.model_matrix;
+                obj.prev_model = cmd.model_matrix;
+                obj.normal_matrix = das::float4x4_transpose(das::float4x4_inverse(cmd.model_matrix));
+                obj.pointers = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
+                                static_cast<uint32_t>(cmd.mesh->attribute_flags), cmd.mesh->attribute_stride};
+                obj.palette = 0;
+                obj.prev_palette = 0;
+                obj.joint_count = 0;
+                obj._pad = 0;
+                if (cmd.joint_count > 0 && cmd.palette != nullptr) {
+                    das::float4x4* dst = mapped_palette + palette_cursor;
+                    memcpy(dst, cmd.palette, sizeof(das::float4x4) * cmd.joint_count);
+                    const VkDeviceAddress base = palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
+                    obj.palette = base;
+                    obj.prev_palette = base;
+                    obj.joint_count = cmd.joint_count;
+                    palette_cursor += cmd.joint_count;
+                }
+            }
+
+            vkCmdBindIndexBuffer(ctx.cmd_buffer, first.mesh->index_buffer, 0, first.mesh->index_type);
 
             PushConstants pc{};
             pc.objects = objects_alloc.bda_address + i * sizeof(GPUObjectData);
@@ -184,8 +201,9 @@ void DepthPrepass::Execute(RGExecuteContext& ctx) {
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConstants),
                                &pc);
 
-            vkCmdDrawIndexed(ctx.cmd_buffer, cmd.mesh->num_indices, 1, 0, 0, 0);
+            vkCmdDrawIndexed(ctx.cmd_buffer, first.mesh->num_indices, static_cast<uint32_t>(end - i), 0, 0, 0);
             ++drawn;
+            i = end;
         }
 
         TRY_PROFILE_COUNTER("prepass.draws", drawn);

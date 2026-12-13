@@ -20,6 +20,10 @@ struct RenderFeatures {
     //! `framebufferDepthSampleCounts`, по степеням двойки.
     uint32_t max_samples = 1;
 
+    //! VK_KHR_acceleration_structure + VK_KHR_ray_query: the sun's shadow ray and the
+    //! editor's tracer can run. Without it the Standard material uses its no-RT variant.
+    bool ray_tracing = false;
+
     //! NVIDIA DLSS Super Resolution: NGX инициализировался и драйвер подтвердил поддержку.
     bool dlss = false;
 

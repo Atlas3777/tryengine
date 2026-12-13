@@ -187,21 +187,29 @@
   `vkCmdBindIndexBuffer` даёт `VUID-vkCmdBindIndexBuffer-indexType-08787`. Не отключай
   фичу, не поменяв автоподбор формата в импортёре.
 
-## Отрисовка: один draw на объект, без indirect-батчинга
+## Отрисовка: instanced draw по группам mesh+material, без indirect
 
-- `OpaquePass` и `PickingPass` рисуют по одному `vkCmdDrawIndexed` на объект, а слот объекта
-  едет в push constant (`pc.objects` = адрес ровно этого `GPUObjectData`). Батчинг (один
-  `vkCmdDrawIndexedIndirect` на группу объектов) был и работал на двух объектах, но **на трёх
-  вешал GPU**: `NVRM: Xid 109, CTX SWITCH TIMEOUT`, драйвер NVIDIA 550.x, RTX 3050. Проверены
-  обе формы — `drawCount = N, instanceCount = 1` (объект по `SV_DrawIndex`) и
-  `drawCount = 1, instanceCount = N` (объект по `SV_InstanceID`); висели обе. Раскладка
-  `ObjectData`/`PickingObjectData` сверена с `OpMemberDecorate` в SPIR-V (0/64/128/152/160/164 →
-  176 и 0/64/72/96/104/108 → 112) и совпадает с C++, данные объектов были корректны, поэтому
-  причина осталась в драйвере. Батчинг возвращать только с замером и проверкой на живом
-  драйвере: выигрыш — CPU-вызовы, цена ошибки — потерянное устройство.
-- Вершинная стадия берёт объект как `pc.objects[objectIndex]`, где `objectIndex` — это
-  `SV_InstanceID`. При обычном draw он всегда 0 и указывает на единственный объект в push
-  constant; поле оставлено, чтобы батч можно было вернуть без правки шейдеров.
+- `OpaquePass` и `DepthPrepass` собирают очередь в непрерывные группы с одинаковыми
+  указателями `material` и `mesh` и рисуют группу одним
+  `vkCmdDrawIndexed(cmd, num_indices, instanceCount = N, ...)`. Слот объекта едет в
+  `pc.objects` (адрес первого слота группы), а вершинная стадия берёт его как
+  `pc.objects[SV_InstanceID]`. `PickingPass` группирует по мешу: его шейдер не читает
+  материал.
+- Группировка сравнивает **точные указатели**, а не `sorting_key`: в ключе младшие 16 бит
+  каждого указателя, и коллизия не должна склеить два разных меша в один instanced draw.
+  Сортировка по ключу по-прежнему только упорядочивает очередь, поэтому одинаковые группы
+  лежат рядом.
+- `prepass.draws` и `opaque.draws` теперь считают **draw calls (группы)**, а не объекты;
+  `opaque.triangles` считает треугольники с учётом `instanceCount`. На бенч-сцене 600
+  объектов с тремя мешами это 3 draw вместо 600.
+- Indirect-батчинг (`vkCmdDrawIndexedIndirect`) остаётся выключенным: он был и работал на
+  двух объектах, но **на трёх вешал GPU**: `NVRM: Xid 109, CTX SWITCH TIMEOUT`, драйвер
+  NVIDIA 550.x, RTX 3050. Проверены обе формы — `drawCount = N, instanceCount = 1` (объект по
+  `SV_DrawIndex`) и `drawCount = 1, instanceCount = N` (объект по `SV_InstanceID`); висели
+  обе. Раскладка `ObjectData`/`PickingObjectData` сверена с `OpMemberDecorate` в SPIR-V и
+  совпадает с C++, данные объектов были корректны, поэтому причина осталась в драйвере.
+  Обычный (не-indirect) instanced draw — другая команда, и он работает; indirect возвращать
+  только с замером и проверкой на живом драйвере.
 - `Xid`-коды читаются из `journalctl -k`: `109` — таймаут переключения контекста (GPU завис), а
   не ошибка адреса; ошибки доступа приходят как 13/31/43. Валидация Vulkan такие зависания не
   ловит, в `logs/` их тоже нет — только ядро.
@@ -381,8 +389,10 @@
   кадра и едет в кадр-лог тегами `Counter`/`Values`; `tools/prof-report.sh` печатает их
   блоком `== frame work ==`, `bench.sh` — строкой `work per frame`. Сейчас считаются
   `opaque.draws`, `opaque.triangles`, `opaque.descriptors` (сюда входят и
-  `vkCmdBindDescriptorSets` материала, и пуш дескрипторов TLAS/AO), `prepass.draws`. Счётчики
-  складываются, а не перезаписываются: редактор рисует мир дважды, и это работа кадра.
+  `vkCmdBindDescriptorSets` материала, и пуш дескрипторов TLAS/AO), `prepass.draws`.
+  `draws` считает **draw calls**, а не объекты: после instancing группа mesh+material — один
+  вызов. Счётчики складываются, а не перезаписываются: редактор рисует мир дважды, и это
+  работа кадра.
 - Пасс `TlasPass` называется `RT.Tlas`, поэтому сборка TLAS — своя строка в GPU-таблице
   отчёта, а не часть `Opaque`. CPU-цена сборки размечена в `RayTracingScene::RecordBuild`:
   `RT.TlasBuild` (вся сборка) с детьми `RT.TlasFill` (заполнение списка инстансов),
@@ -641,22 +651,29 @@
   `Grid.slang`). Шейдер — engine-ассет, но в пак не попадает сам: его объявляет бандл
   (`game/bundles/game.bundle`, ключ `engine/sky.slang`), как шрифт. Пасс не выключается,
   пока шейдер грузится, — иначе его `Collect` никогда бы не вызвался и загрузка не началась.
-- **Тени — VK_KHR_ray_query, обязательная возможность.** `VulkanDevice` требует
-  `VK_KHR_acceleration_structure` + `VK_KHR_ray_query` и фичу `pushDescriptor` (Vulkan 1.4):
-  `Standard.slang` содержит `RayQuery` безусловно, поэтому устройство без RT не создаст
-  шейдер. Fallback-варианта шейдера нет. Фрагментная точка входа объявляет
-  `[require(spirv, spvRayQueryKHR)]`: без этого Slang сам апгрейдит профиль и пишет
-  предупреждение на каждый импорт шейдера.
-- **`VK_KHR_deferred_host_operations` включается явно.** По спецификации
-  `VK_KHR_acceleration_structure` без него не включается, и в Debug-сборке `vkCreateDevice`
-  отвергается с `VUID-vkCreateDevice-ppEnabledExtensionNames-01387`. vk-bootstrap
-  зависимости сам не тянет, поэтому расширение перечислено в
-  `PhysicalDeviceSelector::add_required_extension` рядом с AS.
-- **BLAS принадлежит мешу и строится в загрузчике.** `MeshLoader` пишет сборку в тот же
-  one-shot submit, что и заливку буферов, и ждёт fence; scratch и временный буфер живут до
-  этого ожидания (`FreeMeshBlasBuildResources`). Позиции/индексы обязаны иметь
-  `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR`. UInt8-индексы
+- **Тени — VK_KHR_ray_query, опция, а не обязательная возможность.** `VulkanDevice` больше
+  не добавляет `VK_KHR_acceleration_structure` + `VK_KHR_ray_query` в required: после выбора
+  адаптера `SupportsRayTracing()` проверяет наличие расширений и фич и включает их только
+  тогда. `RenderFeatures::ray_tracing` — единственный ответ, который читают меню и пассы;
+  `TRY_NO_RT=1` выключает их принудительно (так no-RT путь проверяется на 3050).
+- **Без RT Standard грузится в варианте без `RayQuery`.** `Standard.slang` помечен
+  `TRY_NO_RAY_TRACING_SUPPORTED`; `ShaderCompilerSystem::Compile` компилирует файл второй раз
+  с `#define TRY_NO_RAY_TRACING`, `ShaderBinary v6` хранит второй набор SPIR-V/рефлексии, а
+  `ShaderLoader` выбирает его по `SupportsRayTracing()`. В варианте нет `tlas`, нет
+  `[require(spirv, spvRayQueryKHR)]`, `sunShadow` возвращает 1.0. `MeshLoader` без RT не
+  строит BLAS; `TlasPass` и `RayTracePass` не работают (`RayTracingScene::Available()`), меню
+  «Ray tracing» остаётся выключенным.
+- **`VK_KHR_deferred_host_operations` включается явно, но только вместе с AS.** По
+  спецификации `VK_KHR_acceleration_structure` без него не включается, и в Debug-сборке
+  `vkCreateDevice` отвергается с `VUID-vkCreateDevice-ppEnabledExtensionNames-01387`.
+  vk-bootstrap зависимости сам не тянет, поэтому расширение включается в том же
+  `if`, что и AS/RQ.
+- **BLAS принадлежит мешу и строится в загрузчике, если RT есть.** `MeshLoader` пишет
+  сборку в тот же one-shot submit, что и заливку буферов, и ждёт fence; scratch и временный
+  буфер живут до этого ожидания (`FreeMeshBlasBuildResources`). Позиции/индексы обязаны
+  иметь `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR`. UInt8-индексы
   (мелкие меши) для AS не годятся — загрузчик расширяет их в UInt16 во временном буфере.
+  Без RT шаг 6 пропускается: меш грузится без BLAS, TLAS его всё равно не увидит.
 - **TLAS — отдельный пасс и один на кадр, а не на scope.** Строит `TlasPass`
   (`Name()` = `RT.Tlas`), чтобы цена сборки была отдельной строкой профайлера и не
   раздувала `Opaque`. Список инстансов приходит через CPU-blackboard: `OpaquePass::Collect`
@@ -668,15 +685,14 @@
   `vkCmdBuildAccelerationStructuresKHR` внутри render pass запрещён. Слоты —
   `kMaxFramesInFlight`; старый TLAS слота можно уничтожать при росте capacity, потому что
   `FrameSync::BeginFrame` уже дождался fence этого слота.
-- **Без потребителя TLAS не перестраивается, но и не пропадает.** `needed` ложно, когда
-  солнце не пускает луч (`cast_shadows`) и трассировщик-превью выключен; тогда пасс
-  пропускает сборку, а слот биндит структуру прошлого кадра. Нулевой хэндл был бы хуже
-  устаревшего: `OpaquePass::RecordDraws` выбрасывает draw'ы, чей шейдер биндит
-  `AccelerationStructure`, а `Standard.slang` объявляет биндинг всегда — кадр стал бы
-  пустым. `cast_shadows` читается в шейдере до трассировки, поэтому лучей по устаревшей
-  структуре не пускается. `RayTracePass::Collect` выставляет `needed = true` сам: его
-  консумер не про тени. Настоящее «RT не платится» требует варианта шейдера без
-  `RayQuery` (волна 1.1) — там же снимается и биндинг.
+- **Без потребителя TLAS не перестраивается, но на RT-устройстве и не пропадает.**
+  `needed` ложно, когда солнце не пускает луч (`cast_shadows`) и трассировщик-превью
+  выключен; тогда пасс пропускает сборку, а слот биндит структуру прошлого кадра. Нулевой
+  хэндл был бы хуже устаревшего: `OpaquePass::RecordDraws` выбрасывает draw'ы, чей шейдер
+  биндит `AccelerationStructure`, а RT-вариант `Standard.slang` объявляет биндинг всегда —
+  кадр стал бы пустым. На устройстве без RT варианта с биндингом нет, `TlasPass` вообще не
+  исполняет сборку. `RayTracePass::Collect` выставляет `needed = true` сам: его консумер не
+  про тени.
 - **Буфер инстансов TLAS — кешируемая host-память, и это не мелочь.** Он переписывается
   целиком каждый кадр, поэтому лежит в host-visible памяти; но `VMA_MEMORY_USAGE_AUTO` с
   resizable BAR отдаёт host-visible **VRAM**, где каждая запись идёт по PCIe: замерено
@@ -690,16 +706,17 @@
   в наборе материала (set 1) или в обычном наборе слота она жить не может:
   `ShaderLoader` создаёт set 0 (pass scope) с `PUSH_DESCRIPTOR`, `OpaquePass` пишет TLAS
   через `vkCmdPushDescriptorSet` перед каждым draw шейдера, у которого в рефлексии есть
-  `ShaderResourceKind::AccelerationStructure`. Пустой TLAS (0 инстансов) строить можно —
-  это легальный «нет попаданий», поэтому дескриптор всегда валиден.
+  `ShaderResourceKind::AccelerationStructure`. У no-RT варианта `Standard.slang` этого
+  биндинга нет, и set 0 содержит только `ao_map`. Пустой TLAS (0 инстансов) строить можно —
+  это легальный «нет попаданий», поэтому на RT-устройстве дескриптор всегда валиден.
 - **Скиннинг в тени не входит.** В TLAS попадают только жёсткие меши (`joint_count == 0`):
   позиции скиннинг-меша на GPU остаются в bind pose, и тень не совпадала бы с анимацией.
   Для персонажей нужен per-frame refit BLAS или GPU-скиннинг — отдельная задача.
 - **Рефлексия поднимает формат.** `ShaderResourceKind::AccelerationStructure` и
   `ShaderParamType::Color` дописаны в конец; у параметра материала появились `is_color`,
-  `range_curve` (Serializer v5), поэтому `kShaderBinaryVersion = 5` и
-  `SlangImporter::GetVersion()` = 7: иначе старые `.tshd` со свежим штампом не
-  переимпортировались бы и материалы не загрузились.
+  `range_curve` (Serializer v5). Вариант без ray tracing добавил в контейнер второй набор
+  SPIR-V/рефлексии, поэтому `kShaderBinaryVersion = 6`, а `SlangImporter::GetVersion()` = 9:
+  иначе старые `.tshd` со свежим штампом не переимпортировались бы и материалы не загрузились.
 
 ## Рантайм-геометрия (`ProceduralMesh`)
 

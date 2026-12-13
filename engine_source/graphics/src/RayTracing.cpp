@@ -245,7 +245,7 @@ void FreeMeshBlasBuildResources(VmaAllocator allocator, MeshBlasBuildResources& 
     }
 }
 
-RayTracingScene::RayTracingScene(VulkanDevice& device) : device_(device) {}
+RayTracingScene::RayTracingScene(VulkanDevice& device) : device_(device), available_(device.SupportsRayTracing()) {}
 
 RayTracingScene::~RayTracingScene() {
     for (Slot& slot : slots_)
@@ -395,7 +395,7 @@ void RayTracingScene::EnsureCapacity(Slot& slot, uint32_t instance_count) {
 }
 
 void RayTracingScene::RecordBuild(VkCommandBuffer cmd, uint32_t frame_slot, eastl::span<const MeshDrawCall> draws) {
-    if (frame_slot >= kMaxFramesInFlight)
+    if (!available_ || frame_slot >= kMaxFramesInFlight)
         return;
 
     // The editor renders the same world twice (editor camera, then game camera) from one

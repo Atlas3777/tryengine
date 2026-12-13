@@ -13,8 +13,8 @@
 namespace tryengine::graphics {
 
 constexpr uint32_t kShaderBinaryMagic = 0x44485354u;  // 'TSHD'
-// v3: the reflection may carry an acceleration structure binding (ray-query shadows).
-constexpr uint32_t kShaderBinaryVersion = 5u;
+// v6: an optional variant compiled without VK_KHR_ray_query, for devices that cannot trace.
+constexpr uint32_t kShaderBinaryVersion = 6u;
 
 struct StageResourceCounts {
     uint32_t num_samplers = 0;
@@ -22,6 +22,9 @@ struct StageResourceCounts {
     uint32_t num_storage_textures = 0;
     uint32_t num_uniform_buffers = 0;
 };
+
+//! Bit 0: the optional no-ray-tracing variant is present in the container.
+constexpr uint32_t kShaderBinaryFlagNoRayTracing = 1u;
 
 #pragma pack(push, 1)
 
@@ -40,11 +43,25 @@ struct ShaderContainerHeader {
 
     uint32_t offset_fragment_spv = 0;
     uint32_t size_fragment_spv = 0;
+
+    uint32_t flags = 0;
+
+    StageResourceCounts no_rt_vertex_counts;
+    StageResourceCounts no_rt_fragment_counts;
+
+    uint32_t offset_no_rt_reflect_data = 0;
+    uint32_t size_no_rt_reflect_data = 0;
+
+    uint32_t offset_no_rt_vertex_spv = 0;
+    uint32_t size_no_rt_vertex_spv = 0;
+
+    uint32_t offset_no_rt_fragment_spv = 0;
+    uint32_t size_no_rt_fragment_spv = 0;
 };
 
 #pragma pack(pop)
 
-static_assert(sizeof(ShaderContainerHeader) == 64);
+static_assert(sizeof(ShaderContainerHeader) == 124);
 
 struct ShaderBinaryContent {
     StageResourceCounts vertex_counts;
@@ -52,17 +69,34 @@ struct ShaderBinaryContent {
     ShaderReflectionData reflection;
     eastl::vector<uint8_t> vertex_spv;
     eastl::vector<uint8_t> fragment_spv;
+
+    //! Devices without VK_KHR_ray_query load this variant instead of the one above. It is
+    //! produced only for shaders that opt in (`TRY_NO_RAY_TRACING_SUPPORTED`), so a shader
+    //! that never traces rays carries no duplicate code in its artifact.
+    bool has_no_ray_tracing = false;
+    StageResourceCounts no_rt_vertex_counts;
+    StageResourceCounts no_rt_fragment_counts;
+    ShaderReflectionData no_rt_reflection;
+    eastl::vector<uint8_t> no_rt_vertex_spv;
+    eastl::vector<uint8_t> no_rt_fragment_spv;
 };
 
 inline eastl::vector<uint8_t> PackShaderBinary(const ShaderBinaryContent& content) {
     eastl::vector<uint8_t> reflection_bytes;
     detail::WriteReflection(reflection_bytes, content.reflection);
 
+    eastl::vector<uint8_t> no_rt_reflection_bytes;
+    if (content.has_no_ray_tracing)
+        detail::WriteReflection(no_rt_reflection_bytes, content.no_rt_reflection);
+
     ShaderContainerHeader header{};
     header.magic = kShaderBinaryMagic;
     header.version = kShaderBinaryVersion;
     header.vertex_counts = content.vertex_counts;
     header.fragment_counts = content.fragment_counts;
+    header.flags = content.has_no_ray_tracing ? kShaderBinaryFlagNoRayTracing : 0u;
+    header.no_rt_vertex_counts = content.no_rt_vertex_counts;
+    header.no_rt_fragment_counts = content.no_rt_fragment_counts;
 
     uint32_t current_offset = sizeof(ShaderContainerHeader);
 
@@ -78,6 +112,20 @@ inline eastl::vector<uint8_t> PackShaderBinary(const ShaderBinaryContent& conten
     header.size_fragment_spv = static_cast<uint32_t>(content.fragment_spv.size());
     current_offset += header.size_fragment_spv;
 
+    if (content.has_no_ray_tracing) {
+        header.offset_no_rt_reflect_data = current_offset;
+        header.size_no_rt_reflect_data = static_cast<uint32_t>(no_rt_reflection_bytes.size());
+        current_offset += header.size_no_rt_reflect_data;
+
+        header.offset_no_rt_vertex_spv = current_offset;
+        header.size_no_rt_vertex_spv = static_cast<uint32_t>(content.no_rt_vertex_spv.size());
+        current_offset += header.size_no_rt_vertex_spv;
+
+        header.offset_no_rt_fragment_spv = current_offset;
+        header.size_no_rt_fragment_spv = static_cast<uint32_t>(content.no_rt_fragment_spv.size());
+        current_offset += header.size_no_rt_fragment_spv;
+    }
+
     eastl::vector<uint8_t> result;
     result.resize(current_offset);
 
@@ -89,6 +137,18 @@ inline eastl::vector<uint8_t> PackShaderBinary(const ShaderBinaryContent& conten
         std::memcpy(result.data() + header.offset_vertex_spv, content.vertex_spv.data(), header.size_vertex_spv);
     if (header.size_fragment_spv > 0)
         std::memcpy(result.data() + header.offset_fragment_spv, content.fragment_spv.data(), header.size_fragment_spv);
+
+    if (content.has_no_ray_tracing) {
+        if (header.size_no_rt_reflect_data > 0)
+            std::memcpy(result.data() + header.offset_no_rt_reflect_data, no_rt_reflection_bytes.data(),
+                        header.size_no_rt_reflect_data);
+        if (header.size_no_rt_vertex_spv > 0)
+            std::memcpy(result.data() + header.offset_no_rt_vertex_spv, content.no_rt_vertex_spv.data(),
+                        header.size_no_rt_vertex_spv);
+        if (header.size_no_rt_fragment_spv > 0)
+            std::memcpy(result.data() + header.offset_no_rt_fragment_spv, content.no_rt_fragment_spv.data(),
+                        header.size_no_rt_fragment_spv);
+    }
 
     return result;
 }
@@ -133,6 +193,37 @@ inline Result<ShaderBinaryContent> UnpackShaderBinary(eastl::span<const uint8_t>
     if (header.size_fragment_spv > 0) {
         out_content.fragment_spv.assign(bytes.data() + header.offset_fragment_spv,
                                         bytes.data() + header.offset_fragment_spv + header.size_fragment_spv);
+    }
+
+    if ((header.flags & kShaderBinaryFlagNoRayTracing) != 0) {
+        if (!SafeCheckBounds(header.offset_no_rt_reflect_data, header.size_no_rt_reflect_data, bytes.size()) ||
+            !SafeCheckBounds(header.offset_no_rt_vertex_spv, header.size_no_rt_vertex_spv, bytes.size()) ||
+            !SafeCheckBounds(header.offset_no_rt_fragment_spv, header.size_no_rt_fragment_spv, bytes.size())) {
+            return LogAndMakeError("Corrupted shader binary: no-ray-tracing offset/size out of bounds");
+        }
+
+        out_content.has_no_ray_tracing = true;
+        out_content.no_rt_vertex_counts = header.no_rt_vertex_counts;
+        out_content.no_rt_fragment_counts = header.no_rt_fragment_counts;
+
+        if (header.size_no_rt_reflect_data > 0) {
+            const eastl::span refl_span(bytes.data() + header.offset_no_rt_reflect_data,
+                                        header.size_no_rt_reflect_data);
+            size_t cursor = 0;
+            auto res = detail::ReadReflection(refl_span, cursor, out_content.no_rt_reflection);
+            if (!res.has_value())
+                return LogAndMakeError("Failed to deserialize no-ray-tracing reflection: {}", res.error());
+        }
+        if (header.size_no_rt_vertex_spv > 0) {
+            out_content.no_rt_vertex_spv.assign(
+                bytes.data() + header.offset_no_rt_vertex_spv,
+                bytes.data() + header.offset_no_rt_vertex_spv + header.size_no_rt_vertex_spv);
+        }
+        if (header.size_no_rt_fragment_spv > 0) {
+            out_content.no_rt_fragment_spv.assign(
+                bytes.data() + header.offset_no_rt_fragment_spv,
+                bytes.data() + header.offset_no_rt_fragment_spv + header.size_no_rt_fragment_spv);
+        }
     }
 
     return out_content;

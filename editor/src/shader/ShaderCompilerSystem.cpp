@@ -645,6 +645,33 @@ ShaderCompilerSystem::ShaderCompilerSystem(ShaderCompilerConfig config) : config
 ShaderCompilerSystem::~ShaderCompilerSystem() = default;
 
 tryengine::Result<ShaderCompileResult> ShaderCompilerSystem::Compile(const ShaderCompileRequest& request) {
+    auto main_result = CompileOne(request);
+    if (!main_result.has_value())
+        return main_result;
+
+    // Only shaders that explicitly support the no-ray-tracing build pay for the second compile.
+    if (request.source.find("TRY_NO_RAY_TRACING_SUPPORTED") == eastl::string::npos)
+        return main_result;
+
+    ShaderCompileRequest fallback{};
+    fallback.path = request.path;
+    fallback.source = "#define TRY_NO_RAY_TRACING 1\n";
+    fallback.source.append(request.source);
+
+    auto no_rt_result = CompileOne(fallback);
+    if (!no_rt_result.has_value())
+        return no_rt_result;
+
+    main_result->shader.has_no_ray_tracing = true;
+    main_result->shader.no_rt_vertex_counts = no_rt_result->shader.vertex_counts;
+    main_result->shader.no_rt_fragment_counts = no_rt_result->shader.fragment_counts;
+    main_result->shader.no_rt_reflection = eastl::move(no_rt_result->shader.reflection);
+    main_result->shader.no_rt_vertex_spv = eastl::move(no_rt_result->shader.vertex_spv);
+    main_result->shader.no_rt_fragment_spv = eastl::move(no_rt_result->shader.fragment_spv);
+    return main_result;
+}
+
+tryengine::Result<ShaderCompileResult> ShaderCompilerSystem::CompileOne(const ShaderCompileRequest& request) {
     if (request.source.empty())
         return LogAndMakeError("Slang: source is empty");
     if (contexts_.empty())

@@ -45,11 +45,16 @@ Sampler2D albedo_map;
 [[vk::binding(2, 1)]]
 Sampler2D metallic_roughness_map;
 
+// TRY_NO_RAY_TRACING_SUPPORTED: the artifact also carries a variant compiled without
+// VK_KHR_ray_query, for devices that cannot trace. The importer compiles this file twice; the
+// variant below removes the acceleration structure and turns the shadow ray into "lit".
+#if !defined(TRY_NO_RAY_TRACING)
 // The scene's triangle acceleration structure, used for the sun's shadow ray. It is a pass
 // resource (set 0) pushed by OpaquePass every draw: the structure is rebuilt each frame, so
 // it cannot live in the per-material set.
 [[vk::binding(0, 0)]]
 RaytracingAccelerationStructure tlas;
+#endif
 
 // Screen-space ambient occlusion of the frame, resolved at half resolution by `SsaoPass` and
 // `SsaoBlurPass` before this draw. It attenuates the sky term only: direct light is already
@@ -64,6 +69,9 @@ Sampler2D ao_map;
 // keeps the ray from immediately hitting the triangle it starts on.
 float sunShadow(float3 worldPos, float3 normal, float3 toLight)
 {
+#if defined(TRY_NO_RAY_TRACING)
+    return 1.0;
+#else
     if (pc.fragment->sun.castShadows < 0.5)
         return 1.0;
 
@@ -78,6 +86,7 @@ float sunShadow(float3 worldPos, float3 normal, float3 toLight)
     query.Proceed();
 
     return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
+#endif
 }
 
 // ============================================================================
@@ -101,10 +110,12 @@ struct PBRFragOutput
 };
 
 [shader("fragment")]
+#if !defined(TRY_NO_RAY_TRACING)
 // The shadow ray needs the SPIR-V ray-query capability. Without an explicit requirement Slang
 // upgrades the profile on its own and logs a warning on every import; requiring it makes the
 // target explicit and the import log quiet.
 [require(spirv, spvRayQueryKHR)]
+#endif
 PBRFragOutput fsMain(PBRVSOutput input)
 {
     // ---- 1. Material ----

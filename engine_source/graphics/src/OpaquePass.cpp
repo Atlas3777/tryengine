@@ -154,7 +154,7 @@ void OpaquePass::Collect(CollectContext& ctx) {
 
     point_lights_ = CollectLight(ctx.engine);
     sun_ = CollectDirectionalLight(ctx.engine);
-    ray_tracing_ = &ctx.engine.Get<RayTracingScene>();
+    ray_tracing_ = ctx.engine.TryGet<RayTracingScene>();
     frame_index_ = ctx.frame_index;
 
     // Runtime meshes are freed when nothing draws them; the purge runs once per frame, and
@@ -351,26 +351,39 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
     int64_t triangles = 0;
     int64_t descriptors = 0;
 
-    // One draw per object, with that object's slot in the push constants.
+    // One draw per run of objects that share a mesh and a material. The run's objects sit
+    // contiguously in the frame's object table, `pc.objects` points at its first slot and the
+    // vertex stage reads its object as `pc.objects[SV_InstanceID]`; so one `vkCmdDrawIndexed`
+    // with `instanceCount = run length` draws the whole run.
     //
-    // The frame wants batching and used to do it: one `vkCmdDrawIndexedIndirect` with a command per
-    // object in the batch. On an NVIDIA 3050 (driver 550.x) a batch of three hung the GPU —
-    // `NVRM: Xid 109, CTX SWITCH TIMEOUT` — in every form tried: one indirect call with
-    // `drawCount = N` and `instanceCount = 1`, and one with `drawCount = 1` and `instanceCount = N`.
-    // Two objects batched fine, and a single object always drew. The object data, the struct
-    // layouts (checked against the SPIR-V member offsets) and the draw parameters were all verified
-    // correct, so the cause stayed inside the driver; a plain draw per object is the form that
-    // works. Restore batching only with a measurement and a test on the driver in question.
-    for (size_t i = 0; i < draw_queue.size(); ++i) {
-        const auto& cmd = draw_queue[i];
-        if (!cmd.mesh || !cmd.mesh->position_buffer_addr || !cmd.mesh->attribute_buffer_addr ||
-            !cmd.mesh->index_buffer || !cmd.material) {
+    // This is deliberately not the indirect form: one `vkCmdDrawIndexedIndirect` per batch was
+    // here before and hung the GPU on an NVIDIA 3050 (driver 550.x), `NVRM: Xid 109, CTX SWITCH
+    // TIMEOUT`, in both shapes tried (`drawCount = N, instanceCount = 1` and `drawCount = 1,
+    // instanceCount = N`). The indirect buffer is gone and a plain instanced draw is what runs
+    // now. The queue is sorted by material then mesh, so a run is contiguous.
+    //
+    // Grouping compares the real pointers, not `sorting_key`: the key carries 16-bit pointer
+    // hashes, and a collision must not merge two different meshes into one instanced draw.
+    auto drawable = [](const MeshDrawCall& cmd) {
+        return cmd.mesh && cmd.mesh->position_buffer_addr && cmd.mesh->attribute_buffer_addr &&
+               cmd.mesh->index_buffer && cmd.material && cmd.material->shader;
+    };
+    for (size_t i = 0; i < draw_queue.size();) {
+        const MeshDrawCall& first = draw_queue[i];
+        if (!drawable(first)) {
+            ++i;
             continue;
         }
 
-        Shader& shader = *cmd.material->shader;
-        const Material& material = *cmd.material;
-        const Mesh& mesh = *cmd.mesh;
+        size_t end = i + 1;
+        while (end < draw_queue.size() && draw_queue[end].mesh == first.mesh &&
+               draw_queue[end].material == first.material && drawable(draw_queue[end])) {
+            ++end;
+        }
+
+        Shader& shader = *first.material->shader;
+        const Material& material = *first.material;
+        const Mesh& mesh = *first.mesh;
 
         // Привязка шейдера
         if (&shader != current_shader) {
@@ -393,11 +406,16 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
         }
 
         // A draw whose shader reads the acceleration structure cannot run without it: an
-        // unbound push descriptor is a read of whatever the GPU finds at that address.
-        if (current_as_binding && tlas == VK_NULL_HANDLE)
+        // unbound push descriptor is a read of whatever the GPU finds at that address. The
+        // whole run shares the shader, so there is nothing to gain by trying it per instance.
+        if (current_as_binding && tlas == VK_NULL_HANDLE) {
+            i = end;
             continue;
-        if (current_ao_binding && (ao_view == VK_NULL_HANDLE || ao_sampler_ == VK_NULL_HANDLE))
+        }
+        if (current_ao_binding && (ao_view == VK_NULL_HANDLE || ao_sampler_ == VK_NULL_HANDLE)) {
+            i = end;
             continue;
+        }
 
         // Привязка материала
         if (&material != current_material) {
@@ -410,26 +428,30 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
             current_material = &material;
         }
 
-        // Записываем данные объекта прямо в маппленный транзиентный буфер.
-        GPUObjectData& obj = mapped_objects[i];
-        obj.model = cmd.model_matrix;
-        obj.prev_model = cmd.prev_model_matrix;
-        obj.normal_matrix = das::float4x4_transpose(das::float4x4_inverse(cmd.model_matrix));
-        obj.pointers = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
-                        (uint32_t) cmd.mesh->attribute_flags, cmd.mesh->attribute_stride};
-        obj.palette = 0;
-        obj.prev_palette = 0;
-        obj.joint_count = 0;
-        obj._pad = 0;
-        if (cmd.joint_count > 0 && cmd.palette != nullptr) {
-            das::float4x4* dst = mapped_palette + palette_cursor;
-            memcpy(dst, cmd.palette, sizeof(das::float4x4) * cmd.joint_count);
-            const das::float4x4* prev = cmd.prev_palette != nullptr ? cmd.prev_palette : cmd.palette;
-            memcpy(mapped_prev_palette + palette_cursor, prev, sizeof(das::float4x4) * cmd.joint_count);
-            obj.palette = palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
-            obj.prev_palette = prev_palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
-            obj.joint_count = cmd.joint_count;
-            palette_cursor += cmd.joint_count;
+        // Записываем данные инстансов прямо в маппленный транзиентный буфер. Внутри группы
+        // геометрия одна, поэтому `pointers` у всех одинаковые, а модельная матрица — своя.
+        for (size_t k = i; k < end; ++k) {
+            const MeshDrawCall& cmd = draw_queue[k];
+            GPUObjectData& obj = mapped_objects[k];
+            obj.model = cmd.model_matrix;
+            obj.prev_model = cmd.prev_model_matrix;
+            obj.normal_matrix = das::float4x4_transpose(das::float4x4_inverse(cmd.model_matrix));
+            obj.pointers = {cmd.mesh->position_buffer_addr, cmd.mesh->attribute_buffer_addr,
+                            (uint32_t) cmd.mesh->attribute_flags, cmd.mesh->attribute_stride};
+            obj.palette = 0;
+            obj.prev_palette = 0;
+            obj.joint_count = 0;
+            obj._pad = 0;
+            if (cmd.joint_count > 0 && cmd.palette != nullptr) {
+                das::float4x4* dst = mapped_palette + palette_cursor;
+                memcpy(dst, cmd.palette, sizeof(das::float4x4) * cmd.joint_count);
+                const das::float4x4* prev = cmd.prev_palette != nullptr ? cmd.prev_palette : cmd.palette;
+                memcpy(mapped_prev_palette + palette_cursor, prev, sizeof(das::float4x4) * cmd.joint_count);
+                obj.palette = palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
+                obj.prev_palette = prev_palette_alloc.bda_address + palette_cursor * sizeof(das::float4x4);
+                obj.joint_count = cmd.joint_count;
+                palette_cursor += cmd.joint_count;
+            }
         }
 
         vkCmdBindIndexBuffer(ctx.cmd_buffer, mesh.index_buffer, 0, mesh.index_type);
@@ -479,9 +501,11 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
             ++descriptors;
         }
 
-        vkCmdDrawIndexed(ctx.cmd_buffer, mesh.num_indices, 1, 0, 0, 0);
+        const uint32_t instances = static_cast<uint32_t>(end - i);
+        vkCmdDrawIndexed(ctx.cmd_buffer, mesh.num_indices, instances, 0, 0, 0);
         ++draws;
-        triangles += mesh.num_indices / 3;
+        triangles += static_cast<int64_t>(mesh.num_indices / 3) * instances;
+        i = end;
     }
 
     TRY_PROFILE_COUNTER("opaque.draws", draws);

@@ -59,6 +59,13 @@ public:
     RayTracingScene(const RayTracingScene&) = delete;
     RayTracingScene& operator=(const RayTracingScene&) = delete;
 
+    //! False on a device without VK_KHR_ray_query: the pass and the editor tracer must not ask
+    //! for a structure, because the build would call acceleration-structure entry points that
+    //! were never enabled.
+    [[nodiscard]] bool Available() const {
+        return available_;
+    }
+
     //! Records the top-level build for this command buffer. Both render scopes of the editor
     //! share one command buffer per frame and one scene, so the build is recorded by the first
     //! pass that asks for it and skipped for the second (`cmd` is the frame's command buffer).
@@ -92,6 +99,7 @@ private:
     void DestroySlot(Slot& slot);
 
     VulkanDevice& device_;
+    bool available_ = false;
     Slot slots_[kMaxFramesInFlight];
     VkCommandBuffer last_build_cmd_ = VK_NULL_HANDLE;
 };

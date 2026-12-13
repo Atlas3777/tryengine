@@ -26,13 +26,14 @@ RenderFeatures ProbeRenderFeatures(VulkanDevice& device, Dlss& dlss) {
 
     RenderFeatures features{};
     features.max_samples = MaxCommonSampleCount(properties.limits);
+    features.ray_tracing = device.SupportsRayTracing();
     features.dlss = dlss.Available();
     if (!features.dlss)
         features.dlss_reason = dlss.UnavailableReason();
 
     // Одна строка в журнале на старте: по ней видно и что включилось, и чего не хватило.
-    LogInfo(LogCategory::Graphics, "Render features: msaa<={}, dlss={}", features.max_samples,
-            features.dlss ? "yes" : "no");
+    LogInfo(LogCategory::Graphics, "Render features: msaa<={}, ray_tracing={}, dlss={}", features.max_samples,
+            features.ray_tracing ? "yes" : "no", features.dlss ? "yes" : "no");
     if (!features.dlss)
         LogInfo(LogCategory::Graphics, "Render features: dlss unavailable: {}", features.dlss_reason.c_str());
     return features;

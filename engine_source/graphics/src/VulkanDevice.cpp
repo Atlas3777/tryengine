@@ -4,6 +4,8 @@
 
 #include "engine/graphics/VulkanDevice.hpp"
 
+#include <cstdlib>
+
 #include "engine/core/Assert.hpp"
 #include "engine/core/Log.hpp"
 #include "engine/graphics/DeferredGpuDelete.hpp"
@@ -115,23 +117,49 @@ VulkanDevice::VulkanDevice(const uint32_t width, const uint32_t height, const ea
                         .add_required_extension(VK_EXT_SHADER_OBJECT_EXTENSION_NAME)
                         .add_required_extension(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME)
                         .add_required_extension(VK_EXT_COLOR_WRITE_ENABLE_EXTENSION_NAME)
-                        // VK_KHR_acceleration_structure по спецификации требует включить
-                        // VK_KHR_deferred_host_operations, иначе vkCreateDevice отвергается
-                        // (VUID-vkCreateDevice-ppEnabledExtensionNames-01387).
-                        .add_required_extension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME)
-                        .add_required_extension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME)
-                        .add_required_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME)
                         .add_required_extension_features(shader_object_features)
                         .add_required_extension_features(descriptor_buffer_features)
                         .add_required_extension_features(color_write_features)
-                        .add_required_extension_features(acceleration_structure_features)
-                        .add_required_extension_features(ray_query_features)
                         .select();
 
     TRY_CHECK(phys_ret.has_value(), "Не найдено физическое устройство Vulkan 1.4. Error : {}",
               phys_ret.error().message());
     vkb::PhysicalDevice vkb_phys_device = phys_ret.value();
     physical_device_ = vkb_phys_device.physical_device;
+
+    // Ray tracing is optional. The extensions and features are enabled only when the adapter
+    // offers them; otherwise the device is created without them and `ShaderLoader` picks the
+    // no-ray-tracing variant of the Standard material. `TRY_NO_RT` forces the fallback on an
+    // RT-capable GPU, which is the only way to test that path on a 3050.
+    {
+        const char* no_rt_env = std::getenv("TRY_NO_RT");
+        const bool forced_off = no_rt_env != nullptr && no_rt_env[0] != '0';
+        const bool has_extensions =
+            vkb_phys_device.is_extension_present(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
+            vkb_phys_device.is_extension_present(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+            vkb_phys_device.is_extension_present(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+        if (!forced_off && has_extensions) {
+            VkPhysicalDeviceAccelerationStructureFeaturesKHR as_query{};
+            as_query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+            VkPhysicalDeviceRayQueryFeaturesKHR rq_query{};
+            rq_query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+            rq_query.pNext = &as_query;
+            VkPhysicalDeviceFeatures2 features2{};
+            features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            features2.pNext = &rq_query;
+            vkGetPhysicalDeviceFeatures2(vkb_phys_device.physical_device, &features2);
+            if (as_query.accelerationStructure && rq_query.rayQuery) {
+                vkb_phys_device.enable_extension_if_present(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+                vkb_phys_device.enable_extension_if_present(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+                vkb_phys_device.enable_extension_if_present(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+                vkb_phys_device.enable_extension_features_if_present(acceleration_structure_features);
+                vkb_phys_device.enable_extension_features_if_present(ray_query_features);
+                ray_tracing_ = true;
+            }
+        }
+        LogInfo(LogCategory::Graphics, "Ray tracing: {}",
+                ray_tracing_ ? "enabled" : (forced_off ? "disabled by TRY_NO_RT" : "unavailable on this adapter"));
+    }
 
     // Какой адаптер реально выбран: без этой строки разбор «device lost» упирается в догадки о
     // драйвере, а он решает, что вообще законно в этом кадре.

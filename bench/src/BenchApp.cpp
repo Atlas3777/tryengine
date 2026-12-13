@@ -170,7 +170,7 @@ void BenchApp::Init(const BenchOptions& options) {
 
     rm.RegisterType<Material>(MaterialLoader(*vulkan_device_, rm));
     rm.RegisterType<Mesh>(MeshLoader(*vulkan_device_));
-    rm.RegisterType<Shader>(ShaderLoader(vulkan_device_->GetDevice()));
+    rm.RegisterType<Shader>(ShaderLoader(vulkan_device_->GetDevice(), vulkan_device_->SupportsRayTracing()));
     rm.RegisterType<TextureSampler>(TextureLoader(*vulkan_device_));
     rm.RegisterType<Font>(FontLoader(*vulkan_device_));
 

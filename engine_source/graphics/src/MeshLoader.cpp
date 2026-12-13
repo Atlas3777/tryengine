@@ -201,12 +201,16 @@ Result<Mesh> CreateMeshOnGpu(VulkanDevice& device, const MeshHeader& header, eas
     vkCmdCopyBuffer2(cmd, &copy_index_info);
 
     // 6. Ускоренная структура для ray-query теней: строится тем же submit, что и загрузка,
-    // поэтому меш либо резидентен вместе со своим BLAS, либо не резидентен вовсе.
+    // поэтому меш либо резидентен вместе со своим BLAS, либо не резидентен вовсе. На
+    // устройстве без VK_KHR_ray_query команд создания AS нет — меш грузится без BLAS, и
+    // TLAS его просто не увидит.
     MeshBlasBuildResources blas_resources{};
-    if (auto blas_result = RecordMeshBlasBuild(
-            device, cmd, mesh, eastl::span<const uint8_t>(index_data.data(), index_data.size()), blas_resources);
-        !blas_result.has_value()) {
-        LogError(LogCategory::Graphics, "{}", blas_result.error().Message());
+    if (device.SupportsRayTracing()) {
+        if (auto blas_result = RecordMeshBlasBuild(
+                device, cmd, mesh, eastl::span<const uint8_t>(index_data.data(), index_data.size()), blas_resources);
+            !blas_result.has_value()) {
+            LogError(LogCategory::Graphics, "{}", blas_result.error().Message());
+        }
     }
 
     vkEndCommandBuffer(cmd);

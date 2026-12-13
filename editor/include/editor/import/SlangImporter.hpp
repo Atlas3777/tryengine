@@ -42,8 +42,9 @@ public:
     // 6: у параметра материала есть `[color]` и `[range]` (ShaderBinary v4).
     // 7: третий аргумент `[range]` — кривая слайдера (ShaderBinary v5).
     // 8: push constants больше не попадают в рефлексию как uniform-буфер set 0.
+    // 9: вариант без ray query для устройств без VK_KHR_ray_query (ShaderBinary v6).
     [[nodiscard]] uint32_t GetVersion() const override {
-        return 8;
+        return 9;
     }
 
     [[nodiscard]] tryengine::async::Task<ImportResult> Import(ImportContext ctx) const override;

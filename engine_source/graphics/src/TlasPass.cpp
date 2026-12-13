@@ -19,7 +19,7 @@ void TlasPass::Setup(RenderGraphBuilder& builder) {
 }
 
 void TlasPass::Execute(RGExecuteContext& ctx) {
-    if (ray_tracing_ == nullptr || !ctx.cpu_bb->Has(RGTag_v<"TlasBuild">))
+    if (ray_tracing_ == nullptr || !ray_tracing_->Available() || !ctx.cpu_bb->Has(RGTag_v<"TlasBuild">))
         return;
     const auto* request = ctx.cpu_bb->GetAs<TlasBuildRequest>(RGTag_v<"TlasBuild">);
     if (request == nullptr || request->draws.empty())

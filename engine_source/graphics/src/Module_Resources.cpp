@@ -280,14 +280,24 @@ bool DlssAvailable(das::Context* ctx) {
     return features != nullptr && features->dlss && dlss != nullptr && dlss->Available();
 }
 
+//! The View menu must not leave a tracer switch on a machine that cannot trace: the pass
+//! would do nothing and the menu would keep claiming the image is ray traced.
+bool RayTracingAvailable(das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    const auto* features = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderFeatures>() : nullptr;
+    return features != nullptr && features->ray_tracing;
+}
+
 //! Ray-traced preview of the scene, the View menu mirror of `RenderSettings::ray_trace`.
 bool RayTraceEnabled(das::Context* ctx) {
     auto* try_ctx = static_cast<TryengineContext*>(ctx);
     auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
-    return settings ? settings->ray_trace : false;
+    return settings && settings->ray_trace && RayTracingAvailable(ctx);
 }
 
 void SetRayTraceEnabled(bool enabled, das::Context* ctx) {
+    if (!RayTracingAvailable(ctx))
+        return;
     auto* try_ctx = static_cast<TryengineContext*>(ctx);
     auto* settings = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::RenderSettings>() : nullptr;
     if (settings)

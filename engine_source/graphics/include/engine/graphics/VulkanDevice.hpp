@@ -69,6 +69,12 @@ public:
         return present_queue_;
     }
 
+    //! VK_KHR_acceleration_structure and VK_KHR_ray_query are enabled only when the adapter
+    //! reports them; a device without them runs the no-ray-tracing shader variant.
+    [[nodiscard]] bool SupportsRayTracing() const {
+        return ray_tracing_;
+    }
+
     [[nodiscard]] uint32_t GetPresentQueueFamily() const {
         return present_queue_family_;
     }
@@ -93,6 +99,8 @@ private:
     VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
     VmaAllocator allocator_ = VK_NULL_HANDLE;
+
+    bool ray_tracing_ = false;
 
     VkQueue graphics_queue_ = VK_NULL_HANDLE;
     uint32_t graphics_queue_family_ = 0;

@@ -192,6 +192,40 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        // The no-ray-tracing variant is what a device without VK_KHR_ray_query loads. It must
+        // carry both stages and no acceleration-structure binding, and it must survive the
+        // artifact round-trip exactly like the main variant.
+        if (result->shader.has_no_ray_tracing) {
+            if (result->shader.no_rt_vertex_spv.empty() || result->shader.no_rt_fragment_spv.empty()) {
+                std::printf("FAIL %s: no-ray-tracing variant is missing a SPIR-V stage\n", path);
+                ok = false;
+                continue;
+            }
+            bool no_rt_has_acceleration_structure = false;
+            for (const auto& binding : result->shader.no_rt_reflection.bindings)
+                if (binding.kind == tryengine::graphics::ShaderResourceKind::AccelerationStructure)
+                    no_rt_has_acceleration_structure = true;
+            if (no_rt_has_acceleration_structure || uses_ray_query == false) {
+                std::printf("FAIL %s: no-ray-tracing variant %s\n", path,
+                            no_rt_has_acceleration_structure ? "still declares the acceleration structure"
+                                                             : "exists although the shader never traces");
+                ok = false;
+                continue;
+            }
+            if (!unpacked->has_no_ray_tracing ||
+                unpacked->no_rt_vertex_spv.size() != result->shader.no_rt_vertex_spv.size() ||
+                unpacked->no_rt_fragment_spv.size() != result->shader.no_rt_fragment_spv.size() ||
+                unpacked->no_rt_reflection.bindings.size() != result->shader.no_rt_reflection.bindings.size()) {
+                std::printf("FAIL %s: shader binary round-trip lost the no-ray-tracing variant\n", path);
+                ok = false;
+                continue;
+            }
+        } else if (unpacked->has_no_ray_tracing) {
+            std::printf("FAIL %s: shader binary round-trip invented a no-ray-tracing variant\n", path);
+            ok = false;
+            continue;
+        }
+
         // The material editor draws its widgets from the artifact's reflection, so `[color]`
         // and `[range]` must survive packing exactly like the parameter itself.
         bool params_match = true;

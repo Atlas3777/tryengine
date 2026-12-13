@@ -66,9 +66,14 @@ public:
     ShaderCompilerSystem& operator=(const ShaderCompilerSystem&) = delete;
 
     // Потокобезопасен: запросы распределяются по контекстам и сериализуются внутри каждого.
+    // A shader that opts in (`TRY_NO_RAY_TRACING_SUPPORTED`) is compiled twice: once as is and
+    // once with `TRY_NO_RAY_TRACING`, so the artifact carries a variant for GPUs without
+    // VK_KHR_ray_query.
     [[nodiscard]] tryengine::Result<ShaderCompileResult> Compile(const ShaderCompileRequest& request);
 
 private:
+    [[nodiscard]] tryengine::Result<ShaderCompileResult> CompileOne(const ShaderCompileRequest& request);
+
     struct CompilerContext;
 
     ShaderCompilerConfig config_;

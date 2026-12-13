@@ -18,7 +18,10 @@ namespace tryengine::graphics {
 
 class ShaderLoader {
 public:
-    explicit ShaderLoader(VkDevice device) : device_(device) {}
+    //! `ray_tracing` is the device capability, not a preference: a shader compiled against
+    //! VK_KHR_ray_query cannot be created on a device without it, so the loader picks the
+    //! artifact's no-ray-tracing variant instead.
+    explicit ShaderLoader(VkDevice device, bool ray_tracing = true) : device_(device), ray_tracing_(ray_tracing) {}
 
     async::Task<Shader> Parse(eastl::span<const uint8_t> data) const {
         LogInfo(LogCategory::Importer, "Shader Load...");
@@ -31,8 +34,23 @@ public:
 
         auto& binary_content = *unpack_result;
 
+        // A ray-query shader would fail shader-object creation on a device without the
+        // extension; a shader that never traces rays has no fallback and is used as is.
+        if (!ray_tracing_ && !binary_content.has_no_ray_tracing) {
+            for (const auto& b : binary_content.reflection.bindings)
+                if (b.kind == ShaderResourceKind::AccelerationStructure)
+                    co_return LogAndMakeError(
+                        "Shader needs VK_KHR_ray_query, but this device does not support it and the artifact "
+                        "has no fallback");
+        }
+
+        const bool use_no_rt = !ray_tracing_ && binary_content.has_no_ray_tracing;
+        const auto& selected_reflection = use_no_rt ? binary_content.no_rt_reflection : binary_content.reflection;
+        const auto& selected_vertex_spv = use_no_rt ? binary_content.no_rt_vertex_spv : binary_content.vertex_spv;
+        const auto& selected_fragment_spv = use_no_rt ? binary_content.no_rt_fragment_spv : binary_content.fragment_spv;
+
         Shader shader(device_);
-        shader.reflection = std::move(binary_content.reflection);
+        shader.reflection = selected_reflection;
 
         // 1. Группируем и MERGE биндинги по (set, binding)
         eastl::hash_map<uint32_t, eastl::vector<VkDescriptorSetLayoutBinding>> set_bindings_map;
@@ -140,8 +158,8 @@ public:
         vs_info.stage = VK_SHADER_STAGE_VERTEX_BIT;
         vs_info.nextStage = VK_SHADER_STAGE_FRAGMENT_BIT;
         vs_info.codeType = VK_SHADER_CODE_TYPE_SPIRV_EXT;
-        vs_info.codeSize = binary_content.vertex_spv.size();
-        vs_info.pCode = binary_content.vertex_spv.data();
+        vs_info.codeSize = selected_vertex_spv.size();
+        vs_info.pCode = selected_vertex_spv.data();
         vs_info.pName = "main";
         vs_info.setLayoutCount = static_cast<uint32_t>(shader.descriptor_set_layouts.size());
         vs_info.pSetLayouts = shader.descriptor_set_layouts.data();
@@ -157,8 +175,8 @@ public:
         fs_info.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
         fs_info.nextStage = 0;
         fs_info.codeType = VK_SHADER_CODE_TYPE_SPIRV_EXT;
-        fs_info.codeSize = binary_content.fragment_spv.size();
-        fs_info.pCode = binary_content.fragment_spv.data();
+        fs_info.codeSize = selected_fragment_spv.size();
+        fs_info.pCode = selected_fragment_spv.data();
         fs_info.pName = "main";
         fs_info.setLayoutCount = static_cast<uint32_t>(shader.descriptor_set_layouts.size());
         fs_info.pSetLayouts = shader.descriptor_set_layouts.data();
@@ -177,6 +195,7 @@ public:
 
 private:
     VkDevice device_ = VK_NULL_HANDLE;
+    bool ray_tracing_ = true;
 };
 
 }  // namespace tryengine::graphics

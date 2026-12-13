@@ -22,6 +22,7 @@
 #   tools/bench.sh --upscaler dlss-quality --dlss-preset m   # DLSS 4.5 model, 3x the cost here
 #   tools/bench.sh --exposure 2.0                # tonemap exposure (default 1.0)
 #   tools/bench.sh --ssao false                  # forward path: the AO target is cleared to white
+#   tools/bench.sh --no-rt                       # force the no-ray-tracing shader/device path
 #   tools/bench.sh --fullscreen --size 1920x1080
 #   tools/bench.sh --offscreen              # the frame cost without the compositor
 #   tools/bench.sh --frames 1200            # fixed mode: identical work, not a player's speed
@@ -95,6 +96,7 @@ upscaler=""
 preset=""
 exposure=""
 ssao=""
+no_rt=0
 
 usage() {
     sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2
@@ -122,6 +124,7 @@ while [[ $# -gt 0 ]]; do
         --dlss-preset) preset="${2:?}"; shift ;;
         --exposure) exposure="${2:?}"; shift ;;
         --ssao) ssao="${2:?}"; shift ;;
+        --no-rt) no_rt=1 ;;
         --sweep) sweep="${2:?}"; shift ;;
         --save) save_baseline=1 ;;
         --no-build) do_build=0 ;;
@@ -289,6 +292,7 @@ run_once() {
     [[ -n "$sun" ]] && env_args+=("TRY_BENCH_SUN=$sun")
     [[ -n "$shadows" ]] && env_args+=("TRY_BENCH_SHADOWS=$shadows")
     [[ -n "$ssao" ]] && env_args+=("TRY_SSAO=$ssao")
+    (( no_rt )) && env_args+=("TRY_NO_RT=1")
     env_args+=("$@")
 
     if [[ -n "$frames" ]]; then
