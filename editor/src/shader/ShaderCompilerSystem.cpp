@@ -565,6 +565,20 @@ void DumpStageSection(eastl::string& out, const char* stage_title, const ShaderR
     out.append("\n");
 }
 
+eastl::string DumpComputeReflectionToString(const ShaderReflectionData& compute_reflection,
+                                            const ShaderReflectionData& full_reflection, uint32_t required_attributes) {
+    eastl::string out;
+    out.append("================ SHADER REFLECTION DUMP ================\n\n");
+    out.append("Required mesh attributes: ");
+    out.append(tryengine::resources::DescribeMeshAttributeFlags(required_attributes).c_str());
+    out.append("\n\n");
+
+    DumpStageSection(out, "COMPUTE SHADER BINDINGS", compute_reflection);
+    DumpStageSection(out, "FULL PROGRAM COMBINED BINDINGS", full_reflection);
+
+    return out;
+}
+
 eastl::string DumpReflectionToString(const ShaderReflectionData& vs_reflection,
                                      const ShaderReflectionData& fs_reflection,
                                      const ShaderReflectionData& full_reflection, uint32_t required_attributes) {
@@ -760,12 +774,71 @@ tryengine::Result<ShaderCompileResult> ShaderCompilerSystem::CompileOne(const Sh
 
     ComPtr<slang::IEntryPoint> vs_entry;
     ComPtr<slang::IEntryPoint> fs_entry;
+    ComPtr<slang::IEntryPoint> cs_entry;
     FindEntryPoint(module, {"vsMain", "mainVS", "main"}, vs_entry);
     FindEntryPoint(module, {"fsMain", "mainFS", "main"}, fs_entry);
+    // A compute program is a single entry point and has no raster stages. The names do not
+    // overlap with the raster pair, so a shader that declares both is a mistake, not a mix.
+    FindEntryPoint(module, {"csMain", "mainCS"}, cs_entry);
 
     ShaderCompileResult result{};
 
-    if (vs_entry && fs_entry) {
+    if (cs_entry && (vs_entry || fs_entry))
+        return LogAndMakeError(
+            "Slang: '{}' declares a compute entry point next to raster stages; one artifact is "
+            "either a raster pair or a compute program",
+            module_name.c_str());
+
+    if (cs_entry && !vs_entry && !fs_entry) {
+        auto required_attributes =
+            ParseRequiredMeshAttributes(eastl::string_view(request.source.c_str(), request.source.size()));
+        if (!required_attributes.has_value())
+            return std::unexpected(eastl::move(required_attributes.error()));
+        result.shader.reflection.required_attributes = *required_attributes;
+
+        slang::IComponentType* cs_components[] = {module, cs_entry.get()};
+        ComPtr<slang::IComponentType> cs_program;
+        if (SLANG_FAILED(session->createCompositeComponentType(cs_components, 2, cs_program.writeRef(),
+                                                               diagnostics.writeRef()))) {
+            return LogAndMakeError("Slang: Failed to create compute composite component");
+        }
+
+        ComPtr<slang::IComponentType> cs_linked;
+        diagnostics = nullptr;
+        if (SLANG_FAILED(cs_program->link(cs_linked.writeRef(), diagnostics.writeRef())) || !cs_linked) {
+            const char* error_message =
+                diagnostics ? static_cast<const char*>(diagnostics->getBufferPointer()) : "Link error";
+            return LogAndMakeError("Slang: compute Link failed:\n{}", error_message);
+        }
+
+        ComPtr<slang::IBlob> cs_spirv;
+        diagnostics = nullptr;
+        if (SLANG_FAILED(cs_linked->getEntryPointCode(0, 0, cs_spirv.writeRef(), diagnostics.writeRef())) ||
+            !cs_spirv) {
+            const char* error_message =
+                diagnostics ? static_cast<const char*>(diagnostics->getBufferPointer()) : "CodeGen error";
+            return LogAndMakeError("Slang: Failed to generate compute SPIR-V code:\n{}", error_message);
+        }
+
+        result.shader.compute_spv.assign(
+            static_cast<const uint8_t*>(cs_spirv->getBufferPointer()),
+            static_cast<const uint8_t*>(cs_spirv->getBufferPointer()) + cs_spirv->getBufferSize());
+
+        const eastl::hash_set<uint64_t> cs_active_slots = ExtractActiveSpirvSlots(result.shader.compute_spv);
+        ShaderReflectionData cs_reflection =
+            FilterReflectionByActiveSlots(ExtractReflection(cs_linked->getLayout()), cs_active_slots);
+        // The reflection is merged for the descriptor layout, but a compute descriptor is only
+        // visible to the compute stage. The raster path relies on the loader's fallback
+        // (`ALL_GRAPHICS`) because it merges two stages; a single compute stage cannot use it.
+        for (auto& binding : cs_reflection.bindings)
+            binding.stage_flags = tryengine::graphics::ShaderStageFlagBits::Compute;
+
+        result.shader.reflection.bindings = cs_reflection.bindings;
+        CountStageResourcesFromReflection(cs_reflection, result.shader.compute_counts);
+
+        result.reflection_dump = DumpComputeReflectionToString(cs_reflection, ExtractReflection(cs_linked->getLayout()),
+                                                               result.shader.reflection.required_attributes);
+    } else if (vs_entry && fs_entry) {
         auto required_attributes =
             ParseRequiredMeshAttributes(eastl::string_view(request.source.c_str(), request.source.size()));
         if (!required_attributes.has_value())

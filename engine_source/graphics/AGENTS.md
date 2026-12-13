@@ -124,14 +124,27 @@
 ## Свет
 
 - Один PBR-модель на растер и трассировщик — `engine/lighting.slang`: `MakeSurface`,
-  `EvaluateDirect`, `AmbientDiffuse`, `AmbientSpecular`, `PointLightAttenuation`.
-  Небо (градиент, солнце, ambient) — `engine/sky.slang`; его же читает `Sky.slang`.
+  `MakeDirectTerms`/`EvaluateDirect`, `AmbientDiffuse`, `AmbientSpecular`. Небо (градиент,
+  солнце, ambient) — `engine/sky.slang`; его же читает `Sky.slang`.
   Дублировать BRDF в шейдере материала нельзя: трассировщик однажды уже разошёлся с
   растером (не было спекуляра, освещённая поверхность выглядела матовой, а тень — зеркалом).
-- `PointLight` теперь `1/d²` с окном до `radius` (`(1 - (d/r)^4)^2`), а не `1 - d/r`:
-  яркость зависит от расстояния физически, но авторские `intensity` старых сцен нужно
-  поднять (при 1.5 и 3 м свет стал примерно в 7 раз тусклее). Ambient — среднее небо над
-  нормалью, а не константа `ambientColor`; `ambientColor` остался только для `GridMaterial`.
+- **Луч считается в терминах пикселя, а не источника.** `MakeDirectTerms` один раз на
+  фрагмент сворачивает `a2/(4π)`, Smith's `1/gv`, `albedo*(1-metal)(1-transmission)/π`, и
+  `NdotV*NdotL` в формуле Кука-Торранса сокращается с `4*NdotV*NdotL` дословно. Остаётся
+  один `rsqrt` на полувектор и один `rcp` на лепесток — вместо пяти делений и двух
+  `normalize` на источник. На 24-ламповой сцене это разница в 0.7 → 0.45 мс: цикл света
+  упирался не в арифметику, а в трансцендентные инструкции.
+- `PointLight` — `1/d²` с окном до `radius` (`(1 - (d/r)^4)^2`), а не `1 - d/r`: яркость
+  зависит от расстояния физически, но авторские `intensity` старых сцен нужно поднять.
+  Ambient — среднее небо над нормалью, а не константа `ambientColor`; `ambientColor`
+  остался только для `GridMaterial`.
+- **Константы света считает CPU, шейдеру достаётся готовый блок.** `CollectLight` один раз
+  за кадр переводит sRGB в линейное, умножает на `intensity` и заменяет радиус на `1/r²`
+  (`PointLightGPU`: `float4 position_inv_radius2` + `float4 radiance`, 32 байта). Раньше
+  шейдер звал `UnpackColorRgb` в цикле по источникам: три `pow(x, 2.4)` на источник на
+  пиксель — ~300 млн трансцендентных операций за кадр, при том что CPU был свободен на 70%.
+  Скриптовая структура (`ScriptPointLight`, 24 байта, `position_radius`) остаётся в
+  авторском виде; раскладку держат `static_assert` в `LightPass.hpp`.
 - **У `AmbientDiffuse` нет френеля.** Диффуз неба = `SkyAmbient(N) * albedo * (1-metal) *
   (1-transmission)`; угол зрения в него не входит. С `(1-F)` поверхность темнеет к краю
   кадра, и на плоской стене это концентрические изолинии вокруг оси взгляда, а на полу —
@@ -222,7 +235,12 @@
   `DepthPrepass` — владелец `SceneDepth`/`SceneNormal`: он чистит оба и рисует очередь
   `TlasBuildRequest`, которую публикует `OpaquePass::Collect` (все Collect идут до
   Execute, поэтому отдельный сбор очереди не нужен).
-- `Opaque` с SSAO **грузит** глубину, тестирует `EQUAL` и не пишет её. Контракт жёсткий:
+- `Opaque` с SSAO **грузит** глубину, тестирует `EQUAL` и не пишет её, поэтому в графе
+  объявляет её `Read(..., DepthStencilAttachmentRead)`, а не `Write`: иначе он становится
+  производителем `SceneDepth`, и читатель глубины планируется после шейдинга. Без prepass
+  (SSAO выключен, шейдер не загрузился) он снова владелец буфера и объявляет `Write`.
+  Смена роли — это `Invalidate()` один раз на флип (`setup_prepass_`), а не пересборка
+  каждый кадр. Контракт жёсткий:
   материал обязан использовать тот же вершинный путь (`vsMainGeneric<PBRVSOutput>`), иначе
   SV_Position разойдётся и `EQUAL` выбросит геометрию. Материал, двигающий вершины, должен
   принести свой depth-вариант; `Depth.slang` переиспользует `PBRVSOutput` именно ради этого.
@@ -232,16 +250,25 @@
   С `ssao == false` prepass только чистит depth (геометрию не рисует), `Opaque` снова
   `CLEAR` + `LESS` + запись, `SSAO`/`SSAOBlur` заливают таргеты белым, а материал читает
   AO=1. Это честный forward-путь: prepass не оплачивается, когда у него нет потребителя.
-  Пассы остаются в графе — форма графа от флага не зависит, пересборка не нужна.
+  Пассы остаются в графе, но их доступы к G-buffer зависят от флага: `SsaoPass::Collect`
+  сравнивает `enabled`/`PrepassActive` с тем, что записано в последней сборке, и на флипе
+  зовёт `RenderGraph::Invalidate()`. Без этого SSAO читал бы глубину, которую пишет
+  `Opaque`, и граф закрывал бы цикл `SSAO → blur → Opaque`.
 - `DepthPrepass::Collect` публикует `PrepassActive` в CPU-борду, и `Opaque` выбирает
   стратегию глубины по нему, а не по одному флагу SSAO. Если шейдер prepass не загрузился
   (устаревший пак игры), кадр падает в forward-путь, а не рисуется пустым: `EQUAL` по
   очищенной глубине отбросил бы всё.
 - `SceneNormal` — `R16G16B16A16_SFLOAT`: `rgb` мировых нормалей, `alpha` линейной
-  view-глубины. SSAO и blur читают **только этот таргет** — нормаль и глубина из одного
-  тексела не могут разъехаться на силуэте. Отдельный `SceneDepth` нужен только depth-тесту,
-  TAA и сетке. `SsaoRaw` — half-res `R16G16_SFLOAT` (occlusion + линейная view-глубина),
-  `SceneAO` — half-res `R8_UNORM`. Blur билатеральный по линейной глубине.
+  view-глубины. Центр SSAO читает нормаль и глубину из одного тексела — они не могут
+  разъехаться на силуэте. **Тапы читают `SceneDepth` (4 байта), а не `SceneNormal`
+  (8 байт):** 16 тапов по G-buffer были 128 байтами на half-res пиксель, и это была
+  главная цена прохода. `SsaoRaw` — half-res `R16G16_SFLOAT` (occlusion + линейная
+  view-глубина), `SceneAO` — half-res `R8_UNORM`. Blur билатеральный по линейной глубине.
+- **SSAO — compute, не fullscreen-треугольник.** Выход пишется `RWTexture2D<float2>`
+  (set 0, binding 2), поэтому у прохода нет raster state и цветового аттачмента. 16 тапов
+  стоили 0.264 мс на 3050 в 1080p, 8 тапов с 4-байтовой глубиной — 0.130 мс; blur и так
+  убирает рисунок выборки, а проход упирался в полосу, а не в арифметику. `SsaoRaw` для
+  этого создаётся с `VK_IMAGE_USAGE_STORAGE_BIT`, а в графе объявлен `StorageWrite`.
 - **Range-check SSAO должен доходить до нуля на радиусе.** Формула
   `smoothstep(0, 1, radius / diff)` (частая в туториалах) на `2R` ещё даёт 0.5, на `4R` —
   0.25: висящий в метрах объект продолжал затемнять пол «фантомным» пятном. Здесь
@@ -250,13 +277,21 @@
   вырождается, когда нормаль параллельна этому вектору, `normalize` даёт NaN, и сэмплы
   улетают в произвольные экранные точки — одиночные тёмные крапины «в воздухе». Ось
   выбирается по `abs(viewNormal.z)`, поворот — углом из хеша вокруг нормали.
-- **Sky не пишет depth.** Он тестирует глубину и эмитит `SV_Depth = 1`, но
-  `depth_write = false`; поэтому в графе его глубина объявлена
+- **Sky не пишет depth и не эмитит `SV_Depth`.** Полноэкранный треугольник стоит в
+  дальней плоскости (`z == w`), поэтому аппаратный тест `LESS_OR_EQUAL` отсекает небо на
+  геометрии по early-Z. `SV_Depth = 1` даёт ту же картинку, но шейдер, пишущий глубину,
+  теряет early-Z и считается на **всех** закрытых пикселях — на этом небо стоило
+  полный экран вместо фона. `depth_write = false`, и в графе глубина объявлена
   `RGUsageHint::DepthStencilAttachmentRead` (attachment layout, доступ только на чтение),
   а не `Write`. Иначе небо становится «последним писателем» `SceneDepth`, и любой читатель
   глубины планируется **после** неба: пока SSAO читал `SceneDepth`, порядок стал
   `prepass → Sky → SSAO → Opaque`, небо рисовалось до opaque, а opaque очищал цвет —
   фон был цветом очистки (серым). Это же правило для любого пасса с depth-test без записи.
+- **Motion-таргет существует только для temporal-потребителя.** Без DLSS/TAA `Opaque` и
+  `Sky` биндят один цветовой аттачмент (`temporal_` из `TemporalUpscaleActive`), а `UpscalePass`
+  при `upscaler == Off`/`Taa` алиасит тег `ForwardColor` на `DisplayColor` и не пишет ничего:
+  копия кадра 1:1 — это запись+чтение 1080p впустую. Формат и usage `DisplayColor` те же,
+  что нужны UI и `BlitPass`.
 - AO приходит в материал **только** через push-дескриптор set 0, binding 1 (`ao_map`).
   TLAS и AO пушатся на смене шейдера, а не на каждый draw. `FragmentData.screenSize`
   (смещение 96) — разрешение рендера, по нему `SV_Position` переводится в UV для выборки AO.
@@ -266,7 +301,37 @@
   сэмплера. `ExtractReflection` пропускает категорию `PushConstantBuffer`; если это
   убрать, layout создастся под `UNIFORM_BUFFER`, а SPIR-V попросит
   `COMBINED_IMAGE_SAMPLER`, и `vkCreateShadersEXT` упадёт на валидации. Меняется
-  содержимое рефлексии — поднимай `SlangImporter::GetVersion` (сейчас 8).
+  содержимое рефлексии — поднимай `SlangImporter::GetVersion` (сейчас 10).
+
+## Compute
+
+- Стадия — часть шейдерного артефакта. `ShaderBinary` v7 несёт либо пару `vsMain`/`fsMain`,
+  либо один `csMain` с `[numthreads]`; `ShaderLoader` создаёт один `VkShaderEXT` стадии
+  compute, а `BindComputeShader` (`RenderCommon.hpp`) биндит его. Push-constant range у
+  такого объекта — только `COMPUTE`: layout с `VERTEX|FRAGMENT` `vkCreateShadersEXT`
+  отвергает.
+- Дескрипторы compute-прохода — set 0, push-дескрипторы: сэмплеры и storage image
+  пушатся `vkCmdPushDescriptorSet(..., VK_PIPELINE_BIND_POINT_COMPUTE, ...)` на каждый
+  dispatch. Меняется состав — меняй и `VkWriteDescriptorSet[]`, и `descriptorCount`.
+- Storage image требует `VK_IMAGE_USAGE_STORAGE_BIT` и `RGUsageHint::StorageWrite`;
+  `MapTextureState` переводит его в `GENERAL`, а барьер ставится на `ALL_COMMANDS`, потому
+  что стадия compute не выводится из имени прохода. Два dispatch'а с общей картинкой —
+  это два узла графа (как `BloomDown`/`Bloom`), иначе промежуточный барьер придётся
+  писать руками внутри `Execute`.
+- `tools/agent/shader-probe.sh` понимает compute (`OK ... compute=N B`) и пишет тот же
+  `.tshd`, а версия `SlangImporter` поднята до 10, чтобы старые артефакты переимпортировались.
+
+## Bloom: два compute-прохода
+
+- `BloomDownsamplePass` (`BloomDown`) читает HDR (или `TaaColor`), применяет порог и
+  сжимает кадр в 1/4 четырьмя билинейными тапами; `BloomPass` (`Bloom`) размывает уже
+  четверть 3×3 трапецией и пишет `BloomTexture`. Оба используют один `Bloom.slang`, а
+  `BloomPushConstants::stage` выбирает ядро.
+- Замер на 3050 в 1080p: один пасс стоил 0.147 мс (девять full-res тапов на каждый
+  quarter-пиксель), два — 0.042 + 0.017 = 0.059 мс. Выключенный bloom теперь стоит один
+  clear `BloomQuarter` (0.001), а не dispatch.
+- `BloomQuarter` — транзиент графа (`StorageWrite`/`ShaderRead`), поэтому барьер между
+  стадиями даёт `RenderGraph`, а не `Execute`.
 
 ## Тени: CSM (`CsmPass`)
 
@@ -315,7 +380,10 @@
 - **Базис камеры — это СТОЛБЦЫ `view`, а не строки.** `look_at_rh` пишет
   `m[0] = (xaxis.x, yaxis.x, zaxis.x, 0)`, translation — в `m[3]`. Если читать строки как
   оси, сфера каскада садится вокруг области, куда камера не смотрит.
-- **Без RT — карты, с RT — тоже карты по умолчанию.** `CsmPass::Collect` публикует
+- **По умолчанию — луч, карты включаются явно.** `SceneSettings.csm`/`RenderSettings.csm`
+  по умолчанию выключены: на 3050 карта на 3 каскада стоит ~0.59 мс, луч по TLAS —
+  ~0.05 мс, и картинка одинаковая. `--csm true` в бенчмарке по-прежнему меряет путь карт.
+  `CsmPass::Collect` публикует
   `ShadowData` в CPU-blackboard (тег `ShadowData`), `OpaquePass::Collect` копирует блок в
   `FragmentDataGPU::shadow` (хвост после `screen_size`, `offsetof == 112`; в Slang перед
   блоком стоит `_tail` — паддинг, без которого 16-байтовое выравнивание C++ сдвинуло бы
@@ -330,6 +398,12 @@
   дешевле луча. Normal offset (2 текселя вдоль нормали) убирает acne, `bias` в нормированной
   глубине добивает скользящие углы; `bias` делится на `params.y` (мировая глубина каскада) —
   поэтому он не зависит от дальности теней.
+- **TLAS refit'ится, а не строится заново.** `RayTracingScene` держит **две** структуры на
+  слот кадра: полный build — только когда изменился список инстансов (FNV по адресам BLAS
+  и числу), а подвинутые трансформы идут `MODE_UPDATE` из предыдущей структуры в другую.
+  In-place update запрещён, поэтому и пара. На 600 телах это 0.16 → 0.046 мс; без
+  `ALLOW_UPDATE` в `build_info.flags` refit невозможен, а `updateScratchSize` может быть
+  больше build-скретча, поэтому скретч — максимум из двух.
 - **Счётчики:** `csm.cascades`, `csm.draws`. Зона GPU-профайлера — `CSM`. Замер на 3050
   (1280×720, 600 тел, 24 лампы, offscreen): `CSM` 0.35 ms за 4 каскада, 0.09 ms за один;
   `forward+rt-shadows` 1.70 ms против `forward+csm` 1.98 ms — на машине с RT карты пока

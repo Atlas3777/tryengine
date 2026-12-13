@@ -55,6 +55,7 @@ OffscreenRender::OffscreenRender(RenderGraph& render_graph, FrameSync& frame_syn
     rg_.AddNode<OpaquePass>(kMainScope);
     rg_.AddNode<SkyPass>(kMainScope);
     rg_.AddNode<TaaPass>(kMainScope);
+    rg_.AddNode<BloomDownsamplePass>(kMainScope);
     rg_.AddNode<BloomPass>(kMainScope);
     rg_.AddNode<TonemapPass>(kMainScope);
     rg_.AddNode<UpscalePass>(kMainScope);

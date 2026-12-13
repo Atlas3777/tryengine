@@ -10,9 +10,8 @@ import engine.geometry;
 
 public struct PointLight
 {
-    public float4 position_radius;  // xyz = world position, w = radius
-    public uint   color;            // RGBA8, sRGB-encoded
-    public float  intensity;
+    public float4 position_inv_radius2;  // xyz = world position, w = 1 / radius^2
+    public float4 radiance;              // linear colour * intensity, rgb
 };
 
 // One cascade of the sun's shadow map, mirrored by ShadowCascadeGPU in RenderCommon.hpp.

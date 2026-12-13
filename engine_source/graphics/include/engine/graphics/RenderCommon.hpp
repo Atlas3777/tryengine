@@ -29,6 +29,14 @@ inline void BindFullscreenShader(VkCommandBuffer cmd, const Shader& shader, VkEx
     vkCmdBindShadersEXT(cmd, 2, stages, shaders);
 }
 
+//! Compute stage of a dispatch pass. There is no raster state to set: the shader object and
+//! the descriptor set are the whole pipeline, and `vkCmdDispatch` follows.
+inline void BindComputeShader(VkCommandBuffer cmd, const Shader& shader) {
+    VkShaderStageFlagBits stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    VkShaderEXT object = shader.compute_shader;
+    vkCmdBindShadersEXT(cmd, 1, &stage, &object);
+}
+
 //! Разрешение рендера сцены: целевое, ужатое по режиму апскейла. Обе стороны чётные —
 //! NGX и тайловые проходы требуют чётных размеров, — иначе ровно те же, что ждёт проекция.
 //! `Dlaa` не апскейл, а сглаживание: рендер и цель совпадают, иначе модель тянула бы кадр.
@@ -69,8 +77,9 @@ struct SceneSettingsData {
     float ssao_radius = 0.75f;
     float ssao_intensity = 1.0f;
     //! Солнечные тени каскадными картами: слово вместо `bool` по той же причине, что у SSAO,
-    //! и дальность в метрах — до какого расстояния от камеры солнце вообще затеняет.
-    uint32_t csm = 1;
+    //! и дальность в метрах — до какого расстояния от камеры солнце вообще затеняет. Ноль —
+    //! основной путь: тень считает луч по TLAS.
+    uint32_t csm = 0;
     float shadow_distance = 80.0f;
     //! Сияние: включено ли, множитель и порог в единицах экспонированной радиансы. Порог
     //! решает, что вообще светится, поэтому он ручка сцены, а не отладки: снег и лёд светятся

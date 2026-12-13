@@ -74,6 +74,7 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     rg_.AddNode<tryengine::graphics::TaaPass>(kEditorScope);
     // Сияние читает уже разрешённый HDR и добавляется тонмаппингом: кривая должна видеть кадр
     // вместе с ореолом, иначе пересвет обрезается до того, как успел растенься.
+    rg_.AddNode<tryengine::graphics::BloomDownsamplePass>(kEditorScope);
     rg_.AddNode<tryengine::graphics::BloomPass>(kEditorScope);
     // Сцена HDR-ная: тонмаппинг сводит её к дисплею до апскейла и оверлеев — те пишут
     // авторские цвета и не должны проходить через кривую.
@@ -97,6 +98,7 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     rg_.AddNode<tryengine::graphics::SkyPass>(kGameScope);
     // Тот же проход и в игровом scope: вьюпорт и игра обязаны показывать одну картинку.
     rg_.AddNode<tryengine::graphics::TaaPass>(kGameScope);
+    rg_.AddNode<tryengine::graphics::BloomDownsamplePass>(kGameScope);
     rg_.AddNode<tryengine::graphics::BloomPass>(kGameScope);
     rg_.AddNode<tryengine::graphics::TonemapPass>(kGameScope);
     // The game view is the temporal scope too; its own NGX feature keeps the history apart

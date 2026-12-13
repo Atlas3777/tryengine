@@ -213,31 +213,36 @@ PBRFragOutput fsMain(PBRVSOutput input)
 
     // ---- 3. Point lights ----
     // The loop is what a lit frame costs: the stress scene has 24 lights, while a pixel is
-    // inside the reach of a handful of them. Both tests are exact rather than an
-    // approximation - the attenuation window is zero at `dist >= radius`, and the BRDF is
-    // zero behind the surface - so skipping here changes what the frame costs, not what it
-    // shows. On the reference 24-light scene most of the 24 never reach the shading terms.
+    // inside the reach of a handful of them. The reach test is exact rather than an
+    // approximation - the attenuation window is zero at `dist >= radius` - so skipping here
+    // changes what the frame costs, not what it shows.
+    //
+    // The radius arrives inverted and squared (`1/r^2`, packed by `CollectLight`), which turns
+    // the reach test into one multiply and the falloff into the reciprocal square the distance
+    // already needs. Both lobes share the per-pixel `DirectTerms`, so this loop pays one
+    // reciprocal and one rsqrt per light that reaches the fragment.
+    DirectTerms terms = MakeDirectTerms(surface, N, V);
     for (uint i = 0; i < pc.fragment->lightCount; i++)
     {
         PointLight light = pc.fragment->lights[i];
 
-        // Same floor as `PointLightAttenuation`: below it the distance is clamped, so the
-        // early out has to use the clamped radius or it would drop a light the BRDF kept.
-        float  radius = max(light.position_radius.w, 0.05);
-        float3 toLight = light.position_radius.xyz - input.outFragPos;
-        float  dist2   = dot(toLight, toLight);
-        if (dist2 >= radius * radius)
+        float3 toLight = light.position_inv_radius2.xyz - input.outFragPos;
+        float  dist2   = max(dot(toLight, toLight), 1e-8);
+        float  q       = dist2 * light.position_inv_radius2.w;  // (distance / radius)^2
+        if (q >= 1.0)
             continue;
 
-        float  dist = sqrt(dist2);
-        float3 L    = toLight / max(dist, 0.0001);
-        // Lambert before the attenuating math: a lamp behind the surface used to pay a
-        // normalize and the falloff only to hand `EvaluateDirect` a zero.
+        float invDist = rsqrt(dist2);
+        float3 L = toLight * invDist;
         if (dot(N, L) <= 0.0)
             continue;
 
-        float3 radiance = UnpackColorRgb(light.color) * light.intensity * PointLightAttenuation(dist, radius);
-        color += EvaluateDirect(surface, N, V, L, radiance, 1.0);
+        // Inverse square with a window that reaches exactly zero at the authored radius:
+        // `(1 - q^2)^2 / d^2`. Linear falloff (`1 - d/r`) is what the engine used before; it
+        // made a light's reach a straight line and its brightness depend on the radius.
+        float window = 1.0 - q * q;
+        float attenuation = window * window * invDist * invDist;
+        color += EvaluateDirect(terms, L, light.radiance.rgb * attenuation, 1.0);
     }
 
     // ---- 4. The scene's directional light (the sun) ----
@@ -245,9 +250,12 @@ PBRFragOutput fsMain(PBRVSOutput input)
     if (sunLight.direction.w > 0.5)
     {
         float3 L = normalize(sunLight.direction.xyz);
-        float  shadow = sunShadow(input.outFragPos, N, L);
+        // A surface facing away from the sun is unlit, not shadowed: its ray would be traced
+        // only to multiply the result by zero. On the stress scene the room's back faces are a
+        // third of the frame, and the trace is the most expensive thing per pixel.
+        float shadow = dot(N, L) > 0.0 ? sunShadow(input.outFragPos, N, L) : 0.0;
         float3 radiance = UnpackColorRgb(sunLight.color) * sunLight.intensity;
-        color += EvaluateDirect(surface, N, V, L, radiance, shadow);
+        color += EvaluateDirect(terms, L, radiance, shadow);
     }
 
     PBRFragOutput output;

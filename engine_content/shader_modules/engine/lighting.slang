@@ -65,26 +65,44 @@ public float3 FresnelSchlickRoughness(float cosTheta, float3 f0, float rough)
     return f0 + (max(float3(1.0 - rough), f0) - f0) * (t2 * t2 * t);
 }
 
-//! NDF: roughness sets the width and the height of the highlight.
-public float DistributionGGX(float NdotH, float rough)
+//! Per-pixel constants of the direct lobe. Every light a fragment sees shares them, so the
+//! parts of the BRDF that do not depend on `L` are folded here once instead of once per light.
+//!
+//! The specular algebra is what this struct exists for. Cook-Torrance is
+//! `D*G*F / (4*NdotV*NdotL)` with Smith's `G = gv*gl`, where
+//! `gv = NdotV/(NdotV*(1-k)+k)` and `gl = NdotL/(NdotL*(1-k)+k)`. The `NdotV*NdotL` in `G`
+//! cancels the denominator exactly, so the lobe is `a2*F/(4*pi*dd*gv*gl)` with
+//! `dd = (NdotH^2*(a2-1)+1)^2` — one reciprocal per light rather than the five the shipped
+//! textbook form had (sqrt for the distance, two for Smith, one for GGX, one for the
+//! denominator, one for the falloff). On the 24-light stress scene those transcendentals,
+//! not the arithmetic, were the price of a lit frame.
+public struct DirectTerms
 {
-    float a = rough * rough;
-    float a2 = a * a;
-    float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
-    return a2 / max(PI_VALUE * d * d, 1e-7);
-}
+    public float3 diffuse;         //! albedo/pi * (1-metallic)(1-transmission)
+    public float3 f0;              //! reflectance at normal incidence
+    public float  inv_visibility;  //! 1 / (NdotV*(1-k)+k): Smith's view term, inverted
+    public float  spec_scale;      //! a^2/(4*pi): the GGX numerator and the lobe's 1/4
+    public float  a2;              //! roughness^4: GGX's width, squared
+    public float  k;               //! Smith's k of this roughness (Epic's direct-light form)
+    public float3 N;
+    public float3 V;
+};
 
-public float GeometrySchlickGGX(float NdotX, float k)
+public DirectTerms MakeDirectTerms(Surface s, float3 N, float3 V)
 {
-    return NdotX / (NdotX * (1.0 - k) + k);
-}
-
-//! Microfacet self-shadowing; grows with roughness.
-public float GeometrySmith(float NdotV, float NdotL, float rough)
-{
-    float r = rough + 1.0;
-    float k = (r * r) / 8.0;  // k for direct lights (Epic)
-    return GeometrySchlickGGX(NdotV, k) * GeometrySchlickGGX(NdotL, k);
+    DirectTerms t;
+    float NdotV = max(dot(N, V), 1e-4);
+    float r = s.roughness + 1.0;
+    t.k = (r * r) / 8.0;
+    t.a2 = s.roughness * s.roughness;
+    t.a2 *= t.a2;
+    t.inv_visibility = 1.0 / (NdotV * (1.0 - t.k) + t.k);
+    t.spec_scale = t.a2 / (4.0 * PI_VALUE);
+    t.diffuse = s.albedo * ((1.0 - s.metallic) * (1.0 - s.transmission) / PI_VALUE);
+    t.f0 = s.f0;
+    t.N = N;
+    t.V = V;
+    return t;
 }
 
 //! Direct light at a point: `radiance` is the light colour times its intensity and any
@@ -92,23 +110,34 @@ public float GeometrySmith(float NdotV, float NdotL, float rough)
 //!
 //! The diffuse lobe loses the energy the specular one reflects, metal scatters no diffuse at
 //! all, and a transmissive surface passes the diffuse part through instead of scattering it.
-public float3 EvaluateDirect(Surface s, float3 N, float3 V, float3 L, float3 radiance, float shadow)
+//! Two powers of two per light remain (the half-vector's rsqrt and the lobe's reciprocal) and
+//! neither is under a branch: the `NdotL` gate is the only early out left, and the caller has
+//! already rejected the lights that cannot reach the fragment at all.
+public float3 EvaluateDirect(DirectTerms t, float3 L, float3 radiance, float shadow)
 {
-    float NdotL = dot(N, L);
+    float NdotL = dot(t.N, L);
     if (NdotL <= 0.0 || shadow <= 0.0)
         return float3(0.0);
     NdotL = saturate(NdotL);
 
-    float NdotV = max(dot(N, V), 1e-4);
-    float3 H = normalize(V + L);
-    float NdotH = saturate(dot(N, H));
-    float VdotH = saturate(dot(V, H));
+    float3 H = t.V + L;
+    float invH = rsqrt(max(dot(H, H), 1e-8));
+    float NdotH = saturate(dot(t.N, H) * invH);
+    float VdotH = saturate(dot(t.V, H) * invH);
 
-    float3 F = FresnelSchlick(VdotH, s.f0);
-    float3 specular = DistributionGGX(NdotH, s.roughness) * GeometrySmith(NdotV, NdotL, s.roughness) * F /
-                      max(4.0 * NdotV * NdotL, 1e-4);
-    float3 kD = (1.0 - F) * (1.0 - s.metallic) * (1.0 - s.transmission);
-    return radiance * shadow * NdotL * (kD * s.albedo / PI_VALUE + specular);
+    float3 F = FresnelSchlick(VdotH, t.f0);
+    float d = NdotH * NdotH * (t.a2 - 1.0) + 1.0;
+    float gl = NdotL * (1.0 - t.k) + t.k;
+    // The GGX denominator is never clamped: with roughness >= MIN_ROUGHNESS, `d >= a2` and
+    // `a2 > 0`, so `d*d` cannot reach the 1e-7 the textbook form guards against.
+    float3 specular = F * (t.spec_scale * t.inv_visibility / (d * d * gl));
+    return radiance * shadow * NdotL * (t.diffuse * (1.0 - F) + specular);
+}
+
+//! Convenience for a caller with one light and no shared terms (the ray tracer's sun).
+public float3 EvaluateDirect(Surface s, float3 N, float3 V, float3 L, float3 radiance, float shadow)
+{
+    return EvaluateDirect(MakeDirectTerms(s, N, V), L, radiance, shadow);
 }
 
 //! Diffuse part of the sky light. The specular part is traced (ray tracer) or approximated
@@ -135,17 +164,5 @@ public float3 AmbientSpecular(Surface s, float3 N, float3 V)
     return lerp(sky, ambient, s.roughness) * F;
 }
 
-//! Point-light falloff: inverse square, with a window that reaches exactly zero at the
-//! authored radius. Linear falloff (`1 - d/r`) is what the engine used before; it made a
-//! light's reach a straight line and its brightness depend on the radius.
-public float PointLightAttenuation(float dist, float radius)
-{
-    float d = max(dist, 0.05);
-    float r = max(radius, 0.05);
-    // `pow(d / r, 4.0)` is two multiplies: the exponent is an integer, and the transcendental
-    // call sits in a loop that runs per light per fragment.
-    float x = d / r;
-    float x2 = x * x;
-    float window = saturate(1.0 - x2 * x2);
-    return window * window / (d * d);
-}
+// Point-light falloff lives at its call site (`Standard.slang`): it needs the squared
+// distance the caller already has, and its window is the caller's early-out.

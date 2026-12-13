@@ -169,11 +169,13 @@ struct SceneSettings {
     @min = 0.0
     @max = 2.0
     ssao_intensity : float = 1.0f
-    //! Sun shadows from cascaded shadow maps. The scene owns the switch because it decides how
-    //! the picture looks, and the same scene has to look the same in the editor viewport and in
-    //! the game. Off does not rebuild the pass graph: the branch falls back to the ray query on
-    //! a device that has one, and to no sun shadow on a device that does not.
-    csm            : bool = true
+    //! Sun shadows from cascaded shadow maps. Off is the main path: the shadow is a ray query
+    //! against the scene's TLAS, which needs no per-cascade map and no extra pass over the
+    //! draw queue. The scene owns the switch because it decides how the picture looks, and the
+    //! same scene has to look the same in the editor viewport and in the game. On does not
+    //! rebuild the pass graph: it fits the cascades and the material compares against them
+    //! instead of tracing.
+    csm            : bool = false
     //! How far from the camera the sun still casts a shadow, in meters. Beyond the last cascade
     //! the scene is lit as if nothing blocked the sun, which is cheaper than a clipmap and far
     //! enough to be invisible on a scene this size.

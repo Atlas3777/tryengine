@@ -13,8 +13,9 @@
 namespace tryengine::graphics {
 
 constexpr uint32_t kShaderBinaryMagic = 0x44485354u;  // 'TSHD'
-// v6: an optional variant compiled without VK_KHR_ray_query, for devices that cannot trace.
-constexpr uint32_t kShaderBinaryVersion = 6u;
+// v7: a compute stage. The artifact carries either a vertex/fragment pair or one compute
+// entry point, because the two are never used together.
+constexpr uint32_t kShaderBinaryVersion = 7u;
 
 struct StageResourceCounts {
     uint32_t num_samplers = 0;
@@ -25,6 +26,9 @@ struct StageResourceCounts {
 
 //! Bit 0: the optional no-ray-tracing variant is present in the container.
 constexpr uint32_t kShaderBinaryFlagNoRayTracing = 1u;
+//! Bit 1: the artifact is a compute program. Its SPIR-V is in the compute section and the
+//! vertex/fragment sections are empty; the runtime creates one shader object of stage compute.
+constexpr uint32_t kShaderBinaryFlagCompute = 2u;
 
 #pragma pack(push, 1)
 
@@ -57,11 +61,16 @@ struct ShaderContainerHeader {
 
     uint32_t offset_no_rt_fragment_spv = 0;
     uint32_t size_no_rt_fragment_spv = 0;
+
+    StageResourceCounts compute_counts;
+
+    uint32_t offset_compute_spv = 0;
+    uint32_t size_compute_spv = 0;
 };
 
 #pragma pack(pop)
 
-static_assert(sizeof(ShaderContainerHeader) == 124);
+static_assert(sizeof(ShaderContainerHeader) == 148);
 
 struct ShaderBinaryContent {
     StageResourceCounts vertex_counts;
@@ -69,6 +78,11 @@ struct ShaderBinaryContent {
     ShaderReflectionData reflection;
     eastl::vector<uint8_t> vertex_spv;
     eastl::vector<uint8_t> fragment_spv;
+
+    //! One compute entry point instead of the vertex/fragment pair. A compute pass has no
+    //! raster state and no second stage, so the artifact carries a single shader object.
+    StageResourceCounts compute_counts;
+    eastl::vector<uint8_t> compute_spv;
 
     //! Devices without VK_KHR_ray_query load this variant instead of the one above. It is
     //! produced only for shaders that opt in (`TRY_NO_RAY_TRACING_SUPPORTED`), so a shader
@@ -79,6 +93,10 @@ struct ShaderBinaryContent {
     ShaderReflectionData no_rt_reflection;
     eastl::vector<uint8_t> no_rt_vertex_spv;
     eastl::vector<uint8_t> no_rt_fragment_spv;
+
+    [[nodiscard]] bool IsCompute() const {
+        return !compute_spv.empty();
+    }
 };
 
 inline eastl::vector<uint8_t> PackShaderBinary(const ShaderBinaryContent& content) {
@@ -94,7 +112,9 @@ inline eastl::vector<uint8_t> PackShaderBinary(const ShaderBinaryContent& conten
     header.version = kShaderBinaryVersion;
     header.vertex_counts = content.vertex_counts;
     header.fragment_counts = content.fragment_counts;
+    header.compute_counts = content.compute_counts;
     header.flags = content.has_no_ray_tracing ? kShaderBinaryFlagNoRayTracing : 0u;
+    header.flags |= content.IsCompute() ? kShaderBinaryFlagCompute : 0u;
     header.no_rt_vertex_counts = content.no_rt_vertex_counts;
     header.no_rt_fragment_counts = content.no_rt_fragment_counts;
 
@@ -111,6 +131,10 @@ inline eastl::vector<uint8_t> PackShaderBinary(const ShaderBinaryContent& conten
     header.offset_fragment_spv = current_offset;
     header.size_fragment_spv = static_cast<uint32_t>(content.fragment_spv.size());
     current_offset += header.size_fragment_spv;
+
+    header.offset_compute_spv = current_offset;
+    header.size_compute_spv = static_cast<uint32_t>(content.compute_spv.size());
+    current_offset += header.size_compute_spv;
 
     if (content.has_no_ray_tracing) {
         header.offset_no_rt_reflect_data = current_offset;
@@ -137,6 +161,8 @@ inline eastl::vector<uint8_t> PackShaderBinary(const ShaderBinaryContent& conten
         std::memcpy(result.data() + header.offset_vertex_spv, content.vertex_spv.data(), header.size_vertex_spv);
     if (header.size_fragment_spv > 0)
         std::memcpy(result.data() + header.offset_fragment_spv, content.fragment_spv.data(), header.size_fragment_spv);
+    if (header.size_compute_spv > 0)
+        std::memcpy(result.data() + header.offset_compute_spv, content.compute_spv.data(), header.size_compute_spv);
 
     if (content.has_no_ray_tracing) {
         if (header.size_no_rt_reflect_data > 0)
@@ -170,12 +196,14 @@ inline Result<ShaderBinaryContent> UnpackShaderBinary(eastl::span<const uint8_t>
 
     if (!SafeCheckBounds(header.offset_reflect_data, header.size_reflect_data, bytes.size()) ||
         !SafeCheckBounds(header.offset_vertex_spv, header.size_vertex_spv, bytes.size()) ||
-        !SafeCheckBounds(header.offset_fragment_spv, header.size_fragment_spv, bytes.size())) {
+        !SafeCheckBounds(header.offset_fragment_spv, header.size_fragment_spv, bytes.size()) ||
+        !SafeCheckBounds(header.offset_compute_spv, header.size_compute_spv, bytes.size())) {
         return LogAndMakeError("Corrupted shader binary: offset/size out of bounds");
     }
 
     out_content.vertex_counts = header.vertex_counts;
     out_content.fragment_counts = header.fragment_counts;
+    out_content.compute_counts = header.compute_counts;
 
     if (header.size_reflect_data > 0) {
         const eastl::span refl_span(bytes.data() + header.offset_reflect_data, header.size_reflect_data);
@@ -193,6 +221,11 @@ inline Result<ShaderBinaryContent> UnpackShaderBinary(eastl::span<const uint8_t>
     if (header.size_fragment_spv > 0) {
         out_content.fragment_spv.assign(bytes.data() + header.offset_fragment_spv,
                                         bytes.data() + header.offset_fragment_spv + header.size_fragment_spv);
+    }
+
+    if (header.size_compute_spv > 0) {
+        out_content.compute_spv.assign(bytes.data() + header.offset_compute_spv,
+                                       bytes.data() + header.offset_compute_spv + header.size_compute_spv);
     }
 
     if ((header.flags & kShaderBinaryFlagNoRayTracing) != 0) {

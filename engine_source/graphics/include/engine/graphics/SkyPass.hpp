@@ -42,6 +42,8 @@ private:
     RGResourceHandle color_;
     RGResourceHandle depth_;
     RGResourceHandle motion_;
+    //! Whether a temporal upscaler reads the frame's motion target this frame.
+    bool temporal_ = false;
 };
 
 }  // namespace tryengine::graphics

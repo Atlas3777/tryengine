@@ -150,6 +150,10 @@ void OpaquePass::Collect(CollectContext& ctx) {
     // `--upscaler off`. `prev_jitter` нужен TAA: история прошлого кадра лежит в его
     // джиттер-пространстве, и без поправки она уезжает на разницу сдвигов.
     const bool temporal = TemporalUpscaleActive(ctx.engine);
+    // Motion vectors are a property of a temporal consumer: with no upscaler keeping a history
+    // the target is written by every shaded pixel and read by nobody. The pass leaves it out
+    // of the attachment list instead of paying a full-resolution write for nothing.
+    temporal_ = temporal;
     const das::float2 jitter = temporal ? HaltonJitter(jitter_frame_++) : das::float2(0.0f, 0.0f);
     if (!temporal)
         jitter_frame_ = 0;
@@ -195,6 +199,13 @@ void OpaquePass::Collect(CollectContext& ctx) {
     // Published by `DepthPrepass::Collect`, which runs earlier in the node order.
     const auto* prepass = ctx.cpu_bb.GetAs<bool>(RGTag_v<"PrepassActive">);
     prepass_ = prepass != nullptr && *prepass;
+    // The depth target's role changes with the prepass: with one it is only tested, without
+    // one this pass clears and writes it. The graph caches the access list, so a flip has to
+    // rebuild it once; a rebuild per frame is not needed, the mode is stable in practice.
+    if (prepass_ != setup_prepass_) {
+        setup_prepass_ = prepass_;
+        ctx.graph.Invalidate();
+    }
     ao_sampler_ = ctx.graph.GetDevice().GetDefaultWhiteTexture().sampler;
     // Published by `CsmPass::Collect`, which also runs earlier: the graph collects every node
     // before it executes any. An empty block means "the material takes the ray-query path".
@@ -263,9 +274,13 @@ void OpaquePass::Setup(RenderGraphBuilder& builder) {
 
     color_ = builder.Write(color_rt, RGUsageHint::ColorAttachment);
     motion_ = builder.Write(motion_rt, RGUsageHint::ColorAttachment);
-    // `SceneDepth` belongs to `DepthPrepass`: it cleared it and wrote the geometry there.
-    // This pass tests against that depth (EQUAL) and leaves it untouched.
-    depth_ = builder.Write(RGTag_v<"SceneDepth">, RGUsageHint::DepthStencilAttachment);
+    // `SceneDepth` belongs to `DepthPrepass` when a prepass runs: it cleared it and wrote the
+    // geometry there, and this pass only tests against it (EQUAL). Declaring a write here
+    // would make this pass the producer of the depth, and every depth reader — SSAO included —
+    // would be ordered after the shading pass, closing the SSAO -> blur -> opaque cycle.
+    // Without a prepass this pass owns the buffer again and must stay its writer.
+    depth_ = prepass_ ? builder.Read(RGTag_v<"SceneDepth">, RGUsageHint::DepthStencilAttachmentRead)
+                      : builder.Write(RGTag_v<"SceneDepth">, RGUsageHint::DepthStencilAttachment);
     // `SceneAO` is resolved between the prepass and this pass; every material with the
     // `ao_map` binding reads it, and `Standard` multiplies its ambient term by it.
     ao_ = builder.Read(RGTag_v<"SceneAO">, RGUsageHint::ShaderRead);
@@ -306,13 +321,16 @@ void OpaquePass::Execute(RGExecuteContext& ctx) {
     depth_attachment.clear_value.depthStencil = {1.0f, 0};
 
     const VkRect2D render_area{{0, 0}, viewport_};
+    // Two targets out of one pass only when a temporal upscaler reads the motion; otherwise
+    // the second colour target is a full-resolution write nobody consumes.
     const RGColorAttachment color_attachments[] = {color_attachment, motion_attachment};
-    ctx.BeginRendering(color_attachments, &depth_attachment, render_area);
+    ctx.BeginRendering(eastl::span<const RGColorAttachment>(color_attachments, temporal_ ? 2u : 1u), &depth_attachment,
+                       render_area);
 
     SetViewportScissor(ctx.cmd_buffer, viewport_);
     RasterState raster{};
     raster.polygon_mode = wireframe_ ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
-    raster.color_attachments = 2;  // SceneColor + SceneMotion
+    raster.color_attachments = temporal_ ? 2 : 1;  // SceneColor (+ SceneMotion with a temporal upscaler)
     // EQUAL, not LESS: the prepass produced the exact SV_Position this draw produces, so a
     // fragment either has its depth written or was hidden behind one that does. Depth writes
     // are off, because the buffer already holds the final value the sky and TAA read. With no

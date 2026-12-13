@@ -42,7 +42,7 @@ struct ShaderCompileRequest {
 };
 
 struct ShaderCompileResult {
-    // SPIR-V обеих стадий, отфильтрованная рефлексия и счётчики.
+    // SPIR-V объявленной стадии (пара vs/fs или один compute), отфильтрованная рефлексия и счётчики.
     tryengine::graphics::ShaderBinaryContent shader;
 
     // Текстовый дамп для editor-артефакта.

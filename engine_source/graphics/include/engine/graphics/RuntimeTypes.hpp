@@ -60,6 +60,8 @@ struct Shader {
 
     VkShaderEXT vertex_shader = VK_NULL_HANDLE;
     VkShaderEXT fragment_shader = VK_NULL_HANDLE;
+    //! Single compute stage of a dispatch pass. Never set together with the raster pair.
+    VkShaderEXT compute_shader = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
 
     eastl::vector<VkDescriptorSetLayout> descriptor_set_layouts;
@@ -89,6 +91,7 @@ struct Shader {
             device_cache = std::exchange(other.device_cache, VK_NULL_HANDLE);
             vertex_shader = std::exchange(other.vertex_shader, VK_NULL_HANDLE);
             fragment_shader = std::exchange(other.fragment_shader, VK_NULL_HANDLE);
+            compute_shader = std::exchange(other.compute_shader, VK_NULL_HANDLE);
             layout = std::exchange(other.layout, VK_NULL_HANDLE);
             descriptor_set_layouts = std::move(other.descriptor_set_layouts);
             descriptor_pool = std::exchange(other.descriptor_pool, VK_NULL_HANDLE);
@@ -119,6 +122,10 @@ struct Shader {
         if (fragment_shader) {
             vkDestroyShaderEXT(device_cache, fragment_shader, nullptr);
             fragment_shader = VK_NULL_HANDLE;
+        }
+        if (compute_shader) {
+            vkDestroyShaderEXT(device_cache, compute_shader, nullptr);
+            compute_shader = VK_NULL_HANDLE;
         }
         if (layout) {
             vkDestroyPipelineLayout(device_cache, layout, nullptr);

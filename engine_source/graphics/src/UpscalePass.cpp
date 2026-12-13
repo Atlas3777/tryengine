@@ -43,6 +43,20 @@ void UpscalePass::Setup(RenderGraphBuilder& builder) {
     if (target == nullptr || target->width == 0 || target->height == 0)
         return;
 
+    // Без апскейла кадр уже в целевом разрешении: `ForwardColor` — это тот же образ, что
+    // `DisplayColor`. Копировать его в отдельную текстуру размером с кадр — чистая
+    // пропускная способность (запись + чтение 1080p), поэтому тег просто алиасится на уже
+    // существующий ресурс, а проход ничего не делает. Формат и usage у `DisplayColor` те же,
+    // что нужны UI и `BlitPass`.
+    const auto* render_size = builder.GetCPUBlackboard().GetAs<VkExtent2D>(RGTag_v<"RenderSize">);
+    identity_ =
+        !ngx_ && render_size != nullptr && render_size->width == target->width && render_size->height == target->height;
+    if (identity_) {
+        forward_color_ = builder.Read(RGTag_v<"DisplayColor">, RGUsageHint::TransferSrc);
+        builder.Export(RGTag_v<"ForwardColor">, forward_color_);
+        return;
+    }
+
     // NGX читает входы и пишет результат как изображения; билинейный композит — обычный
     // transfer. Второй набор состояний на тот же ресурс и есть вся разница между двумя путями.
     // Апскейлер читает уже тонально сжатый кадр: DLSS обучен на display-referred картинке,
@@ -70,6 +84,9 @@ void UpscalePass::Setup(RenderGraphBuilder& builder) {
 }
 
 void UpscalePass::Execute(RGExecuteContext& ctx) {
+    if (identity_)
+        return;
+
     const VkImage source = ctx.GetTexture(scene_color_);
     const VkImage destination = ctx.GetTexture(forward_color_);
     if (source == VK_NULL_HANDLE || destination == VK_NULL_HANDLE) {

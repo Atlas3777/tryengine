@@ -45,8 +45,9 @@
   импортёр не должен создавать `IGlobalSession` на каждый `.slang`.
 - Шейдер — ассет в `engine_content/shaders` или `game/shaders` (домены `EngineShaders` /
   `GameShaders`): `.slang.meta` с guid, runtime-артефакт `.tshd` (SPIR-V обеих стадий плюс
-  рефлексия для материала) и editor-артефакт `.reflection.txt`. Импортёр требует **обе**
-  точки входа; файл без них — ошибка, а не модуль.
+  рефлексия для материала, либо один `csMain` для compute-прохода) и editor-артефакт
+  `.reflection.txt`. Импортёр требует либо пару `vsMain`/`fsMain`, либо один `csMain`;
+  файл без точек входа — ошибка, а не модуль.
 - Общий код шейдеров — модули в `engine_content/shader_modules` и `game/shader_modules`.
   Это обычные исходники: **без `.meta`, guid и артефакта**, в Asset Browser их нет. Они
   подключаются через `SessionDesc::searchPaths` (`ShaderCompilerConfig::module_search_paths`)
@@ -59,7 +60,7 @@
 - Реально прочитанные модули и include-файлы попадают в `ImportResult::dependencies`;
   `AssetPipeline` пишет их в штамп, и правка модуля переимпортирует зависимые шейдеры.
 - Проверка без GUI — `tools/agent/shader-probe.sh`: собирает настоящий
-  `ShaderCompilerSystem.cpp` и требует SPIR-V обеих стадий для каждого шейдера, а также
+  `ShaderCompilerSystem.cpp` и требует SPIR-V нужной стадии для каждого шейдера, а также
   падает, если под `shader_modules` появились `.meta` или артефакты.
 
 

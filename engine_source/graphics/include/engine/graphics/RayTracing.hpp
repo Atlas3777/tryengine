@@ -74,14 +74,19 @@ public:
     //! The structure to bind as a push descriptor for `frame_slot`, or VK_NULL_HANDLE before
     //! the first build.
     [[nodiscard]] VkAccelerationStructureKHR Tlas(uint32_t frame_slot) const {
-        return frame_slot < kMaxFramesInFlight ? slots_[frame_slot].tlas : VK_NULL_HANDLE;
+        return frame_slot < kMaxFramesInFlight ? slots_[frame_slot].tlas[slots_[frame_slot].current] : VK_NULL_HANDLE;
     }
 
 private:
+    //! Two structures, because an update cannot be recorded in place: the frame that refits
+    //! reads the previous one and writes the other, then the slot swaps which is current.
+    static constexpr uint32_t kTlasCount = 2;
+
     struct Slot {
-        VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
-        VkBuffer tlas_buffer = VK_NULL_HANDLE;
-        VmaAllocation tlas_allocation = VK_NULL_HANDLE;
+        VkAccelerationStructureKHR tlas[kTlasCount] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+        VkBuffer tlas_buffer[kTlasCount] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+        VmaAllocation tlas_allocation[kTlasCount] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+        uint32_t current = 0;
 
         VkBuffer instance_buffer = VK_NULL_HANDLE;
         VmaAllocation instance_allocation = VK_NULL_HANDLE;
@@ -91,6 +96,12 @@ private:
         VkBuffer scratch_buffer = VK_NULL_HANDLE;
         VmaAllocation scratch_allocation = VK_NULL_HANDLE;
         VkDeviceAddress scratch_address = 0;
+
+        //! Which draws the current structure was built from: the same list in the same order
+        //! means the update mode can refit it instead of rebuilding. The transform of an
+        //! instance is free to change — that is exactly what a refit is for.
+        uint64_t instances_hash = 0;
+        bool instances_hash_valid = false;
 
         uint32_t capacity = 0;
     };

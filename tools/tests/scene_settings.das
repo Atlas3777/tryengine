@@ -78,7 +78,7 @@ def main() : int {
             Check(default_look.ssao != 0, "a scene without the component keeps SSAO on")
             Check(abs(default_look.ssao_radius - 0.75f) < 1e-5f, "a scene without the component keeps the SSAO radius")
             Check(abs(default_look.ssao_intensity - 1.0f) < 1e-5f, "a scene without the component keeps SSAO intensity")
-            Check(default_look.csm != 0, "a scene without the component keeps cascaded shadows on")
+            Check(default_look.csm == 0, "a scene without the component uses the ray-query shadow path")
             Check(abs(default_look.shadow_distance - 80.0f) < 1e-5f, "a scene without the component keeps the shadow reach")
             Check(default_look.bloom != 0, "a scene without the component keeps bloom on")
             Check(abs(default_look.bloom_intensity - 0.10f) < 1e-5f, "a scene without the component keeps the glow strength")

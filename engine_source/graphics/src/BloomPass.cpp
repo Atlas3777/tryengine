@@ -18,13 +18,19 @@ constexpr VkFormat kBloomFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 struct alignas(16) BloomPushConstants {
     float target_width;
     float target_height;
+    float source_width;
+    float source_height;
     float threshold;
     float intensity;
     float exposure;
-    float _pad[3] = {0.0f, 0.0f, 0.0f};
+    uint32_t stage;
+    float _pad[2] = {0.0f, 0.0f};
 };
 
-static_assert(sizeof(BloomPushConstants) == 32, "BloomPushConstants must match Bloom.slang");
+static_assert(sizeof(BloomPushConstants) == 48, "BloomPushConstants must match Bloom.slang");
+static_assert(offsetof(BloomPushConstants, source_width) == 8);
+static_assert(offsetof(BloomPushConstants, threshold) == 16);
+static_assert(offsetof(BloomPushConstants, stage) == 28);
 
 //! The bloom target is a quarter of the render resolution in each axis: 1/16 of the pixels.
 //! Bloom is the lowest frequency thing in the frame, and the kernel's two-texel stride still
@@ -56,7 +62,138 @@ bool CreateLinearSampler(VkDevice device, VkSampler& sampler) {
     return true;
 }
 
+void ClearBlack(RGExecuteContext& ctx, RGResourceHandle target) {
+    VkClearColorValue clear{};
+    VkImageSubresourceRange range{};
+    range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    range.baseMipLevel = 0;
+    range.levelCount = 1;
+    range.baseArrayLayer = 0;
+    range.layerCount = 1;
+    vkCmdClearColorImage(ctx.cmd_buffer, ctx.GetTexture(target), VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &range);
+}
+
+float ClampedExposure(const RenderSettings* settings) {
+    const float authored = settings != nullptr ? settings->exposure : 1.0f;
+    return authored > 0.05f ? (authored < 16.0f ? authored : 16.0f) : 0.05f;
+}
+
 }  // namespace
+
+BloomDownsamplePass::~BloomDownsamplePass() {
+    if (device_ != nullptr && sampler_ != VK_NULL_HANDLE)
+        vkDestroySampler(device_->GetDevice(), sampler_, nullptr);
+}
+
+void BloomDownsamplePass::Collect(CollectContext& ctx) {
+    const auto* extent = ctx.cpu_bb.GetAs<VkExtent2D>(RGTag_v<"RenderSize">);
+    size_ = extent != nullptr ? QuarterExtent(*extent) : VkExtent2D{};
+
+    const auto* settings = ctx.engine.TryGet<RenderSettings>();
+    threshold_ = settings != nullptr ? settings->bloom_threshold : 1.2f;
+    intensity_ = settings != nullptr && settings->bloom ? settings->bloom_intensity : 0.0f;
+    exposure_ = ClampedExposure(settings);
+
+    // Same source as the tonemap: with TAA on, the resolved HDR image, not the scene target
+    // the history already consumed.
+    const auto* taa = ctx.cpu_bb.GetAs<bool>(RGTag_v<"TaaResolved">);
+    taa_input_ = taa != nullptr && *taa;
+
+    device_ = &ctx.graph.GetDevice();
+    LoadShader(ctx.engine);
+}
+
+void BloomDownsamplePass::Setup(RenderGraphBuilder& builder) {
+    if (size_.width == 0 || size_.height == 0)
+        return;
+
+    if (taa_input_)
+        source_ = builder.Read(RGTag_v<"TaaColor">, RGUsageHint::ShaderRead);
+    else
+        source_ = builder.Read(RGTag_v<"SceneColor">, RGUsageHint::ShaderRead);
+
+    RGTextureDesc desc{.width = size_.width,
+                       .height = size_.height,
+                       .layers = 1,
+                       .mips = 1,
+                       .format = kBloomFormat,
+                       .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                       .aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT,
+                       .debug_name = "BloomQuarter"};
+    quarter_ = builder.Write(builder.CreateTexture("BloomQuarter", desc), RGUsageHint::StorageWrite);
+    builder.Export(RGTag_v<"BloomQuarter">, quarter_);
+}
+
+void BloomDownsamplePass::Execute(RGExecuteContext& ctx) {
+    const RGTextureDesc& target = ctx.GetTextureDesc(quarter_);
+    if (target.width == 0 || target.height == 0)
+        return;
+
+    Shader* shader = shader_.Get();
+    if (intensity_ <= 0.0f || shader == nullptr || device_ == nullptr || !EnsureSampler(*device_)) {
+        // Bloom off: the blur would multiply its result by zero, so the downsample is not
+        // worth a dispatch either. The disabled path is one quarter-resolution clear.
+        ClearBlack(ctx, quarter_);
+        return;
+    }
+
+    const RGTextureDesc& source = ctx.GetTextureDesc(source_);
+    BindComputeShader(ctx.cmd_buffer, *shader);
+
+    VkDescriptorImageInfo source_info{};
+    source_info.sampler = sampler_;
+    source_info.imageView = ctx.GetImageView(source_);
+    source_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    VkDescriptorImageInfo target_info{};
+    target_info.imageView = ctx.GetImageView(quarter_);
+    target_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+    VkWriteDescriptorSet writes[2] = {};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].pImageInfo = &source_info;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    writes[1].pImageInfo = &target_info;
+    vkCmdPushDescriptorSet(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, shader->layout, 0, 2, writes);
+
+    const BloomPushConstants pc{.target_width = static_cast<float>(target.width),
+                                .target_height = static_cast<float>(target.height),
+                                .source_width = static_cast<float>(source.width),
+                                .source_height = static_cast<float>(source.height),
+                                .threshold = threshold_,
+                                .intensity = 0.0f,
+                                .exposure = exposure_,
+                                .stage = 0};
+    vkCmdPushConstants(ctx.cmd_buffer, shader->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    vkCmdDispatch(ctx.cmd_buffer, (target.width + 7) / 8, (target.height + 7) / 8, 1);
+}
+
+bool BloomDownsamplePass::LoadShader(core::Engine& engine) {
+    if (shader_.GetControlBlock() != nullptr)
+        return true;
+    if (load_requested_)
+        return false;
+    load_requested_ = true;
+
+    auto& resources = engine.Get<resources::ResourceManager>();
+    auto shader = resources.Get<Shader>(kShaderGuid);
+    if (!shader.has_value()) {
+        LogError(LogCategory::Graphics, "Bloom downsample: shader {} is not registered", kShaderGuid);
+        return false;
+    }
+    shader_ = eastl::move(*shader);
+    return true;
+}
+
+bool BloomDownsamplePass::EnsureSampler(VulkanDevice& device) {
+    return CreateLinearSampler(device.GetDevice(), sampler_);
+}
 
 BloomPass::~BloomPass() {
     if (device_ != nullptr && sampler_ != VK_NULL_HANDLE)
@@ -71,17 +208,10 @@ void BloomPass::Collect(CollectContext& ctx) {
     // Absence of the system means the default look; a scene that turned bloom off pays only
     // the clear of the quarter-resolution target.
     intensity_ = settings != nullptr && settings->bloom ? settings->bloom_intensity : 0.0f;
-    threshold_ = settings != nullptr ? settings->bloom_threshold : 1.2f;
     // The threshold is in exposed units, so the pass has to know the exposure the tonemap
     // will apply. Same clamp as `TonemapPass`: the two must agree or a highlight glows at one
     // exposure and not at another.
-    const float authored = settings != nullptr ? settings->exposure : 1.0f;
-    exposure_ = authored > 0.05f ? (authored < 16.0f ? authored : 16.0f) : 0.05f;
-
-    // Same source as the tonemap: with TAA on, the resolved HDR image, not the scene target
-    // the history already consumed.
-    const auto* taa = ctx.cpu_bb.GetAs<bool>(RGTag_v<"TaaResolved">);
-    taa_input_ = taa != nullptr && *taa;
+    exposure_ = ClampedExposure(settings);
 
     device_ = &ctx.graph.GetDevice();
     LoadShader(ctx.engine);
@@ -91,68 +221,67 @@ void BloomPass::Setup(RenderGraphBuilder& builder) {
     if (size_.width == 0 || size_.height == 0)
         return;
 
-    if (taa_input_)
-        source_ = builder.Read(RGTag_v<"TaaColor">, RGUsageHint::ShaderRead);
-    else
-        source_ = builder.Read(RGTag_v<"SceneColor">, RGUsageHint::ShaderRead);
+    quarter_ = builder.Read(RGTag_v<"BloomQuarter">, RGUsageHint::ShaderRead);
 
     RGTextureDesc desc{.width = size_.width,
                        .height = size_.height,
                        .layers = 1,
                        .mips = 1,
                        .format = kBloomFormat,
-                       .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                       .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                        .aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT,
                        .debug_name = "BloomColor"};
-    bloom_ = builder.Write(builder.CreateTexture("BloomColor", desc), RGUsageHint::ColorAttachment);
+    bloom_ = builder.Write(builder.CreateTexture("BloomColor", desc), RGUsageHint::StorageWrite);
     builder.Export(RGTag_v<"BloomTexture">, bloom_);
 }
 
 void BloomPass::Execute(RGExecuteContext& ctx) {
-    const RGTextureDesc& desc = ctx.GetTextureDesc(bloom_);
-    if (desc.width == 0 || desc.height == 0)
+    const RGTextureDesc& target = ctx.GetTextureDesc(bloom_);
+    if (target.width == 0 || target.height == 0)
         return;
 
-    RGColorAttachment attachment{};
-    attachment.handle = bloom_;
-    // The whole target is rewritten, so a disabled bloom only has to leave it black: the
-    // tonemap adds the sample unconditionally, and black is "no glow".
-    attachment.load_op = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    attachment.store_op = VK_ATTACHMENT_STORE_OP_STORE;
-    attachment.clear_value.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
-
-    ctx.BeginRendering({&attachment, 1}, nullptr, VkRect2D{{0, 0}, {desc.width, desc.height}});
-
     Shader* shader = shader_.Get();
-    if (intensity_ > 0.0f && shader != nullptr && device_ != nullptr && EnsureSampler(*device_)) {
-        BindFullscreenShader(ctx.cmd_buffer, *shader, {desc.width, desc.height});
-
-        // Set 0 is the pass scope, pushed rather than allocated: the image is the frame's
-        // scene target, not a property of a material.
-        VkDescriptorImageInfo info{};
-        info.sampler = sampler_;
-        info.imageView = ctx.GetImageView(source_);
-        info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstBinding = 0;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        write.pImageInfo = &info;
-        vkCmdPushDescriptorSet(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader->layout, 0, 1, &write);
-
-        const BloomPushConstants pc{.target_width = static_cast<float>(desc.width),
-                                    .target_height = static_cast<float>(desc.height),
-                                    .threshold = threshold_,
-                                    .intensity = intensity_,
-                                    .exposure = exposure_};
-        vkCmdPushConstants(ctx.cmd_buffer, shader->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                           sizeof(pc), &pc);
-
-        vkCmdDraw(ctx.cmd_buffer, 3, 1, 0, 0);
+    if (intensity_ <= 0.0f || shader == nullptr || device_ == nullptr || !EnsureSampler(*device_)) {
+        // The tonemap adds the sample unconditionally, and black is "no glow".
+        ClearBlack(ctx, bloom_);
+        return;
     }
 
-    ctx.EndRendering();
+    const RGTextureDesc& source = ctx.GetTextureDesc(quarter_);
+    BindComputeShader(ctx.cmd_buffer, *shader);
+
+    VkDescriptorImageInfo source_info{};
+    source_info.sampler = sampler_;
+    source_info.imageView = ctx.GetImageView(quarter_);
+    source_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    VkDescriptorImageInfo target_info{};
+    target_info.imageView = ctx.GetImageView(bloom_);
+    target_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+    VkWriteDescriptorSet writes[2] = {};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].pImageInfo = &source_info;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    writes[1].pImageInfo = &target_info;
+    vkCmdPushDescriptorSet(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, shader->layout, 0, 2, writes);
+
+    const BloomPushConstants pc{.target_width = static_cast<float>(target.width),
+                                .target_height = static_cast<float>(target.height),
+                                .source_width = static_cast<float>(source.width),
+                                .source_height = static_cast<float>(source.height),
+                                .threshold = 0.0f,
+                                .intensity = intensity_,
+                                .exposure = exposure_,
+                                .stage = 1};
+    vkCmdPushConstants(ctx.cmd_buffer, shader->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    vkCmdDispatch(ctx.cmd_buffer, (target.width + 7) / 8, (target.height + 7) / 8, 1);
 }
 
 bool BloomPass::LoadShader(core::Engine& engine) {

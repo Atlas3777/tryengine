@@ -14,8 +14,9 @@ require daslib/math_boost
 
 require math
 
-//! Mirrors PointLightGPU in LightPass.hpp: 24 bytes, no padding, the same stride Slang gives
-//! the struct it reads through the BDA pointer.
+//! Mirrors ScriptPointLight in LightPass.hpp: 24 bytes, no padding, the same stride Slang
+//! gives the struct it reads through the BDA pointer. `w` is the authored radius here; the
+//! renderer repacks it as `1/r^2` for the shader (see `CollectLight`).
 struct PointLightGPU {
     position_radius : float4
     color           : uint      // packed sRGB RGBA8
@@ -75,7 +76,7 @@ var scene_settingsC : SceneSettingsC
 [export]
 def GetSceneSettings() : SceneSettingsC? {
     scene_settingsC = SceneSettingsC(exposure = 1.0f, ssao = 1u, ssao_radius = 0.75f, ssao_intensity = 1.0f,
-                                     csm = 1u, shadow_distance = 80.0f, bloom = 1u, bloom_intensity = 0.10f,
+                                     csm = 0u, shadow_distance = 80.0f, bloom = 1u, bloom_intensity = 0.10f,
                                      bloom_threshold = 1.2f)
 
     var found = false

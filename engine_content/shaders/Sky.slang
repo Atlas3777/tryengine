@@ -54,7 +54,6 @@ struct FSOutput
     float4 color  : SV_Target0;
     // Previous minus current clip position of the same direction, in NDC (see screenMotion).
     float2 motion : SV_Target1;
-    float  depth  : SV_Depth;
 };
 
 // The gradient constants and the sun disc come from engine.sky: the standard material takes
@@ -99,8 +98,10 @@ FSOutput fsMain(float4 position : SV_Position)
     float4 directionH = float4(direction, 0.0);
     float4 curClip = mul(directionH, pc.camera->viewProj);
     output.motion = screenMotion(curClip, mul(directionH, pc.camera->prevViewProj));
-    // The far depth: fragments where geometry was drawn are behind their own depth and are
-    // rejected by the depth test, so the sky never paints over an object.
-    output.depth = 1.0f;
+    // No SV_Depth write: the vertex stage already emits `z == w` (the far plane), so the
+    // hardware depth test keeps the sky only where the opaque pass left the buffer at 1.0.
+    // Emitting SV_Depth would be the same value, but a shader that writes depth disables
+    // early-Z — every covered pixel would run this shader, including the geometry in front of
+    // it, and the sky pass cost the whole frame instead of the background.
     return output;
 }

@@ -26,9 +26,10 @@ struct MetaSettingsCodec<SlangImportSettings> {
 // Импортёр .slang-шейдеров. Всю работу с компилятором (сессии, модули, рефлексия) делает
 // ShaderCompilerSystem; здесь остаются только мета и артефакты.
 //
-// Импортируются только шейдеры с обеими точками входа (vsMain/fsMain и фолбэки). Общий код
-// шейдеров — это обычные модули в shader_modules/: у них нет .meta, guid и артефакта, их
-// подключает Slang через `import <module>;` при компиляции самого шейдера.
+// Импортируются только шейдеры с точками входа: либо пара vsMain/fsMain, либо один
+// csMain (compute-проход). Общий код шейдеров — это обычные модули в shader_modules/:
+// у них нет .meta, guid и артефакта, их подключает Slang через `import <module>;` при
+// компиляции самого шейдера.
 class SlangImporter : public IAssetImporter {
 public:
     explicit SlangImporter(ShaderCompilerSystem& compiler) : compiler_(compiler) {}
@@ -43,8 +44,9 @@ public:
     // 7: третий аргумент `[range]` — кривая слайдера (ShaderBinary v5).
     // 8: push constants больше не попадают в рефлексию как uniform-буфер set 0.
     // 9: вариант без ray query для устройств без VK_KHR_ray_query (ShaderBinary v6).
+    // 10: compute-стадия: артефакт несёт один csMain вместо пары vsMain/fsMain (ShaderBinary v7).
     [[nodiscard]] uint32_t GetVersion() const override {
-        return 9;
+        return 10;
     }
 
     [[nodiscard]] tryengine::async::Task<ImportResult> Import(ImportContext ctx) const override;

@@ -44,10 +44,12 @@ public:
                         "has no fallback");
         }
 
-        const bool use_no_rt = !ray_tracing_ && binary_content.has_no_ray_tracing;
+        const bool compute = binary_content.IsCompute();
+        const bool use_no_rt = !compute && !ray_tracing_ && binary_content.has_no_ray_tracing;
         const auto& selected_reflection = use_no_rt ? binary_content.no_rt_reflection : binary_content.reflection;
         const auto& selected_vertex_spv = use_no_rt ? binary_content.no_rt_vertex_spv : binary_content.vertex_spv;
         const auto& selected_fragment_spv = use_no_rt ? binary_content.no_rt_fragment_spv : binary_content.fragment_spv;
+        const auto& selected_compute_spv = binary_content.compute_spv;
 
         Shader shader(device_);
         shader.reflection = selected_reflection;
@@ -81,8 +83,12 @@ public:
             }
         }
 
+        // A compute program has no raster stages at all: its push-constant range may only name
+        // compute, otherwise vkCreateShadersEXT rejects the layout.
         shader.per_obj_push_stages =
-            (per_obj_stages != 0) ? per_obj_stages : (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+            compute ? VK_SHADER_STAGE_COMPUTE_BIT
+                    : ((per_obj_stages != 0) ? per_obj_stages
+                                             : (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT));
 
         // 2. Создаём VkDescriptorSetLayout
         if (!set_bindings_map.empty()) {
@@ -154,6 +160,28 @@ public:
         }
 
         // 5. Создаём VkShaderEXT (указываем pushConstantRanges явным образом)
+        if (compute) {
+            VkShaderCreateInfoEXT cs_info{VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT};
+            cs_info.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            cs_info.nextStage = 0;
+            cs_info.codeType = VK_SHADER_CODE_TYPE_SPIRV_EXT;
+            cs_info.codeSize = selected_compute_spv.size();
+            cs_info.pCode = selected_compute_spv.data();
+            cs_info.pName = "main";
+            cs_info.setLayoutCount = static_cast<uint32_t>(shader.descriptor_set_layouts.size());
+            cs_info.pSetLayouts = shader.descriptor_set_layouts.data();
+            cs_info.pushConstantRangeCount = 1;
+            cs_info.pPushConstantRanges = &push_constant_range;
+
+            if (vkCreateShadersEXT(device_, 1, &cs_info, nullptr, &shader.compute_shader) != VK_SUCCESS) {
+                shader.Destroy(device_);
+                co_return LogAndMakeError("Failed to create Compute VkShaderEXT");
+            }
+
+            LogInfo(LogCategory::Importer, "End Shader Loading");
+            co_return eastl::move(shader);
+        }
+
         VkShaderCreateInfoEXT vs_info{VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT};
         vs_info.stage = VK_SHADER_STAGE_VERTEX_BIT;
         vs_info.nextStage = VK_SHADER_STAGE_FRAGMENT_BIT;

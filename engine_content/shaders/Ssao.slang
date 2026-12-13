@@ -1,20 +1,22 @@
-// Half-resolution SSAO over the depth/normal prepass.
+// Half-resolution SSAO over the depth prepass, as a compute dispatch.
 //
 // The scene has not been shaded yet: `DepthPrepass` wrote world normals and linear view depth
-// into one target, and this pass reads that pair instead of the color buffer. AO is ambient
-// only — `Standard.slang` multiplies the sky term by it — so the pass does not need the lit
-// image and can run before the opaque pass.
+// into `SceneNormal`, and `SceneDepth` holds the hardware depth the tap comparison needs. The
+// pass runs between the prepass and `Opaque`, so the material can take AO as an input instead
+// of dimming an already lit image.
 //
-// Normal and depth come from the SAME texel on purpose. Reading them from two targets is how
-// a silhouette gets a normal from one surface and a depth from another, and the hemisphere
-// then points into empty space: that was the source of halos that looked like shadows hanging
-// in the air. It also removes one full-resolution depth tap per sample.
+// A compute dispatch, not a fullscreen triangle, for two reasons:
 //
-// Half resolution with a 16-sample hemisphere: AO is low frequency, and the upsample in the
-// material hides the resolution. The result is (occlusion, linear view depth); the blur pass
-// uses the depth to keep from bleeding across silhouettes.
+//  * the output is written with `RWTexture2D` instead of being a colour attachment, so the
+//    pass has no raster state and the graph sees exactly one storage write;
+//  * the taps read `SceneDepth` (4 bytes) instead of the packed normal/depth target (8 bytes).
+//    This is the whole cost model of the pass: 16 taps were 128 bytes of a G-buffer per
+//    half-res pixel, and the depth target is already there for the depth test. The normal is
+//    still read once per pixel from `SceneNormal`, so the hemisphere never points into empty
+//    space at a silhouette.
 //
-// Fullscreen pass, not a mesh material.
+// The result is (occlusion, linear view depth); the blur pass uses the depth to keep from
+// bleeding across silhouettes.
 
 public static const uint MESH_ATTRIBUTES = 0xFFFFFFFEu;
 
@@ -22,13 +24,13 @@ public static const uint MESH_ATTRIBUTES = 0xFFFFFFFEu;
 // not fit into the 128-byte push range, and the block is per frame, not per draw.
 struct SsaoParams
 {
-    float4x4 proj;         // view -> clip, for projecting the sample back to screen
-    float4x4 view;         // world normal -> view normal
-    float2   targetSize;   // half-resolution target, in pixels
-    float    radius;       // hemisphere radius, world units
-    float    intensity;    // 0 = no AO, 1 = the full hemisphere count
-    float    bias;         // metres a sample must be in front of the point to count
-    float    power;        // contrast curve applied to the result
+    float4x4 proj;        // view -> clip, for projecting the sample back to screen
+    float4x4 view;        // world normal -> view normal
+    float2   targetSize;  // half-resolution target, in pixels
+    float    radius;      // hemisphere radius, world units
+    float    intensity;   // 0 = no AO, 1 = the full hemisphere count
+    float    bias;        // metres a sample must be in front of the point to count
+    float    power;       // contrast curve applied to the result
     float2   _pad;
 };
 
@@ -44,48 +46,38 @@ struct SsaoPushConstants
 [[vk::binding(0, 0)]]
 Sampler2D gbuffer;
 
-// 16 samples of a unit hemisphere with a distribution pulled toward the center, so most of
-// the samples land in the short range where contact shadows live. Generated once, fixed, and
+// Hardware depth of the same frame. Only the tap comparison reads it, so every tap pays four
+// bytes instead of eight.
+[[vk::binding(1, 0)]]
+Sampler2D scene_depth;
+
+// r = occlusion, g = linear view depth (meters) for the bilateral blur.
+[[vk::binding(2, 0)]]
+RWTexture2D<float2> out_ao;
+
+// 8 samples of a unit hemisphere with a distribution pulled toward the center, so most of the
+// samples land in the short range where contact shadows live. Generated once, fixed, and
 // rotated per pixel below — the pattern is what the eye recognizes as noise, not the points.
-static const float3 kKernel[16] =
+//
+// The pass is bandwidth-bound on depth taps, not arithmetic: halving the count halves the
+// bytes it reads, and the 4x4 bilateral blur that follows already removes the sampling
+// pattern. 16 taps were the right number for a fullscreen fragment pass; a compute pass that
+// pays for every tap in a single wavefront notices them.
+static const float3 kKernel[8] =
 {
     float3( 0.2487,  0.0000, 0.0250),
-    float3(-0.1845,  0.1690, 0.0397),
     float3( 0.0225, -0.2563, 0.0562),
-    float3( 0.1640,  0.2140, 0.0756),
     float3(-0.2823, -0.0499, 0.0991),
-    float3( 0.2598, -0.1652, 0.1278),
     float3(-0.0863,  0.3209, 0.1628),
-    float3(-0.1653, -0.3184, 0.2053),
     float3( 0.3625,  0.1324, 0.2564),
-    float3(-0.3809,  0.1572, 0.3172),
     float3( 0.1843, -0.3938, 0.3889),
-    float3( 0.1350,  0.4304, 0.4726),
     float3(-0.3952, -0.2291, 0.5694),
-    float3( 0.4351, -0.0957, 0.6805),
     float3(-0.2335,  0.3321, 0.8070),
-    float3(-0.0401, -0.3097, 0.9500),
-};
-
-struct VSOutput
-{
-    float4 position : SV_Position;
-};
-
-struct FSOutput
-{
-    // r = occlusion, g = linear view depth (meters) for the bilateral blur.
-    float2 aoDepth : SV_Target0;
 };
 
 float Hash(float2 p)
 {
     return frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453);
-}
-
-float2 ScreenUv(float4 svPosition)
-{
-    return svPosition.xy / pc.params->targetSize;
 }
 
 // View-space position from the same texel's depth and the projection's x/y scales. The
@@ -97,73 +89,81 @@ float3 ViewPosition(float2 uv, float linearDepth)
     return float3(ndc.x * linearDepth / scale.x, ndc.y * linearDepth / scale.y, -linearDepth);
 }
 
-[shader("vertex")]
-VSOutput vsMain(uint vertexID : SV_VertexID)
+// Linear view depth of a hardware depth sample. The projection is the same one the material
+// uses, so the tap compares in the units the hemisphere was built in.
+float LinearDepth(float raw)
 {
-    VSOutput output;
-    float2 corner = float2((vertexID << 1) & 2, vertexID & 2);
-    output.position = float4(corner * 2.0 - 1.0, 0.0, 1.0);
-    return output;
+    return pc.params->proj[3][2] / (raw + pc.params->proj[2][2]);
 }
 
-[shader("fragment")]
-FSOutput fsMain(VSOutput input)
+[numthreads(8, 8, 1)]
+[shader("compute")]
+void csMain(uint3 tid : SV_DispatchThreadID)
 {
-    FSOutput output;
+    const int2 pixel = int2(tid.xy);
+    const int2 target = int2(pc.params->targetSize);
+    if (pixel.x >= target.x || pixel.y >= target.y)
+        return;
 
-    float2 uv = ScreenUv(input.position);
-    float4 g = gbuffer.SampleLevel(uv, 0);
+    const float2 uv = (float2(pixel) + 0.5) / pc.params->targetSize;
+    const float4 g = gbuffer.SampleLevel(uv, 0);
 
     // The background is never drawn by the prepass: its alpha stays at the clear value 0.
-    float linearDepth = g.w;
+    const float linearDepth = g.w;
     if (linearDepth <= 0.0)
     {
-        output.aoDepth = float2(1.0, 1.0e4);
-        return output;
+        out_ao[pixel] = float2(1.0, 1.0e4);
+        return;
     }
 
-    float len2 = dot(g.xyz, g.xyz);
+    const float len2 = dot(g.xyz, g.xyz);
     if (len2 < 1e-12)
     {
-        output.aoDepth = float2(1.0, 1.0e4);
-        return output;
+        out_ao[pixel] = float2(1.0, 1.0e4);
+        return;
     }
 
-    float3 worldNormal = g.xyz * rsqrt(len2);
-    float3 viewNormal = normalize(mul(float4(worldNormal, 0.0), pc.params->view).xyz);
-    float3 viewPos = ViewPosition(uv, linearDepth);
+    const float3 worldNormal = g.xyz * rsqrt(len2);
+    const float3 viewNormal = normalize(mul(float4(worldNormal, 0.0), pc.params->view).xyz);
+    const float3 viewPos = ViewPosition(uv, linearDepth);
 
     // Per-pixel rotation around the normal: without it the 16 samples project to the same
     // screen pattern at every pixel and read as banding instead of noise. The basis is built
     // from a fixed axis, not by projecting a random vector onto the normal: the projection is
     // near zero for a normal that happens to be parallel to that vector, and normalizing it
     // put NaN into the sample positions — isolated dark specks that read as shadows in air.
-    float3 up = abs(viewNormal.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
-    float3 tangent = normalize(cross(up, viewNormal));
-    float3 bitangent = cross(viewNormal, tangent);
-    float angle = Hash(input.position.xy) * 6.28318530718;
-    float angleSin = sin(angle);
-    float angleCos = cos(angle);
-    float3 rotatedTangent = tangent * angleCos + bitangent * angleSin;
-    float3 rotatedBitangent = bitangent * angleCos - tangent * angleSin;
-    float3x3 tbn = float3x3(rotatedTangent, rotatedBitangent, viewNormal);
+    const float3 up = abs(viewNormal.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+    const float3 tangent = normalize(cross(up, viewNormal));
+    const float3 bitangent = cross(viewNormal, tangent);
+    const float angle = Hash(float2(pixel)) * 6.28318530718;
+    const float angleSin = sin(angle);
+    const float angleCos = cos(angle);
+    const float3 rotatedTangent = tangent * angleCos + bitangent * angleSin;
+    const float3 rotatedBitangent = bitangent * angleCos - tangent * angleSin;
+    const float3x3 tbn = float3x3(rotatedTangent, rotatedBitangent, viewNormal);
 
     float occlusion = 0.0;
-    for (uint i = 0; i < 16; i++)
+    // The projection is a plain perspective matrix: no skew, no translation, and `w` of a
+    // view-space point is its own depth. Clipping a sample is therefore two multiplies and a
+    // divide instead of a 4x4 multiply, which is what 16 samples per pixel used to cost.
+    const float2 projScale = float2(pc.params->proj[0][0], pc.params->proj[1][1]);
+    for (uint i = 0; i < 8; i++)
     {
-        float3 samplePos = viewPos + mul(kKernel[i], tbn) * pc.params->radius;
+        const float3 samplePos = viewPos + mul(kKernel[i], tbn) * pc.params->radius;
 
-        float4 clip = mul(float4(samplePos, 1.0), pc.params->proj);
-        if (clip.w <= 1.0e-6)
+        const float clipW = -samplePos.z;
+        if (clipW <= 1.0e-6)
             continue;
 
-        float2 sampleUv = clip.xy / clip.w * 0.5 + 0.5;
+        const float2 sampleUv = float2(samplePos.x * projScale.x, samplePos.y * projScale.y) / clipW * 0.5 + 0.5;
         if (any(sampleUv < 0.0) || any(sampleUv > 1.0))
             continue;
 
-        float sampleLinear = gbuffer.SampleLevel(sampleUv, 0).w;
-        if (sampleLinear <= 0.0)
+        const float sampleRaw = scene_depth.SampleLevel(sampleUv, 0).r;
+        // Depth 1 is the cleared background: there is no surface behind this sample.
+        if (sampleRaw >= 1.0)
             continue;
+        const float sampleLinear = LinearDepth(sampleRaw);
 
         // The occluder has to be in front of the sample point, and close enough to it to be
         // the same pocket: a mountain range behind the surface should not darken it. Both
@@ -172,16 +172,15 @@ FSOutput fsMain(VSOutput input)
         // The range weight reaches zero AT the radius. A `radius / diff` smoothstep (the
         // common formulation) is still 0.5 at twice the radius and ~0.25 at four, so a body
         // hanging meters above a floor kept painting a phantom dark patch on it.
-        float difference = abs(linearDepth - sampleLinear);
-        float samplePointLinear = -samplePos.z;
-        float rangeCheck = 1.0 - smoothstep(0.0, pc.params->radius, difference);
-        float occluded = sampleLinear <= samplePointLinear - pc.params->bias ? 1.0 : 0.0;
+        const float difference = abs(linearDepth - sampleLinear);
+        const float samplePointLinear = -samplePos.z;
+        const float rangeCheck = 1.0 - smoothstep(0.0, pc.params->radius, difference);
+        const float occluded = sampleLinear <= samplePointLinear - pc.params->bias ? 1.0 : 0.0;
         occlusion += occluded * rangeCheck;
     }
 
-    occlusion /= 16.0;
-    float ao = pow(saturate(1.0 - occlusion * pc.params->intensity), pc.params->power);
+    occlusion /= 8.0;
+    const float ao = pow(saturate(1.0 - occlusion * pc.params->intensity), pc.params->power);
 
-    output.aoDepth = float2(ao, linearDepth);
-    return output;
+    out_ao[pixel] = float2(ao, linearDepth);
 }

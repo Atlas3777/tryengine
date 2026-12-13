@@ -45,6 +45,13 @@ private:
     resources::ResourceHandle<Shader> shader_;
     bool load_requested_ = false;
     bool enabled_ = true;
+    //! Whether the last graph rebuild declared the G-buffer reads. Kept apart from the
+    //! per-frame `enabled_` so a flip invalidates the graph exactly once.
+    bool setup_enabled_ = false;
+    bool setup_prepass_active_ = false;
+    //! Whether the depth prepass actually ran this frame. Without it there is no G-buffer to
+    //! read, and the pass only clears its target.
+    bool prepass_active_ = false;
     //! Authoring knobs of this frame, from `SceneSettings` through `RenderSettings`.
     float radius_ = 0.75f;
     float intensity_ = 1.0f;
@@ -53,6 +60,7 @@ private:
     VkExtent2D half_{};
 
     RGResourceHandle normal_;
+    RGResourceHandle depth_;
     RGResourceHandle ao_;
 };
 

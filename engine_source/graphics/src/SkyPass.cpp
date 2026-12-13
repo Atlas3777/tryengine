@@ -6,6 +6,7 @@
 #include "engine/graphics/RasterState.hpp"
 #include "engine/graphics/RenderCommon.hpp"
 #include "engine/graphics/RuntimeTypes.hpp"
+#include "engine/graphics/UpscalePass.hpp"
 #include "engine/resources/ResourceManager.hpp"
 
 namespace tryengine::graphics {
@@ -42,6 +43,9 @@ static_assert(sizeof(SkyPushConstants) == 32, "SkyPushConstants must match Sky.s
 
 void SkyPass::Collect(CollectContext& ctx) {
     sun_ = CollectDirectionalLight(ctx.engine);
+    // Whether the frame writes motion vectors at all: they exist for a temporal upscaler, and
+    // without one the sky would fill a full-resolution target that nobody reads.
+    temporal_ = TemporalUpscaleActive(ctx.engine);
 
     // The shader is an engine asset, loaded once through the resource manager. A request that
     // fails (the asset is missing from this pak) leaves the pass drawing nothing and logging
@@ -61,9 +65,10 @@ void SkyPass::Collect(CollectContext& ctx) {
 
 void SkyPass::Setup(RenderGraphBuilder& builder) {
     // Same attachments as the opaque pass of this scope, but the depth is only tested: the
-    // sky emits SV_Depth = 1 and the pipeline has depth writes off, so declaring a write would
-    // make this pass the producer of `SceneDepth` and order every depth reader after the sky
-    // instead of after the geometry. `DepthStencilAttachmentRead` says exactly what happens.
+    // sky's fullscreen triangle sits at the far plane (`z == w`), so the hardware test keeps it
+    // to the background and depth writes stay off. Declaring a write would make this pass the
+    // producer of `SceneDepth` and order every depth reader after the sky instead of after the
+    // geometry. `DepthStencilAttachmentRead` says exactly what happens.
     color_ = builder.Write(RGTag_v<"SceneColor">, RGUsageHint::ColorAttachment);
     depth_ = builder.Read(RGTag_v<"SceneDepth">, RGUsageHint::DepthStencilAttachmentRead);
     // The sky's own motion vectors land in the target the opaque pass cleared: the background
@@ -120,17 +125,22 @@ void SkyPass::Execute(RGExecuteContext& ctx) {
     depth_attachment.depth_store_op = VK_ATTACHMENT_STORE_OP_STORE;
 
     const VkRect2D render_area{{0, 0}, *extent};
+    // The sky's motion vectors only matter to a temporal upscaler; without one the target is
+    // a full-resolution write that nothing reads, so it is left out of the attachment list.
     const RGColorAttachment color_attachments[] = {color_attachment, motion_attachment};
-    ctx.BeginRendering(color_attachments, &depth_attachment, render_area);
+    ctx.BeginRendering(eastl::span<const RGColorAttachment>(color_attachments, temporal_ ? 2u : 1u), &depth_attachment,
+                       render_area);
 
     SetViewportScissor(ctx.cmd_buffer, *extent);
-    // The fragment stage emits SV_Depth = 1, so the test keeps the sky only where the opaque
-    // pass left the depth buffer at the far plane. Nothing is written back.
+    // The fullscreen triangle's depth is the far plane and the buffer holds 1.0 where nothing
+    // was drawn, so the test keeps the sky out of the geometry. Nothing is written back, and
+    // no SV_Depth is emitted: a depth-writing fragment shader loses early-Z and runs on every
+    // covered pixel, including the scene it is about to be rejected behind.
     ApplyRasterState(ctx.cmd_buffer, {.cull_mode = VK_CULL_MODE_NONE,
                                       .depth_test = true,
                                       .depth_write = false,
                                       .depth_compare = VK_COMPARE_OP_LESS_OR_EQUAL,
-                                      .color_attachments = 2});
+                                      .color_attachments = temporal_ ? 2u : 1u});
 
     VkShaderStageFlagBits stages[] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
     VkShaderEXT shaders[] = {shader->vertex_shader, shader->fragment_shader};

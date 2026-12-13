@@ -66,6 +66,12 @@ private:
     RGResourceHandle color_;
     RGResourceHandle depth_;
     RGResourceHandle motion_;
+    //! Whether a temporal consumer reads the motion target this frame. Without one the pass
+    //! binds a single colour attachment and does not write it.
+    bool temporal_ = false;
+    //! Whether the last graph rebuild declared the depth as read-only. Kept apart from the
+    //! per-frame `prepass_` so a flip can invalidate the graph exactly once.
+    bool setup_prepass_ = false;
     //! Ambient occlusion resolved by `SsaoBlurPass` before this pass; sampled by materials
     //! that declare the `ao_map` pass binding.
     RGResourceHandle ao_;

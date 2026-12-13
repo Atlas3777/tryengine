@@ -22,8 +22,7 @@
 #   tools/bench.sh --upscaler dlss-quality --dlss-preset m   # DLSS 4.5 model, 3x the cost here
 #   tools/bench.sh --exposure 2.0                # tonemap exposure (default 1.0)
 #   tools/bench.sh --ssao false                  # forward path: the AO target is cleared to white
-#   tools/bench.sh --csm false                   # no cascaded shadows: the sun casts them by ray query alone
-#   tools/bench.sh --csm true --no-rt            # forward+csm: raster shadows on a device with no ray query
+#   tools/bench.sh --csm true                    # cascaded shadow maps instead of the default ray query
 #   tools/bench.sh --csm-cascades 3 --csm-distance 60   # cascade count and shadow reach
 #   tools/bench.sh --bloom false                 # the flat HDR frame, no glow
 #   tools/bench.sh --bloom-intensity 0.2 --bloom-threshold 1.5   # glow strength and bright pass

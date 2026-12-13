@@ -41,6 +41,7 @@ GameRender::GameRender(tryengine::graphics::VulkanDevice& device, tryengine::gra
     // TAA resolves the HDR scene before the tone map. With TAA off it is a no-op and the
     // tone map reads `SceneColor` directly, so the off path pays nothing.
     rg_.AddNode<tryengine::graphics::TaaPass>(kMainScope);
+    rg_.AddNode<tryengine::graphics::BloomDownsamplePass>(kMainScope);
     rg_.AddNode<tryengine::graphics::BloomPass>(kMainScope);
     rg_.AddNode<tryengine::graphics::TonemapPass>(kMainScope);
     // Everything that writes the scene colour in this scope leaves motion vectors, so the

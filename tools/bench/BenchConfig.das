@@ -52,10 +52,10 @@ struct public BenchConfig {
     exposure   : float = 1.0
     //! Same for SSAO: the switch is authored in `SceneSettings`, and `TRY_SSAO` only seeds it.
     ssao       : bool = true
-    //! Sun shadows from cascaded shadow maps, also seeded into `SceneSettings`. With `--no-rt`
-    //! this is the only shadow path, and with RT on it is the one `forward+csm` measures;
-    //! `shadows = false` keeps the sun but drops its shadows on both paths.
-    csm        : bool = true
+    //! Sun shadows from cascaded shadow maps, also seeded into `SceneSettings`. Off is the
+    //! main path: the sun's shadow is a ray query against the TLAS. `--csm true` measures the
+    //! map path instead, and `shadows = false` keeps the sun but drops its shadows on both.
+    csm        : bool = false
     //! Bloom of the scene highlights, seeded into `SceneSettings` like the rest of the look.
     //! `--bloom false` is the flat HDR frame the pass is measured against.
     bloom      : bool = true

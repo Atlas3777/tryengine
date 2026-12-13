@@ -1,7 +1,8 @@
 // Headless compile check for Slang shaders and their modules.
 //
 // Compiles every shader through the real editor ShaderCompilerSystem (the same object the
-// importer uses) and requires both stages to produce SPIR-V. Shader modules are ordinary
+// importer uses) and requires SPIR-V for the stage it declares: the vertex/fragment pair, or
+// a single compute entry point. Shader modules are ordinary
 // sources, so nothing is imported or written here: the probe only verifies that the source
 // tree resolves its `import engine.*` / `import game.*` dependencies.
 //
@@ -121,6 +122,42 @@ int main(int argc, char** argv) {
         if (!result.has_value()) {
             std::printf("FAIL %s: %s\n", path, result.error().Message());
             ok = false;
+            continue;
+        }
+
+        // A compute asset is one dispatch entry point instead of the raster pair: no material
+        // schema (it is not a mesh material) and no fragment stage to check.
+        if (result->shader.IsCompute()) {
+            if (result->shader.compute_spv.empty()) {
+                std::printf("FAIL %s: compute program has no SPIR-V\n", path);
+                ok = false;
+                continue;
+            }
+            const eastl::vector<uint8_t> packed = tryengine::graphics::PackShaderBinary(result->shader);
+            const auto unpacked = tryengine::graphics::UnpackShaderBinary(packed);
+            if (!unpacked.has_value() || !unpacked->IsCompute() ||
+                unpacked->compute_spv.size() != result->shader.compute_spv.size() ||
+                unpacked->reflection.bindings.size() != result->shader.reflection.bindings.size()) {
+                std::printf("FAIL %s: compute shader binary round-trip is broken\n", path);
+                ok = false;
+                continue;
+            }
+            if (write_artifacts) {
+                uint64_t guid = 0;
+                if (!ReadShaderGuid(path, guid)) {
+                    std::printf("FAIL %s: cannot read the guid from its .meta\n", path);
+                    ok = false;
+                    continue;
+                }
+                if (!WriteRuntimeArtifact(path, guid, packed)) {
+                    ok = false;
+                    continue;
+                }
+            }
+            std::printf("OK   %s: compute=%zu B bindings=%zu deps=%zu\n", path, result->shader.compute_spv.size(),
+                        result->shader.reflection.bindings.size(), result->dependencies.size());
+            for (const tryeditor::ShaderDependency& dependency : result->dependencies)
+                std::printf("       dep %s\n", dependency.path.c_str());
             continue;
         }
 

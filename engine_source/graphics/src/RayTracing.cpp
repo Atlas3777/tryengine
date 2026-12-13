@@ -256,15 +256,19 @@ void RayTracingScene::DestroySlot(Slot& slot) {
     const VkDevice vk_device = device_.GetDevice();
     const VmaAllocator allocator = device_.GetAllocator();
 
-    if (slot.tlas != VK_NULL_HANDLE) {
-        vkDestroyAccelerationStructureKHR(vk_device, slot.tlas, nullptr);
-        slot.tlas = VK_NULL_HANDLE;
+    for (uint32_t i = 0; i < kTlasCount; ++i) {
+        if (slot.tlas[i] != VK_NULL_HANDLE) {
+            vkDestroyAccelerationStructureKHR(vk_device, slot.tlas[i], nullptr);
+            slot.tlas[i] = VK_NULL_HANDLE;
+        }
+        if (slot.tlas_buffer[i]) {
+            vmaDestroyBuffer(allocator, slot.tlas_buffer[i], slot.tlas_allocation[i]);
+            slot.tlas_buffer[i] = VK_NULL_HANDLE;
+            slot.tlas_allocation[i] = VK_NULL_HANDLE;
+        }
     }
-    if (slot.tlas_buffer) {
-        vmaDestroyBuffer(allocator, slot.tlas_buffer, slot.tlas_allocation);
-        slot.tlas_buffer = VK_NULL_HANDLE;
-        slot.tlas_allocation = VK_NULL_HANDLE;
-    }
+    slot.current = 0;
+    slot.instances_hash_valid = false;
     if (slot.instance_buffer) {
         vmaDestroyBuffer(allocator, slot.instance_buffer, slot.instance_allocation);
         slot.instance_buffer = VK_NULL_HANDLE;
@@ -286,7 +290,7 @@ void RayTracingScene::EnsureCapacity(Slot& slot, uint32_t instance_count) {
     // always has the acceleration structure in its push descriptor, and an empty TLAS answers
     // every ray with "not committed", which is exactly "no shadow".
     const uint32_t wanted = std::max<uint32_t>(instance_count, 64);
-    if (slot.capacity >= wanted && slot.tlas != VK_NULL_HANDLE)
+    if (slot.capacity >= wanted && slot.tlas[0] != VK_NULL_HANDLE)
         return;
 
     // Recreating the slot's structure is safe here: FrameSync waited on this slot's fence in
@@ -337,7 +341,10 @@ void RayTracingScene::EnsureCapacity(Slot& slot, uint32_t instance_count) {
     VkAccelerationStructureBuildGeometryInfoKHR build_info{
         VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
     build_info.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-    build_info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    // The update bit is part of the structure's identity, not just of a build: the sizes below
+    // and every later refit must agree with it.
+    build_info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+                       VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
     build_info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
     build_info.geometryCount = 1;
     build_info.pGeometries = &geometry;
@@ -355,28 +362,35 @@ void RayTracingScene::EnsureCapacity(Slot& slot, uint32_t instance_count) {
     VmaAllocationCreateInfo storage_alloc{};
     storage_alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 
-    if (vmaCreateBuffer(allocator, &storage_info, &storage_alloc, &slot.tlas_buffer, &slot.tlas_allocation, nullptr) !=
-        VK_SUCCESS) {
-        LogError(LogCategory::Graphics, "Ray tracing: failed to create the TLAS storage buffer");
-        DestroySlot(slot);
-        return;
-    }
+    for (uint32_t i = 0; i < kTlasCount; ++i) {
+        if (vmaCreateBuffer(allocator, &storage_info, &storage_alloc, &slot.tlas_buffer[i], &slot.tlas_allocation[i],
+                            nullptr) != VK_SUCCESS) {
+            LogError(LogCategory::Graphics, "Ray tracing: failed to create the TLAS storage buffer");
+            DestroySlot(slot);
+            return;
+        }
 
-    VkAccelerationStructureCreateInfoKHR create_info{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
-    create_info.buffer = slot.tlas_buffer;
-    create_info.offset = 0;
-    create_info.size = sizes.accelerationStructureSize;
-    create_info.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+        VkAccelerationStructureCreateInfoKHR create_info{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
+        create_info.buffer = slot.tlas_buffer[i];
+        create_info.offset = 0;
+        create_info.size = sizes.accelerationStructureSize;
+        create_info.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
 
-    if (vkCreateAccelerationStructureKHR(vk_device, &create_info, nullptr, &slot.tlas) != VK_SUCCESS) {
-        LogError(LogCategory::Graphics, "Ray tracing: failed to create the TLAS");
-        DestroySlot(slot);
-        return;
+        if (vkCreateAccelerationStructureKHR(vk_device, &create_info, nullptr, &slot.tlas[i]) != VK_SUCCESS) {
+            LogError(LogCategory::Graphics, "Ray tracing: failed to create the TLAS");
+            DestroySlot(slot);
+            return;
+        }
     }
+    slot.current = 0;
+
+    // The refit of a tree needs a scratch buffer of its own size, and that size is not the
+    // build's: allocate for whichever is larger.
+    const VkDeviceSize scratch_size = std::max(sizes.buildScratchSize, sizes.updateScratchSize);
 
     const VkDeviceSize scratch_alignment = ScratchAlignment(device_.GetPhysicalDevice());
     VkBufferCreateInfo scratch_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    scratch_info.size = sizes.buildScratchSize + scratch_alignment - 1;
+    scratch_info.size = scratch_size + scratch_alignment - 1;
     scratch_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     scratch_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
@@ -418,11 +432,15 @@ void RayTracingScene::RecordBuild(VkCommandBuffer cmd, uint32_t frame_slot, east
 
     Slot& slot = slots_[frame_slot];
     EnsureCapacity(slot, instance_count);
-    if (slot.tlas == VK_NULL_HANDLE || slot.instance_mapped == nullptr)
+    if (slot.tlas[0] == VK_NULL_HANDLE || slot.instance_mapped == nullptr)
         return;
 
     auto* instances = static_cast<VkAccelerationStructureInstanceKHR*>(slot.instance_mapped);
     uint32_t written = 0;
+    // FNV over the bottom-level references in the order they are written. A refit is only
+    // valid for the same instance list: the transforms may move (that is the point), but a
+    // body spawning or dying changes which BLAS sits at which index and needs a full build.
+    uint64_t hash = 1469598103934665603ull;
     {
         // Filling the instance list is the part that lives or dies by the buffer's memory type
         // (see the allocation below): field-by-field stores into the wrong heap cost more than
@@ -447,8 +465,19 @@ void RayTracingScene::RecordBuild(VkCommandBuffer cmd, uint32_t frame_slot, east
             instance.flags =
                 static_cast<VkGeometryInstanceFlagsKHR>(VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR);
             instance.accelerationStructureReference = draw.mesh->blas.address;
+
+            hash = (hash ^ draw.mesh->blas.address) * 1099511628211ull;
         }
     }
+    hash = (hash ^ written) * 1099511628211ull;
+
+    // A rebuild only has to happen when the instance list itself changed; otherwise the tree
+    // is refit against the new transforms. On the stress scene every body moves every frame,
+    // so the refit is the path a real frame takes, and it is the cheaper half of the build.
+    const bool refit = slot.instances_hash_valid && slot.instances_hash == hash;
+    const uint32_t next = 1u - slot.current;
+    slot.instances_hash = hash;
+    slot.instances_hash_valid = true;
 
     VkAccelerationStructureGeometryInstancesDataKHR instances_data{
         VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR};
@@ -463,9 +492,12 @@ void RayTracingScene::RecordBuild(VkCommandBuffer cmd, uint32_t frame_slot, east
     VkAccelerationStructureBuildGeometryInfoKHR build_info{
         VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
     build_info.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-    build_info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
-    build_info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-    build_info.dstAccelerationStructure = slot.tlas;
+    build_info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+                       VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+    build_info.mode =
+        refit ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    build_info.srcAccelerationStructure = refit ? slot.tlas[slot.current] : VK_NULL_HANDLE;
+    build_info.dstAccelerationStructure = slot.tlas[next];
     build_info.geometryCount = 1;
     build_info.pGeometries = &geometry;
     build_info.scratchData.deviceAddress = slot.scratch_address;
@@ -478,6 +510,9 @@ void RayTracingScene::RecordBuild(VkCommandBuffer cmd, uint32_t frame_slot, east
         TRY_PROFILE_SCOPE("RT.TlasRecord");
         vkCmdBuildAccelerationStructuresKHR(cmd, 1, &build_info, ranges);
     }
+    // The frame traces the structure it just wrote: the previous one becomes the source of the
+    // next refit, and `Tlas()` starts handing out this one.
+    slot.current = next;
 
     // Shadow rays read the structure from the fragment stage of the draws that follow.
     VkMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
