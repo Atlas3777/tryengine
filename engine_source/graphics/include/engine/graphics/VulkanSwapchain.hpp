@@ -10,7 +10,10 @@ namespace tryengine::graphics {
 
 class VulkanSwapchain {
 public:
-    explicit VulkanSwapchain(VulkanDevice& device, uint32_t width, uint32_t height, bool vsync = true);
+    //! По умолчанию vsync выключен: свапчейн — это кадр, который меряют, а не частота монитора.
+    //! FIFO просит только тот, кому нужна ровная картинка (редактор), и просит явно. Сам режим
+    //! выбирает `ChoosePresentMode` и пишет выбранный в журнал.
+    explicit VulkanSwapchain(VulkanDevice& device, uint32_t width, uint32_t height, bool vsync = false);
     ~VulkanSwapchain();
 
     VulkanSwapchain(const VulkanSwapchain&) = delete;
@@ -49,7 +52,7 @@ public:
 private:
     void Cleanup();
     void Build(uint32_t width, uint32_t height, bool vsync);
-    bool vsync_ = true;
+    bool vsync_ = false;
 
     VulkanDevice& device_;
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;

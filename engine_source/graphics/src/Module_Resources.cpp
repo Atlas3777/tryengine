@@ -717,6 +717,10 @@ public:
                                                            das::SideEffects::accessGlobal, "SetUpscalePresetKind");
         das::addExtern<DAS_BIND_FUN(DlssAvailable)>(*this, lib, "DlssAvailable", das::SideEffects::accessGlobal,
                                                     "DlssAvailable");
+        // Support, not the toggle: the sun's shadow path is chosen by the scene and a scene
+        // without the ray query has to know maps are the only option.
+        das::addExtern<DAS_BIND_FUN(RayTracingAvailable)>(*this, lib, "RayTracingAvailable",
+                                                          das::SideEffects::accessGlobal, "RayTracingAvailable");
         das::addExtern<DAS_BIND_FUN(RayTraceEnabled)>(*this, lib, "RayTraceEnabled", das::SideEffects::accessGlobal,
                                                       "RayTraceEnabled");
         das::addExtern<DAS_BIND_FUN(SetRayTraceAccumulateEnabled)>(

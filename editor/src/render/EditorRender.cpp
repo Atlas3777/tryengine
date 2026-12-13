@@ -14,6 +14,7 @@
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/PresentPass.hpp"
 #include "engine/graphics/RayTracePass.hpp"
+#include "engine/graphics/RenderFeatures.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/SkyPass.hpp"
 #include "engine/graphics/SsaoPass.hpp"
@@ -221,7 +222,11 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
         render_settings.ssao = (*look_res)->ssao != 0;
         render_settings.ssao_radius = (*look_res)->ssao_radius;
         render_settings.ssao_intensity = (*look_res)->ssao_intensity;
-        render_settings.csm = (*look_res)->csm != 0;
+        // Без ray query у материала нет трассированной тени: на такой машине карта — не
+        // выбор пользователя, а единственный путь, поэтому авторский луч становится картой.
+        const auto* features = engine.TryGet<tryengine::graphics::RenderFeatures>();
+        const bool can_trace = features != nullptr && features->ray_tracing;
+        render_settings.csm = (*look_res)->csm != 0 || !can_trace;
         render_settings.csm_distance = (*look_res)->shadow_distance;
         render_settings.bloom = (*look_res)->bloom != 0;
         render_settings.bloom_intensity = (*look_res)->bloom_intensity;

@@ -417,6 +417,20 @@ def DrawMainMenu() {
             if (menu_label(VIEW_RAY_SAMPLES_64, (text = "Ray tracing: 64 rays", selected = rays == 64))) {
                 SetRayTraceSamples(64)
             }
+            separator(VIEW_SHADOWS_SEP)
+            // Sun shadows are scene look, not a view mode: the scene owns the switch
+            // (`SceneSettings.csm`) and the menu writes it back, so the viewport shows what
+            // the game would. A device without the ray query has one shadow path only, so
+            // there the traced item is greyed out and the maps are already the default.
+            let sun_cascaded = SunShadowsCascaded()
+            if (menu_label(VIEW_SUN_SHADOWS_RT, (text = "Sun shadows: ray traced", selected = !sun_cascaded,
+                                                enabled = RayTracingAvailable()))) {
+                SetSunShadowsCascaded(false)
+            }
+            if (menu_label(VIEW_SUN_SHADOWS_CSM, (text = "Sun shadows: cascaded maps",
+                                                 selected = sun_cascaded))) {
+                SetSunShadowsCascaded(true)
+            }
             separator(VIEW_UPSCALER_SEP)
             // Апскейл — режим кадра, а не свойство объекта: пункты называют пару «модель +
             // качество», потому что разрешение рендера задаёт именно качество. Без DLSS на

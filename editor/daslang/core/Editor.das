@@ -100,6 +100,57 @@ def private OnSceneUnloaded() {
     }
 }
 
+//! Where the scene's sun shadows come from: `true` for cascaded maps, `false` for a ray query
+//! against the TLAS. The first entity carrying `SceneSettings` owns the switch — the same rule
+//! `GetSceneSettings` follows — and a device without the ray query has maps only, so that is
+//! what the menu shows there whatever the component says.
+def public SunShadowsCascaded() : bool {
+    if (!RayTracingAvailable()) {
+        return true
+    }
+    var cascaded = false
+    var found = false
+    query() $(eid : EntityId; look : SceneSettings) {
+        if (found) {
+            return
+        }
+        found = true
+        cascaded = look.csm
+    }
+    return cascaded
+}
+
+//! Writes the switch back to the scene. A scene without the look gets the Settings node now:
+//! the switch has to own a component to be saved, and undo takes the whole creation back.
+def public SetSunShadowsCascaded(cascaded : bool) {
+    var target = INVALID_ENTITY_ID
+    var found = false
+    query() $(eid : EntityId; look : SceneSettings) {
+        if (found) {
+            return
+        }
+        found = true
+        target = eid
+    }
+
+    if (target == INVALID_ENTITY_ID) {
+        target = Spawn()
+        ApplyEntityTransform(target, float3(0.0f, 0.0f, 0.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
+        EcsSet(target, Name(value = "Scene Settings"))
+        var created = SceneSettings()
+        created.csm = cascaded
+        EcsSet(target, created)
+        UndoRedo::RecordCreated(target, "Create scene settings")
+        return
+    }
+
+    UndoRedo::BeginEdit(target)
+    var look = EcsGet(target, type<SceneSettings>)
+    look.csm = cascaded
+    EcsSet(target, look)
+    UndoRedo::EndEdit()
+}
+
 [export]
 def EditorStart(){
     TimeAttach(editor_clock)

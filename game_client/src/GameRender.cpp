@@ -8,6 +8,7 @@
 #include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/PresentPass.hpp"
+#include "engine/graphics/RenderFeatures.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/SkyPass.hpp"
 #include "engine/graphics/SsaoPass.hpp"
@@ -116,7 +117,11 @@ void GameRender::Render(tryengine::core::Engine& engine, tryengine::graphics::Vu
         render_settings.ssao = (*look_res)->ssao != 0;
         render_settings.ssao_radius = (*look_res)->ssao_radius;
         render_settings.ssao_intensity = (*look_res)->ssao_intensity;
-        render_settings.csm = (*look_res)->csm != 0;
+        // The Standard material's traced shadow needs the ray query; without it the map is
+        // the only path, so an authored ray becomes a map instead of no shadow at all.
+        const auto* features = engine.TryGet<tryengine::graphics::RenderFeatures>();
+        const bool can_trace = features != nullptr && features->ray_tracing;
+        render_settings.csm = (*look_res)->csm != 0 || !can_trace;
         render_settings.csm_distance = (*look_res)->shadow_distance;
         render_settings.bloom = (*look_res)->bloom != 0;
         render_settings.bloom_intensity = (*look_res)->bloom_intensity;

@@ -76,7 +76,9 @@ void EditorApp::Init() {
 
     vulkan_device_ = std::make_unique<VulkanDevice>(1280, 720, "tryengine");
     frame_sync_ = std::make_unique<FrameSync>(*vulkan_device_);
-    // vsync выключен: профилировать иначе бессмысленно, fps упирается в частоту монитора.
+    // vsync включён: редактор показывает картинку, и упираться в монитор — нормальное поведение.
+    // Замер идёт в бенчмарке (там свапчейн без vsync), а снять FIFO здесь можно галочкой
+    // VSync в панели Profiler — она пересоздаёт свапчейн на ходу.
     swapchain_ = std::make_unique<VulkanSwapchain>(*vulkan_device_, 1280, 720, /*vsync=*/true);
 
     engine_ = std::make_unique<Engine>();
