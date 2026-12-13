@@ -1337,14 +1337,26 @@ def public ecs_commit() {
     delete data
 }
 
+def public DispatchScripts() {
+    //! Publishes what the code before it queued: attach callbacks, pair/change notifications
+    //! and events. This is the one place reactions run, so the caller decides when; a query or
+    //! a system never publishes on its own.
+    if (g_ecs.in_pass != 0) {
+        panic("ecs: DispatchScripts inside a query pass")
+    }
+    if (g_system_depth != 0) {
+        panic("ecs: DispatchScripts inside a system; call it after the system returns")
+    }
+    ecs_commit()
+    for (f in g_barrier_hooks) {
+        f |> invoke()
+    }
+}
+
 def public ecs_barrier() {
-    //! Commits the queue and runs notification hooks at the outermost pass boundary.
-    //! Inside a system the barrier belongs to RunSystems, not to each query.
+    //! Old name of `DispatchScripts`, kept for explicit flushes in tests and tools.
     if (g_ecs.in_pass == 0 && g_system_depth == 0) {
-        ecs_commit()
-        for (f in g_barrier_hooks) {
-            f |> invoke()
-        }
+        DispatchScripts()
     }
 }
 
@@ -1381,12 +1393,16 @@ def public ecs_query_archetypes(key : uint64; req : array<uint64>; without : arr
 // ---------------------------------------------------------------- pair-aware query
 
 struct public QueryScope {
-    //! Scope guard: ends the query pass and commits the barrier on normal exit and on `return`.
+    //! Scope guard: ends the query pass and applies the structural queue on normal exit and on
+    //! `return`. It does not publish: script reactions run only in `DispatchScripts`.
     active : bool
     def finalize {
         if (active) {
             ecs_end_pass()
-            ecs_barrier()
+            // Inside a system the queue belongs to the system scope: one structure per system.
+            if (g_system_depth == 0) {
+                ecs_commit()
+            }
         }
     }
 }
@@ -2211,18 +2227,6 @@ def DispatchEvent(event : uint64; eid : Entity; evp : void?) {
     }
 }
 
-struct SystemRecord {
-    //! One [system] function: phase, dependencies, declared access and the entry point.
-    name   : string
-    phase  : string
-    after  : string
-    before : string
-    reads  : string
-    writes : string
-    fn     : lambda<() : void>
-}
-
-var g_systems : array<SystemRecord>
 var g_system_depth : int
 
 def public BeginSystem() {
@@ -2237,96 +2241,22 @@ def public EndSystem() {
     }
 }
 
-def public RegisterSystem(name : string; phase : string; after : string; before : string;
-                          reads : string; writes : string; fn : lambda<() : void>) {
-    //! Called from the generated [init] of every [system].
-    for (r in g_systems) {
-        if (r.name == name) {
-            panic("ecs: duplicate system '{name}'")
-        }
-    }
-    g_systems |> push(SystemRecord(name = name, phase = phase, after = after, before = before,
-        reads = reads, writes = writes, fn = fn))
-}
-
-def private SystemNames(spec : string) : array<string> {
-    var res : array<string>
-    for (part in split(spec, ",")) {
-        let name = trim(part)
-        if (!empty(name)) {
-            res |> push(name)
-        }
-    }
-    return <- res
-}
-
-def public RunSystems(phase : string) {
-    //! Runs systems of one phase in phase -> after/before -> declaration order. The phase is a
-    //! label only; cadence is the caller's business.
-    var idxs : array<int>
-    var phaseNames : table<string; bool>
-    for (i in range(length(g_systems))) {
-        if (g_systems[i].phase != phase) continue
-        idxs |> push(i)
-        phaseNames[g_systems[i].name] = true
-    }
-    for (i in idxs) {
-        for (dep in SystemNames(g_systems[i].after)) {
-            if (!key_exists(phaseNames, dep)) {
-                panic("ecs: system '{g_systems[i].name}' waits for unknown system '{dep}' in phase '{phase}'")
-            }
-        }
-        for (dep in SystemNames(g_systems[i].before)) {
-            if (!key_exists(phaseNames, dep)) {
-                panic("ecs: system '{g_systems[i].name}' must run before unknown system '{dep}' in phase '{phase}'")
-            }
-        }
-    }
-    // Predecessors: `after = X` means this depends on X; `before = X` means X depends on this.
-    var deps : table<string; array<string>>
-    for (i in idxs) {
-        for (dep in SystemNames(g_systems[i].after)) {
-            unsafe {
-                deps[g_systems[i].name] |> push(dep)
-            }
-        }
-        for (dep in SystemNames(g_systems[i].before)) {
-            unsafe {
-                deps[dep] |> push(g_systems[i].name)
-            }
-        }
-    }
-    var done : table<string; bool>
-    var count = 0
-    while (count < length(idxs)) {
-        var picked = -1
-        for (i in idxs) {
-            let name = g_systems[i].name
-            if (done?[name] ?? false) continue
-            var ready = true
-            if (key_exists(deps, name)) {
-                for (dep in deps[name]) {
-                    if (!(done?[dep] ?? false)) {
-                        ready = false
-                        break
-                    }
-                }
-            }
-            if (ready) {
-                picked = i
-                break
-            }
-        }
-        if (picked < 0) {
-            panic("ecs: system order cycle in phase '{phase}'")
-        }
-        BeginSystem()
-        g_systems[picked].fn |> invoke()
+//! Scope guard of one system call. The structural queue is applied at the end of the system,
+//! not at each query inside it, so one system sees one consistent structure. Publishing to
+//! scripts is a separate, explicit `DispatchScripts`.
+struct public SystemScope {
+    live : bool = true
+    def finalize {
+        if (!live) return
         EndSystem()
-        ecs_barrier()
-        done[g_systems[picked].name] = true
-        count += 1
+        ecs_commit()
     }
+}
+
+def public BeginSystemScope() : SystemScope {
+    //! Opens a system: `[system]` generates this in the zero-argument overload it adds.
+    BeginSystem()
+    return <- SystemScope()
 }
 
 def public HasHash(eid : Entity; hash : uint64) : bool {

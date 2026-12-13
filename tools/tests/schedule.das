@@ -51,6 +51,13 @@ struct Alarm {
     }
 }
 
+// One fixed tick, then the publish step the player loop also does after physics: a timer
+// enqueues its event, `DispatchScripts` delivers it.
+def private TickAndDispatch(dt : float) {
+    Schedule::Tick(dt)
+    Ecs::DispatchScripts()
+}
+
 [export]
 def main() : int {
     Ecs::ecs_reset()
@@ -60,45 +67,45 @@ def main() : int {
 
     // A typed one-shot fires its event at the deadline and leaves nothing behind.
     let oneShot = Schedule::After(owner, 0.5f, type<OneShot>)
-    Schedule::Tick(0.25f)
+    TickAndDispatch(0.25f)
     Check(alarm.ones == 0, "a one-shot does not fire before its deadline")
-    Schedule::Tick(0.25f)
+    TickAndDispatch(0.25f)
     Check(alarm.ones == 1, "a one-shot fires its event at the deadline")
     Check(!Ecs::IsAlive(oneShot), "a one-shot timer entity is destroyed when it fires")
 
     // A repeating timer fires at every interval until cancelled.
     let repeater = Schedule::Every(owner, 0.5f, type<Repeat>)
-    Schedule::Tick(0.25f)
-    Schedule::Tick(0.25f)
-    Schedule::Tick(0.25f)
-    Schedule::Tick(0.25f)
+    TickAndDispatch(0.25f)
+    TickAndDispatch(0.25f)
+    TickAndDispatch(0.25f)
+    TickAndDispatch(0.25f)
     Check(alarm.repeats == 2, "a repeating timer fires every interval")
     Schedule::Cancel(owner, type<Repeat>)
     Check(!Ecs::IsAlive(repeater), "cancel destroys the timer entity")
-    Schedule::Tick(0.25f)
-    Schedule::Tick(0.25f)
+    TickAndDispatch(0.25f)
+    TickAndDispatch(0.25f)
     Check(alarm.repeats == 2, "a cancelled timer stays silent")
 
     // Different event types are independent timers on one entity.
     Schedule::After(owner, 0.5f, type<OneShot>)
     Schedule::After(owner, 0.5f, type<Other>)
-    Schedule::Tick(0.25f)
-    Schedule::Tick(0.25f)
+    TickAndDispatch(0.25f)
+    TickAndDispatch(0.25f)
     Check(alarm.ones == 2 && alarm.others == 1, "one entity runs several typed timers")
 
     // CancelAll stops both kinds of timer.
     Schedule::Every(owner, 0.5f, type<Repeat>)
     Schedule::After(owner, 0.5f, type<Other>)
     Schedule::CancelAll(owner)
-    Schedule::Tick(0.25f)
-    Schedule::Tick(0.25f)
+    TickAndDispatch(0.25f)
+    TickAndDispatch(0.25f)
     Check(alarm.repeats == 2 && alarm.others == 1, "CancelAll stops every timer")
 
     // Value tweens: float, int and float3 share one API and run themselves.
     Tween(owner, 0.0f, 90.0f, 1.0f, Schedule::kTweenLinear, 0)
     Tween(owner, float2(0.0f, 0.0f), float2(10.0f, 20.0f), 1.0f, Schedule::kTweenLinear, 1)
     Tween(owner, float3(0.0f, 0.0f, 0.0f), float3(10.0f, 0.0f, 0.0f), 1.0f, Schedule::kTweenLinear, 2)
-    Schedule::Tick(0.5f)
+    TickAndDispatch(0.5f)
     let tf = Schedule::FindTween(owner, 0)
     let ti = Schedule::FindTween(owner, 1)
     let tv = Schedule::FindTween(owner, 2)
@@ -112,7 +119,7 @@ def main() : int {
     Check(i.value.x > 4.9f && i.value.x < 5.1f && i.value.y > 9.9f && i.value.y < 10.1f, "a float2 tween reaches its midpoint")
     Check(v.value.x > 4.9f && v.value.x < 5.1f, "a float3 tween reaches its midpoint")
 
-    Schedule::Tick(0.5f)
+    TickAndDispatch(0.5f)
     EcsTryGet(tf, type<TweenFloat>, f)
     EcsTryGet(ti, type<TweenFloat2>, i)
     EcsTryGet(tv, type<TweenFloat3>, v)

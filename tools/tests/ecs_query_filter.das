@@ -46,13 +46,13 @@ struct Marked {
 var g_tag_rows = 0
 var g_two_rows = 0
 
-[system(phase = "filter_test")]
+[system]
 def TypedFilter(eid : Ecs::EntityId; p : Pos) {
     REQUIRE_NOT(Tag)
     g_tag_rows += 1
 }
 
-[system(phase = "filter_test")]
+[system]
 def TypedFilterTwo(eid : Ecs::EntityId; p : Pos) {
     REQUIRE_NOT(Tag, Slow)
     g_two_rows += 1
@@ -172,7 +172,8 @@ def main() : int {
     // The typed-argument form declares the same filter on the system body.
     g_tag_rows = 0
     g_two_rows = 0
-    Ecs::RunSystems("filter_test")
+    TypedFilter()
+    TypedFilterTwo()
     if (g_tag_rows != 4) return Fail("typed system REQUIRE_NOT(Tag) rows {g_tag_rows}")
     if (g_two_rows != 3) return Fail("typed system REQUIRE_NOT(Tag, Slow) rows {g_two_rows}")
 

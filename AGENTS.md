@@ -383,9 +383,11 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   - `[Relationship]` — flecs-подобная пара `(Rel, target)`; встроенные `ChildOf` (иерархия:
     `ParentOf/ChildrenOf/AddChild/MoveChild/ChildIndexIn/DepthOf/ForEachDescendant`), `IsA`,
     `Prefab`. Иерархия — это связь, а не компонент `Relationship`.
-  - Системы: `[system(phase=..., reads=..., writes=...)] def F(eid : EntityId; h : Health;
-    g : Guard)` — аргументы и есть запрос (компоненты, скрипты по маркеру, один `Pair`);
-    фаза обязательна, `RunSystems(phase)` вызывает её явно. `query()` — то же самое в теле функции;
+  - Системы: `[system] def F(eid : EntityId; h : Health; g : Guard)` — аргументы и есть
+    запрос (компоненты, скрипты по маркеру, один `Pair`). Макрос добавляет нуль-аргументную
+    перегрузку с тем же именем, и её вызывают явно: `Body::ControlBody()`. Ни фаз, ни
+    реестра, ни `after`/`before`: порядок — порядок строк вызывающего, каденция — цикл, в
+    который вызов попал. `query()` — то же самое в теле функции;
     `return` внутри тела — «пропустить строку», не выход из функции. `REQUIRE_NOT(A, B)`
     в начале тела `query()`/автовыведенной системы исключает сущности с этими
     компонентами — это терм архетипа, а не проверка на каждую строку.
@@ -456,7 +458,9 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   (редактор) применяет готовый шаблон из `AssetCache`
   (не читает диск и не ждёт), `Scene::SaveSceneAsync` пишет `WriteTemplateRoots` всех
   корней, `UnloadActiveScene` делает `ecs_reset`. Активная сцена держит refcount'ы
-  мешей/материалов, которые собрал reader.
+  мешей/материалов, которые собрал reader. Загрузка заканчивается
+  `Ecs::DispatchScripts()` внутри `LoadById`: скрипты сцены стартуют (`[on_attach]`) до
+  возврата из `Load`, вызывающему диспатчить не нужно.
 
 - Игровой UI: `tryengine/ui/Ui` (`engine_source/daslang/ui/Ui.das` + `UiTypes.das`) и нативный
   `tryUi` (`engine_source/graphics/src/Module_Ui.cpp`). Дерево retained: живёт между кадрами в
@@ -482,12 +486,14 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   один boot-запрос бандла `game`; callback применяет `Scene::Load("new_scene.scene")` и
   зовёт `ScreenHud::Show()`. Сцен не переключаем: меню и `RequestScene` удалены.
   `GameUpdate` начинается с `UpdateSession`: загрузчик, клавиша паузы и мышь живут в
-  `Game.das`, выше цикла. Если `CanRun()`, кадр идёт так: `RunSystems("input")` раз в
+  `Game.das`, выше цикла. Если `CanRun()`, кадр идёт так: `Player::ReadPlayerInput()` раз в
   кадр, fixed-цикл `Physics::BeginFixedFrame`/`NextFixedStep`/`EndFixedFrame` с
-  `RunSystems("fixed")` и `Physics::Step()` на каждом тике, затем `RunSystems("present")`.
+  `Body::ControlBody()` и `Physics::Step()` на каждом тике, затем
+  `Player::UpdatePlayerCamera()`.
   Тик кончается `UpdateWorldTransforms` (см. «Интерполяция рендера»), затем
   `UpdateRenderTransforms(Physics::FixedAlpha())` и **последним** `GameUiFrame`: UI —
-  представление, он читает уже готовый кадр. Барьер после UI доставит события экранов следующему fixed-тику.
+  представление, он читает уже готовый кадр. `Ecs::DispatchScripts()` в конце `GameUiFrame`
+  доставит события экранов следующему fixed-тику.
   `UpdateSession` — временное место для контролов, пока у игры нет отдельной точки ввода.
 - `EngineUpdate` — сервисный тик хоста, а не player loop: `TimeTick` и `tick_async_tasks`,
   без ECS, физики, UI и прохода поз. Он нужен и редактору в Edit, и экрану загрузки,
@@ -556,9 +562,9 @@ transform pass, префабы, сцены, undo). Гейт компиляции
   одним `LoaderRequest` грузит единственный бандл `game`; `OnWorldLoaded` применяет сцену
   и показывает HUD. У игры нет ни флага готовности, ни запроса сцены: «загружаемся» — это
   `Loader::IsActive()`. `GameUpdate` сначала зовёт `UpdateSession`, затем при `CanRun`
-  запускает `RunSystems("input")` (`ReadPlayerInput`: клавиатура/мышь -> `BodyInput`/
-  `CameraInput`) раз в кадр, fixed-цикл `RunSystems("fixed")` (`ControlBody`: `BodyInput` ->
-  Jolt) с `Physics::Step()` на каждом тике и `RunSystems("present")` (`UpdatePlayerCamera`:
+  запускает `Player::ReadPlayerInput` (клавиатура/мышь -> `ActionState` -> `BodyInput`/
+  `CameraInput`) раз в кадр, fixed-цикл с `Body::ControlBody` (`BodyInput` ->
+  Jolt) и `Physics::Step()` на каждом тике, затем `Player::UpdatePlayerCamera` (
   тело и pitch -> камера, каждый кадр). Потом один
   `UpdateWorldTransforms` и последним `GameUiFrame`. Пауза и экран над HUD fixed-цикл не
   запускают, но UI объявляется всегда. Камера не держит dirty-флаг: запись того же значения

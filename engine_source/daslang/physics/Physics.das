@@ -361,7 +361,7 @@ def Reset() {
 }
 
 //! One simulation step of `kFixedStep`. The game calls it from the fixed loop after
-//! `RunSystems("fixed")`, once per tick yielded by `NextFixedStep`. The pass reconciles ECS
+//! `ControlBody()`, once per tick yielded by `NextFixedStep`. The pass reconciles ECS
 //! components into bodies and characters, pushes entity poses into static/kinematic bodies
 //! and characters, advances Jolt by exactly one step, then copies the resulting poses back
 //! into Transform.

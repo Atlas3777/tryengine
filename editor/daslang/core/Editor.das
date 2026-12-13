@@ -212,4 +212,8 @@ def EditorUpdate(){
         UpdateWorldTransforms()
         UpdateRenderTransforms(1.0f)
     }
+    // Edit mode has no player loop, so the editor is the one that publishes: panel and scene
+    // actions reach scripts here, at the end of the frame. Play already published inside
+    // GameUpdate; an empty queue makes this call a no-op.
+    Ecs::DispatchScripts()
 }

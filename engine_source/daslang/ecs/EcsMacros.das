@@ -1946,44 +1946,32 @@ def private StripRequireNot(var body : ExprBlock?; var without : array<Structure
 class SystemMacro : AstFunctionAnnotation {
     def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
         let name = string(func.name)
-        let readsArg = find_arg(args, "reads")
-        let writesArg = find_arg(args, "writes")
-        let reads = readsArg is tString ? string(readsArg as tString) : ""
-        let writes = writesArg is tString ? string(writesArg as tString) : ""
-        for (spec in [reads, writes]) {
-            if (empty(spec)) continue
-            for (part in split(spec, ",")) {
-                var compSt <- compiling_program() |> find_unique_structure(part)
-                if (compSt == null) {
-                    errors := "ecs: [system] '{func.name}' refers to unknown component '{part}'"
-                    return false
-                }
-            }
-        }
-        let phaseArg = find_arg(args, "phase")
-        if (!(phaseArg is tString)) {
-            errors := "ecs: [system] '{func.name}' needs an explicit phase (string)"
+        for (arg in args) {
+            errors := "ecs: [system] takes no arguments, got '{arg.name}'"
             return false
         }
-        let phase = string(phaseArg as tString)
-        let afterArg = find_arg(args, "after")
-        let after = afterArg is tString ? string(afterArg as tString) : ""
-        let beforeArg = find_arg(args, "before")
-        let before = beforeArg is tString ? string(beforeArg as tString) : ""
         let mod = compiling_module()
-        if (!AddAccessStringFunction(mod, func.at, "{name}Reads", reads, errors)) return false
-        if (!AddAccessStringFunction(mod, func.at, "{name}Writes", writes, errors)) return false
-
         if (empty(func.arguments)) {
-            var fnReg = qmacro_function("__ecs_reg_system_{name}") $() : void {
-                Ecs::RegisterSystem($v(name), $v(phase), $v(after), $v(before), $v(reads), $v(writes), @() {
-                    $c(name)()
-                })
+            // The body runs as written; the guard only moves the barrier to the end of the
+            // call, so a query inside it does not commit and dispatch on its own.
+            if (!(func.body is ExprBlock)) {
+                return true
             }
-            fnReg.flags.generated = true
-            fnReg.flags.init = true
-            fnReg.body |> force_at(func.at)
-            return AddGenerated(mod, fnReg, errors)
+            var body : array<ExpressionPtr>
+            var guardBlk : ExpressionPtr = qmacro_block() {
+                var inscope sys_scope <- Ecs::BeginSystemScope()
+            }
+            var guard = guardBlk as ExprBlock
+            for (i in range(length(guard.list))) {
+                body |> push(guard.list[i])
+            }
+            body |> push(func.body)
+            var wrapped : ExpressionPtr = qmacro_block() {
+                $b(body)
+            }
+            wrapped |> force_at(func.at)
+            func.body = wrapped
+            return true
         }
 
         // Typed system arguments are an implicit query. The original function stays the body;
@@ -2156,22 +2144,15 @@ class SystemMacro : AstFunctionAnnotation {
             }
         }
         push_query_block(all, loopBlk)
-        var fnWrapper = qmacro_function("__ecs_sys_{name}") $() : void {
+        // The zero-argument overload is the call site: `ControlBody()` runs the query and
+        // closes the system, and the player loop decides where that happens.
+        var fnWrapper = qmacro_function(name) $() : void {
+            var inscope sys_scope <- Ecs::BeginSystemScope()
             $b(all)
         }
         fnWrapper.flags.generated = true
         fnWrapper.body |> force_at(func.at)
-        if (!AddGenerated(mod, fnWrapper, errors)) return false
-
-        var fnReg = qmacro_function("__ecs_reg_system_{name}") $() : void {
-            Ecs::RegisterSystem($v(name), $v(phase), $v(after), $v(before), $v(reads), $v(writes), @() {
-                $c("__ecs_sys_{name}")()
-            })
-        }
-        fnReg.flags.generated = true
-        fnReg.flags.init = true
-        fnReg.body |> force_at(func.at)
-        return AddGenerated(mod, fnReg, errors)
+        return AddGenerated(mod, fnWrapper, errors)
     }
 }
 

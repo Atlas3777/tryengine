@@ -164,17 +164,17 @@ struct ChangeWatcher {
     }
 }
 
-[system(phase = "order_test")]
+[system]
 def OrderSysA() {
     g_system_order |> push("A")
 }
 
-[system(phase = "order_test", after = "OrderSysA")]
+[system]
 def OrderSysB() {
     g_system_order |> push("B")
 }
 
-[system(phase = "order_test", before = "OrderSysA")]
+[system]
 def OrderSysC() {
     g_system_order |> push("C")
 }
@@ -182,7 +182,7 @@ def OrderSysC() {
 [Script]
 struct AutoScript {}
 
-[system(phase = "barrier_test")]
+[system]
 def BarrierSystem() {
     query() $(eid : Ecs::Entity; h : Health) {
         if (eid == g_barrier_eid) {
@@ -196,7 +196,7 @@ def BarrierSystem() {
     }
 }
 
-[system(phase = "auto_test", reads = "Health", writes = "Health")]
+[system]
 def AutoSystem(eid : Ecs::Entity; var h : Health; g : AutoScript; p : ChildOf__Pair) {
     g_auto_rows += 1
     if (g.entity.eid != eid) {
@@ -206,7 +206,7 @@ def AutoSystem(eid : Ecs::Entity; var h : Health; g : AutoScript; p : ChildOf__P
     h.hp := h.hp + 1
 }
 
-[system(phase = "update", reads = "Transform", writes = "Health")]
+[system]
 def Sense() {
     // System body would call query() $(eid : Entity; t : Transform; h : Health) { ... }.
 }
@@ -657,8 +657,10 @@ def main() : int {
         return 1
     }
 
-    // ---- system order: phase -> after/before -> declaration ----
-    Ecs::RunSystems("order_test")
+    // ---- systems run in the order the caller writes, there is no registry ----
+    OrderSysC()
+    OrderSysA()
+    OrderSysB()
     if (length(g_system_order) != 3 || g_system_order[0] != "C" || g_system_order[1] != "A"
         || g_system_order[2] != "B") {
         print("FAIL: system order {g_system_order}\n")
@@ -741,7 +743,7 @@ def main() : int {
         Ecs::ecs_add_any(barrierEid, type<Health>, addr(bh))
     }
     g_barrier_eid = barrierEid
-    Ecs::RunSystems("barrier_test")
+    BarrierSystem()
     if (g_barrier_seen != 1 || Ecs::IsAlive(barrierEid)) {
         print("FAIL: per-system barrier seen={g_barrier_seen} alive={Ecs::IsAlive(barrierEid)}\n")
         return 1
@@ -758,7 +760,9 @@ def main() : int {
     }
     AddChild(autoParent, autoEid)
     g_change_calls = 0
-    Ecs::RunSystems("auto_test")
+    AutoSystem()
+    // The system applies its structure on exit; publishing is the caller's explicit step.
+    Ecs::DispatchScripts()
     if (g_auto_rows != 1 || g_auto_pair != autoParent) {
         print("FAIL: auto system rows {g_auto_rows} pair {g_auto_pair}\n")
         return 1
@@ -808,7 +812,6 @@ def main() : int {
     }
 
     print("fields={DoorFields()} reads={DoorReads()} writes={DoorWrites()}\n")
-    print("sys reads={SenseReads()} writes={SenseWrites()}\n")
 
     var openComp : Door__open
     unsafe {

@@ -284,6 +284,10 @@ def public LoadById(id : uint64) : bool {
         return false
     }
 
+    // A loaded scene is live, not half-loaded: its scripts start here, inside the scene
+    // boundary, before anyone gets a chance to run a frame over entities that are attached
+    // but not started. The caller does not dispatch; loading a document is the dispatch.
+    Ecs::DispatchScripts()
     NotifySceneLoaded(scene_context.scene_name, scene_context.scene_path, false)
     return true
 }

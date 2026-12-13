@@ -958,7 +958,7 @@ struct ThreatDetected {
     distance : float  = 0.0
 }
 
-[system(phase = .update)]
+[system]
 def SenseThreats(eid : Entity; t : Transform) {
     let d = NearestEnemy(t.position)
     if (d.distance < 6.0) {
@@ -1035,13 +1035,14 @@ struct Door {
   порядку, а не по порядку `[init]`.
 * Системы скрипты по умолчанию **не** обходят: система — это запрос по компонентам.
   Если системе нужен скрипт, она берёт `ScriptsOn(eid)`.
-* Порядок систем: фаза → `after`/`before` → объявление; реализован `RunSystems(phase)`.
-  Фаза у системы обязательна, дефолта нет. Запрос системы идёт по архетипам/колонкам
-  (кеш-локальность), а не в порядке attach; attach order — только для колбэков, где важна
-  семантика.
-* Барьер: структурная очередь → pair-колбэки → change-колбэки → события. `FlushEvents()`
-  вызывается в конце барьера; событие из обработчика ждёт следующий барьер. Колбэки
-  выполняются в pass; их структурные изменения уходят на следующий барьер, без каскада.
+* Порядок систем — порядок вызовов у вызывающего: реестра и фаз нет, и `[system]` не
+  регистрирует ничего. Запрос системы идёт по архетипам/колонкам (кеш-локальность), а не в
+  порядке attach; attach order — только для колбэков, где важна семантика.
+* Публикация: `DispatchScripts()` → структурная очередь → attach → pair-колбэки →
+  change-колбэки → события. `FlushEvents()` идёт последним; событие из обработчика ждёт
+  следующий `DispatchScripts`. Колбэки выполняются в pass; их структурные изменения уходят
+  в следующую публикацию, без каскада. Ни `query()`, ни система публикацию не запускают:
+  применяют очередь (`ecs_commit`) и всё.
 
 Реализовано: `ScriptsOn`/attach order, `[on_pair]`, `[on_change]` (POD, coalescing,
 `memcmp`-отсев одинаковых записей), и `Attach` добавляет missing `uses`-компоненты
@@ -1147,14 +1148,14 @@ reload, лямбда нет.
 wrapper. Аннотация задаёт фазу, `after`/`before` и декларацию доступа.
 
 ```das
-[system(phase = "update", reads = "Transform,ChildOf")]
+[system]
 def FollowParents() {
     query() $(eid : Entity; t : Transform; childOf : Pair(type<ChildOf>)) {
         // t.position := ParentPosition(childOf.target)
     }
 }
 
-[system(phase = "update")]
+[system]
 def InputInteract() {
     if (!clicked()) { return }
     let hit = Raycast(mouse_ray())
@@ -1164,22 +1165,18 @@ def InputInteract() {
 }
 ```
 
-* `[system(phase = "...", after = "A,B", before = "C", reads = "...", writes = "...")]`;
-  имя для `after`/`before` — имя функции. `phase` обязателен: без него компилятор выдаёт
-  ошибку, потому что каденцию выбирает вызывающий.
-* `RunSystems(phase)` — порядок `фаза → after/before → объявление`. Канонического
-  `RunFrameSystems()` нет: кадровый порядок — политика игры, а не ECS.
-* `after`/`before` разрешаются только внутри одной фазы; неизвестное имя или цикл — паника.
-* Декларация `reads`/`writes` валидируется и генерирует строки `<System>Reads/Writes`;
-  hashes и планировщик по ним — следующий шаг.
-* Аргументы-запрос теперь **автовыводятся**: макрос генерирует no-arg wrapper, строит query
-  по аргументам и вызывает исходную функцию на каждую строку. Компоненты передаются
+* `[system]` без аргументов. Макрос добавляет **нуль-аргументную перегрузку с тем же
+  именем**: `def ControlBody()`, и её вызывает уже сам код игры. Фаз, `after`/`before`,
+  `reads`/`writes` и реестра нет: каденция — цикл, в который попал вызов, порядок — порядок
+  строк.
+* Аргументы-запрос **автовыводятся**: перегрузка строит query по аргументам и вызывает
+  исходную функцию на каждую строку. Компоненты передаются
   ссылками, `var`-параметр пишет напрямую; `eid` — entity; `g : Guard` — фильтр по маркеру
   скрипта; `p : ChildOf__Pair` — пара (сгенерированный тип отношения, у него `target` и
   `value`). Пример:
 
 ```das
-[system(phase = "update", reads = "Transform,Health", writes = "Health")]
+[system]
 def GuardPatrol(eid : Entity; var t : Transform; var h : Health; g : Guard; p : ChildOf__Pair) {
     // t и h — ссылки на колонки, p.target/p.value — пара
 }
@@ -1202,23 +1199,26 @@ query() $(eid : EntityId; physicsBody : PhysicsBody) {
 }
 ```
 
-* Один **общий барьер на систему**: `RunSystems` делает `BeginSystem/EndSystem` и
-  `ecs_barrier()` после; `query()` внутри системы не коммитит каждый раз. Структурные
-  изменения видны следующему query только после конца системы.
+* Один **общий барьер на систему**: сгенерированная перегрузка ставит `BeginSystemScope`,
+  и `ecs_barrier()` выполняется на выходе из неё; `query()` внутри системы не коммитит
+  каждый раз. Структурные изменения видны следующему query только после конца системы.
 * `return` внутри `query()`/тела системы закрывает pass и барьер через scope guard;
   ранний `return` в автовыведенной системе завершает только текущую строку.
 * Система, которой нужны два запроса, join или фильтр по значению, — no-arg функция с
   явным `query()` внутри (escape hatch).
 
-### 6.2 Фазы и барьеры
+### 6.2 Каденция и барьеры
 
-* Фазы — метки для `RunSystems`, а не каденция. Игра сама зовёт `input` раз в кадр,
-  `fixed` в цикле фиксированного шага и `present` раз в кадр. Шаг и аккумулятор живут в
+* Каденция — дело вызывающего: игра зовёт `ReadPlayerInput()` раз в кадр, `ControlBody()` в
+  цикле фиксированного шага и `UpdatePlayerCamera()` раз в кадр. Шаг и аккумулятор живут в
   `Physics.das`: `Physics::BeginFixedFrame` берёт дельту физического клока,
   `NextFixedStep` выдаёт тики, `Physics::Step()` двигает Jolt на `kFixedStep`. Отдельного
   таймера в `GameTime` нет.
-* Барьер в конце каждой системы: применить структурные команды, доставить события.
-  Следующая система видит созданное; итератор текущей не инвалидируется.
+* В конце системы применяются структурные команды, публикации нет. Следующая система
+  видит созданное; итератор текущей не инвалидируется. Реакции доставляет отдельный
+  `DispatchScripts()` там, где его позвал вызывающий (в игре — после `Physics::Step()` и
+  после UI). Загрузка документа — исключение: `Scene::Load*` публикует сама, потому что
+  сцена без запущенных скриптов не загружена.
 * `query()` сам делает `ecs_begin_pass()` / `ecs_end_pass()` / `ecs_barrier()`; внутри
   pass `add`/`remove`/`Destroy`/`AddPair`/`RemovePair` не выполняются сразу, а кладутся в
   `pending` и применяются в порядке вызовов на внешнем барьере. Вложенный `query()` оставляет
@@ -1430,7 +1430,7 @@ struct Weapon {
 // ---------------------------------------------------------------- systems
 
 // Один луч на кадр, адресное событие попавшей сущности.
-[system(phase = .update)]
+[system]
 def InputInteract() {
     if (!clicked()) { return }
     let hit = Raycast(mouse_ray())
@@ -1440,7 +1440,7 @@ def InputInteract() {
 }
 
 // Сенсор: аргументы функции — запрос; никакой обёртки-вызова.
-[system(phase = .update, reads = "Transform")]
+[system]
 def FollowParents() {
     query() $(eid : Entity; t : Transform; childOf : Pair(type<ChildOf>)) {
         // t.position := ParentPosition(childOf.target)
@@ -1796,10 +1796,10 @@ OK gen 0x1 -> 0x2
 | `[Relationship]` | пары `(R, target)`: `AddPair`/`RemovePair`/`HasPair`/`TargetOf`/`TargetsOf`/`GetPair`; `ForEach{R}`/`ForEach{R}Any`/`ForEachPairTo`; черты `exclusive`/`symmetric`/`transitive`/`reflexive`/`acyclic` и `on_delete_target` |
 | `uses` при attach | `Ensure<Component>` добавляет отсутствующие shared-компоненты с дефолтом; существующие значения сохраняются |
 | `Attach` скрипта | поля-компоненты добавляются только если их нет; значения из префаба не перезаписываются |
-| события | один глобальный FIFO; `FlushEvents()` доставляет в общем порядке, события из обработчиков — на следующий flush; барьер вызывает flush сам |
-| системы | `[system(phase = "...")]` регистрирует фазу/after/before/access; `RunSystems(phase)`; typed args автоматически становятся query |
+| события | один глобальный FIFO; `FlushEvents()` доставляет в общем порядке, события из обработчиков — на следующий flush; flush запускает только `DispatchScripts()` |
+| системы | `[system]` добавляет нуль-аргументную перегрузку с тем же именем; typed args автоматически становятся query; порядок — порядок вызовов |
 | аргументы системы | `eid`, компоненты (ref), `g : Guard` (маркер), `p : ChildOf__Pair`; `var` пишет в колонку |
-| барьер системы | `BeginSystem/EndSystem` + один `ecs_barrier` после системы; `query()` внутри не коммитит |
+| система | `BeginSystemScope` применяет очередь на выходе; `query()` внутри не коммитит; публикация — отдельный `DispatchScripts()` |
 | `return` в query | `QueryScope`/`ComponentWatch` финализируют pass, барьер и old-value проверку; ранний return не протекает |
 | компоненты в query | ссылки на колонки (`ecs_view`), old-value копия только для компонентов с `[on_change]` |
 | deferred structural changes | `ecs_begin_pass`/`ecs_end_pass`/`ecs_barrier`; `add`/`remove`/`Destroy`/`AddPair`/`RemovePair` внутри pass кладутся в очередь и применяются на барьере; вложенные запросы оставляют очередь внешнему |
