@@ -10,6 +10,7 @@
 #include "engine/core/Profiler.hpp"
 #include "engine/core/ScriptSystem.hpp"
 #include "engine/graphics/BlitPass.hpp"
+#include "engine/graphics/CsmPass.hpp"
 #include "engine/graphics/DeferredGpuDelete.hpp"
 #include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
@@ -42,6 +43,9 @@ OffscreenRender::OffscreenRender(RenderGraph& render_graph, FrameSync& frame_syn
     // Правка порядка в одном месте без другого развалит композит: `UiPass` обязан быть
     // последним писателем `ForwardColor`, `BlitPass` — читателем.
     rg_.AddNode<TlasPass>(kMainScope);
+    // The sun's cascades go before anything that shades: the material compares against them
+    // and the shadow map must be final by then.
+    rg_.AddNode<CsmPass>(kMainScope);
     // Depth and world normals are final before anything is shaded: SSAO needs the
     // pair, and the opaque pass only shades the pixels this pass already owns.
     rg_.AddNode<DepthPrepass>(kMainScope);
@@ -115,6 +119,8 @@ void OffscreenRender::Render(Engine& engine, VulkanDevice& device) {
         render_settings.ssao = (*look_res)->ssao != 0;
         render_settings.ssao_radius = (*look_res)->ssao_radius;
         render_settings.ssao_intensity = (*look_res)->ssao_intensity;
+        render_settings.csm = (*look_res)->csm != 0;
+        render_settings.csm_distance = (*look_res)->shadow_distance;
     }
     if (render_settings.version != last_settings_version_) {
         last_settings_version_ = render_settings.version;

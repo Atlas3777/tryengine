@@ -320,6 +320,10 @@ struct RGColorAttachment {
 
 struct RGDepthStencilAttachment {
     RGResourceHandle handle;
+    //! Attachment view when it is not the resource's own view: one layer of an array texture,
+    //! which a pass fills one slice at a time. The layout transition still covers the whole
+    //! image, so the slices share the barrier.
+    VkImageView view = VK_NULL_HANDLE;
     VkAttachmentLoadOp depth_load_op = VK_ATTACHMENT_LOAD_OP_CLEAR;
     VkAttachmentStoreOp depth_store_op = VK_ATTACHMENT_STORE_OP_STORE;
     VkClearValue clear_value = {.depthStencil = {1.0f, 0}};
@@ -341,6 +345,10 @@ public:
     void BeginRendering(eastl::span<const RGColorAttachment> color_attachments,
                         const RGDepthStencilAttachment* depth_attachment = nullptr, VkRect2D render_area = {},
                         uint32_t layer_count = 1);
+    //! View of one layer of an array texture, for a pass that writes the layers one pass at a
+    //! time. Vulkan cannot pick the attachment layer from a uniform, so a depth array is
+    //! filled with one render pass per slice. Returns null for a single-layer texture.
+    [[nodiscard]] VkImageView GetLayerImageView(RGResourceHandle h, uint32_t layer) const;
     void EndRendering();
     [[nodiscard]] TransientAllocation AllocateTransient(const void* data, VkDeviceSize size,
                                                         VkDeviceSize alignment = 256) const;
@@ -419,6 +427,9 @@ struct RGVirtualResource {
     RGBufferDesc buffer_desc;
     VkImage physical_image = VK_NULL_HANDLE;
     VkImageView physical_image_view = VK_NULL_HANDLE;
+    //! Attachment views of the slices of an array texture; owned by the pool, borrowed here
+    //! for the lifetime of this graph generation.
+    eastl::vector<VkImageView> physical_layer_views;
     VmaAllocation image_allocation = VK_NULL_HANDLE;
     VkBuffer physical_buffer = VK_NULL_HANDLE;
     VmaAllocation buffer_allocation = VK_NULL_HANDLE;
@@ -453,6 +464,10 @@ public:
     struct PooledTexture {
         VkImage image = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
+        //! One 2D view per array layer, empty for a single-layer texture. `view` is the whole
+        //! array (2D_ARRAY) and stays the handle a shader samples; these are the attachment
+        //! views of a pass that fills the slices one at a time.
+        eastl::vector<VkImageView> layer_views;
         VmaAllocation allocation = VK_NULL_HANDLE;
         RGTextureDesc desc;
         bool in_use = false;
@@ -582,6 +597,7 @@ public:
 
     VkImage GetPhysicalImage(RGResourceHandle h) const;
     VkImageView GetPhysicalImageView(RGResourceHandle h) const;
+    VkImageView GetPhysicalLayerImageView(RGResourceHandle h, uint32_t layer) const;
     VkBuffer GetPhysicalBuffer(RGResourceHandle h) const;
     [[nodiscard]] uint32_t ResolveHandleIndex(uint32_t index) const;
     [[nodiscard]] RGResourceHandle ResolveHandle(RGResourceHandle h) const;

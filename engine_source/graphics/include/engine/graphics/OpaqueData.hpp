@@ -64,12 +64,18 @@ struct alignas(16) FragmentDataGPU {
     //! Resolution of the render target in pixels. Screen-space effects of the material
     //! (ambient occlusion) address their textures by normalized screen coordinates.
     das::float2 screen_size;
+    //! Padding that keeps `shadow` at the offset Slang gives it: `ShadowDataGPU` is 16-byte
+    //! aligned here, and without these two floats the compiler would insert the gap anyway.
     float _tail[2] = {0.0f, 0.0f};
+    //! Cascades of the sun's shadow map, filled by `OpaquePass` from what `CsmPass` fitted
+    //! this frame. Zero `count` is the "no cascaded shadows" path of the material.
+    ShadowDataGPU shadow;
 };
 
-static_assert(sizeof(FragmentDataGPU) == 112, "FragmentDataGPU must match FragmentData in engine/opaque.slang");
+static_assert(sizeof(FragmentDataGPU) == 448, "FragmentDataGPU must match FragmentData in engine/opaque.slang");
 static_assert(offsetof(FragmentDataGPU, mip_bias) == 92);
 static_assert(offsetof(FragmentDataGPU, screen_size) == 96);
+static_assert(offsetof(FragmentDataGPU, shadow) == 112);
 
 struct PushConstants {
     VkDeviceAddress objects;   // BDA to the frame's GPUObjectData array

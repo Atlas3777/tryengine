@@ -14,6 +14,9 @@ class RayTracingScene;
 
 class OpaquePass final : public IRenderPass {
 public:
+    OpaquePass() = default;
+    ~OpaquePass() override;
+
     const char* Name() const override {
         return "Opaque";
     }
@@ -38,6 +41,8 @@ private:
     DirectionalLightGPU sun_{};
     //! Frame's ray-tracing scene, used to build the TLAS and to bind it as a push descriptor.
     RayTracingScene* ray_tracing_ = nullptr;
+    //! Device the samplers belong to; `Collect` fills it, the destructor needs it.
+    VulkanDevice* device_ = nullptr;
     //! View mode of this frame, read once in `Collect`: `RGExecuteContext` has no engine.
     bool wireframe_ = false;
     //! Whether this frame has the depth prepass in front of it. With SSAO off, or with the
@@ -67,6 +72,14 @@ private:
     //! Linear clamp sampler of the white texture: AO is read with bilinear filtering and the
     //! 1x1 white fallback is the disabled path.
     VkSampler ao_sampler_ = VK_NULL_HANDLE;
+    //! Point sampler of the shadow map: depth must not be filtered across two surfaces, so the
+    //! material's soft edge comes from its own PCF kernel, not from the sampler.
+    VkSampler shadow_sampler_ = VK_NULL_HANDLE;
+    //! Cascades fitted by `CsmPass` this frame. Its Collect runs before this one, so the block
+    //! is already published; zero `count` is the ray-query path.
+    ShadowDataGPU shadows_{};
+    //! The sun's cascaded shadow map, read by every material that declares the binding.
+    RGResourceHandle shadow_map_;
 };
 
 }  // namespace tryengine::graphics

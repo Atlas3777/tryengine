@@ -155,10 +155,10 @@ def public PoolCount() : int {
 //! The scene's look. Exposure and SSAO are authored here, in the component the renderer
 //! actually reads: the app copies `SceneSettings` into `RenderSettings` every frame, so a
 //! number set from the environment never reaches the screen without this entity.
-def public BuildSettings(exposure : float; ssao : bool) : void {
+def public BuildSettings(exposure : float; ssao : bool; csm : bool) : void {
     let eid = Spawn()
     EcsSet(eid, Name(value = "Scene Settings"))
-    EcsSet(eid, SceneSettings(exposure = exposure, ssao = ssao))
+    EcsSet(eid, SceneSettings(exposure = exposure, ssao = ssao, csm = csm))
 }
 
 //! The sun. Shadows are a ray query built against the same TLAS the meshes feed, so this is

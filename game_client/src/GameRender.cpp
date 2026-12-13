@@ -3,6 +3,7 @@
 #include "engine/core/Engine.hpp"
 #include "engine/core/Profiler.hpp"
 #include "engine/graphics/BlitPass.hpp"
+#include "engine/graphics/CsmPass.hpp"
 #include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/PresentPass.hpp"
@@ -24,6 +25,9 @@ GameRender::GameRender(tryengine::graphics::VulkanDevice& device, tryengine::gra
                        tryengine::graphics::VulkanSwapchain& swapchain, tryengine::graphics::FrameSync& frame_sync)
     : rg_(render_graph), swapchain_(swapchain), frame_sync_(frame_sync) {
     rg_.AddNode<tryengine::graphics::TlasPass>(kMainScope);
+    // The sun's cascades go before anything that shades: the material compares against them
+    // and the shadow map must be final by then.
+    rg_.AddNode<tryengine::graphics::CsmPass>(kMainScope);
     // Depth and world normals are final before anything is shaded: SSAO needs the
     // pair, and the opaque pass only shades the pixels this pass already owns.
     rg_.AddNode<tryengine::graphics::DepthPrepass>(kMainScope);
@@ -109,6 +113,8 @@ void GameRender::Render(tryengine::core::Engine& engine, tryengine::graphics::Vu
         render_settings.ssao = (*look_res)->ssao != 0;
         render_settings.ssao_radius = (*look_res)->ssao_radius;
         render_settings.ssao_intensity = (*look_res)->ssao_intensity;
+        render_settings.csm = (*look_res)->csm != 0;
+        render_settings.csm_distance = (*look_res)->shadow_distance;
     }
     if (render_settings.version != last_settings_version_) {
         last_settings_version_ = render_settings.version;

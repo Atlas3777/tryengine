@@ -8,6 +8,7 @@
 #include "engine/core/Assert.hpp"
 #include "engine/core/Engine.hpp"
 #include "engine/core/Profiler.hpp"
+#include "engine/graphics/CsmPass.hpp"
 #include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/PresentPass.hpp"
@@ -54,6 +55,9 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     // The acceleration structure is built once per frame, before the draws that bind it; it
     // is a node of its own so its price is not folded into `Opaque`.
     rg_.AddNode<tryengine::graphics::TlasPass>(kEditorScope);
+    // The sun's cascades go before anything that shades: the material compares against them
+    // and the shadow map must be final by then.
+    rg_.AddNode<tryengine::graphics::CsmPass>(kEditorScope);
     // Depth and world normals are final before anything is shaded: SSAO needs the
     // pair, and the opaque pass only shades the pixels this pass already owns.
     rg_.AddNode<tryengine::graphics::DepthPrepass>(kEditorScope);
@@ -79,6 +83,7 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     // depth-тест на аттачменте здесь невозможен, глубина нарисована в разрешении рендера.
     rg_.AddNode<GridPass>(kEditorScope, *grid_shader);
     rg_.AddNode<tryengine::graphics::TlasPass>(kGameScope);
+    rg_.AddNode<tryengine::graphics::CsmPass>(kGameScope);
     // Depth and world normals are final before anything is shaded: SSAO needs the
     // pair, and the opaque pass only shades the pixels this pass already owns.
     rg_.AddNode<tryengine::graphics::DepthPrepass>(kGameScope);
@@ -209,6 +214,8 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
         render_settings.ssao = (*look_res)->ssao != 0;
         render_settings.ssao_radius = (*look_res)->ssao_radius;
         render_settings.ssao_intensity = (*look_res)->ssao_intensity;
+        render_settings.csm = (*look_res)->csm != 0;
+        render_settings.csm_distance = (*look_res)->shadow_distance;
     }
     if (render_settings.version != last_settings_version_) {
         last_settings_version_ = render_settings.version;

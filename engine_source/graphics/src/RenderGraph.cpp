@@ -16,6 +16,10 @@ VkImageView RGExecuteContext::GetImageView(RGResourceHandle h) const {
     return graph_ ? graph_->GetPhysicalImageView(h) : VK_NULL_HANDLE;
 }
 
+VkImageView RGExecuteContext::GetLayerImageView(RGResourceHandle h, uint32_t layer) const {
+    return graph_ ? graph_->GetPhysicalLayerImageView(h, layer) : VK_NULL_HANDLE;
+}
+
 VkBuffer RGExecuteContext::GetBuffer(RGResourceHandle h) const {
     return graph_ ? graph_->GetPhysicalBuffer(h) : VK_NULL_HANDLE;
 }
@@ -55,7 +59,8 @@ void RGExecuteContext::BeginRendering(eastl::span<const RGColorAttachment> color
 
     VkRenderingAttachmentInfo depth_info{};
     if (depth_attachment) {
-        VkImageView view = GetImageView(depth_attachment->handle);
+        VkImageView view =
+            depth_attachment->view != VK_NULL_HANDLE ? depth_attachment->view : GetImageView(depth_attachment->handle);
         depth_info.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         depth_info.imageView = view;
         depth_info.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -193,6 +198,24 @@ RGResourcePool::PooledTexture RGResourcePool::AcquireTexture(const RGTextureDesc
     res = vkCreateImageView(device_.GetDevice(), &view_info, nullptr, &new_entry.view);
     TRY_CHECK(res == VK_SUCCESS, "Ошибка создания VkImageView в RGResourcePool: {}", desc.debug_name.c_str());
 
+    // Слой-за-слоем: массив заполняется проходами по одному срезу, а шейдер читает его
+    // целиком через `view`. Вулкан не умеет выбирать срез-аттачмент из униформы, а без
+    // геометрической стадии `SV_RenderTargetArrayIndex` не написать.
+    if (desc.layers > 1) {
+        new_entry.layer_views.reserve(desc.layers);
+        for (uint32_t layer = 0; layer < desc.layers; ++layer) {
+            VkImageViewCreateInfo layer_info = view_info;
+            layer_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            layer_info.subresourceRange.baseArrayLayer = layer;
+            layer_info.subresourceRange.layerCount = 1;
+            VkImageView layer_view = VK_NULL_HANDLE;
+            res = vkCreateImageView(device_.GetDevice(), &layer_info, nullptr, &layer_view);
+            TRY_CHECK(res == VK_SUCCESS, "Ошибка создания VkImageView слоя в RGResourcePool: {}",
+                      desc.debug_name.c_str());
+            new_entry.layer_views.push_back(layer_view);
+        }
+    }
+
     new_entry.in_use = true;
     texture_pool_.push_back(new_entry);
     return new_entry;
@@ -256,6 +279,9 @@ void RGResourcePool::PurgeUnused(uint64_t frame_number) {
         if (expired) {
             if (entry.view)
                 vkDestroyImageView(device, entry.view, nullptr);
+            for (VkImageView layer_view : entry.layer_views)
+                if (layer_view)
+                    vkDestroyImageView(device, layer_view, nullptr);
             if (entry.image)
                 vmaDestroyImage(allocator, entry.image, entry.allocation);
             continue;
@@ -288,6 +314,9 @@ void RGResourcePool::DestroyAll() {
     for (auto& entry : texture_pool_) {
         if (entry.view)
             vkDestroyImageView(dev, entry.view, nullptr);
+        for (VkImageView layer_view : entry.layer_views)
+            if (layer_view)
+                vkDestroyImageView(dev, layer_view, nullptr);
         if (entry.image)
             vmaDestroyImage(alloc, entry.image, entry.allocation);
     }
@@ -778,6 +807,7 @@ void RenderGraph::AllocatePhysical() {
             auto pooled = pool_.AcquireTexture(res.texture_desc);
             res.physical_image = pooled.image;
             res.physical_image_view = pooled.view;
+            res.physical_layer_views = pooled.layer_views;
             res.image_allocation = pooled.allocation;
         } else if (res.type == RGResourceType::Buffer) {
             auto pooled = pool_.AcquireBuffer(res.buffer_desc);
@@ -1109,6 +1139,16 @@ VkImageView RenderGraph::GetPhysicalImageView(RGResourceHandle h) const {
     if (idx >= resources_.size())
         return VK_NULL_HANDLE;
     return resources_[idx].physical_image_view;
+}
+
+VkImageView RenderGraph::GetPhysicalLayerImageView(RGResourceHandle h, uint32_t layer) const {
+    if (!h.IsValid())
+        return VK_NULL_HANDLE;
+    const uint32_t idx = ResolveHandleIndex(h.index);
+    if (idx >= resources_.size())
+        return VK_NULL_HANDLE;
+    const auto& views = resources_[idx].physical_layer_views;
+    return layer < views.size() ? views[layer] : VK_NULL_HANDLE;
 }
 
 VkBuffer RenderGraph::GetPhysicalBuffer(RGResourceHandle h) const {

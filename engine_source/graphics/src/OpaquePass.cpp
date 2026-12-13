@@ -99,7 +99,35 @@ eastl::vector<MeshDrawCall> CollectDrawable(core::Engine& engine, ProceduralMesh
     return draw_calls;
 }
 
+//! Point sampler of the sun's shadow map: nearest, clamp to edge, one mip. The material does
+//! its own 3x3 filter, so a linear filter over depth would only blur two surfaces into a
+//! distance neither of them has.
+bool CreateShadowSampler(VkDevice device, VkSampler& sampler) {
+    if (sampler != VK_NULL_HANDLE)
+        return true;
+
+    VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    info.magFilter = VK_FILTER_NEAREST;
+    info.minFilter = VK_FILTER_NEAREST;
+    info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    info.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    info.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    info.maxLod = 0.0f;
+    if (vkCreateSampler(device, &info, nullptr, &sampler) != VK_SUCCESS) {
+        LogError(LogCategory::Graphics, "Opaque: failed to create the shadow sampler");
+        sampler = VK_NULL_HANDLE;
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
+
+OpaquePass::~OpaquePass() {
+    if (device_ != nullptr && shadow_sampler_ != VK_NULL_HANDLE)
+        vkDestroySampler(device_->GetDevice(), shadow_sampler_, nullptr);
+}
 
 void OpaquePass::Collect(CollectContext& ctx) {
     TRY_PROFILE_SCOPE("Opaque.Collect");
@@ -168,6 +196,13 @@ void OpaquePass::Collect(CollectContext& ctx) {
     const auto* prepass = ctx.cpu_bb.GetAs<bool>(RGTag_v<"PrepassActive">);
     prepass_ = prepass != nullptr && *prepass;
     ao_sampler_ = ctx.graph.GetDevice().GetDefaultWhiteTexture().sampler;
+    // Published by `CsmPass::Collect`, which also runs earlier: the graph collects every node
+    // before it executes any. An empty block means "the material takes the ray-query path".
+    if (const auto* shadows = ctx.cpu_bb.GetAs<ShadowDataGPU>(RGTag_v<"ShadowData">))
+        shadows_ = *shadows;
+    else
+        shadows_ = ShadowDataGPU{};
+    device_ = &ctx.graph.GetDevice();
     {
         TRY_PROFILE_SCOPE("Opaque.SceneRead");
         draw_queue_ = CollectDrawable(ctx.engine, procedural, ctx.frame_index);
@@ -223,6 +258,10 @@ void OpaquePass::Setup(RenderGraphBuilder& builder) {
     // `SceneAO` is resolved between the prepass and this pass; every material with the
     // `ao_map` binding reads it, and `Standard` multiplies its ambient term by it.
     ao_ = builder.Read(RGTag_v<"SceneAO">, RGUsageHint::ShaderRead);
+    // The sun's cascades, drawn by `CsmPass` before anything is shaded. Declared here so the
+    // graph orders the depth pass before this one and transitions the array to a sampled
+    // layout; the material reads it through a push descriptor, which the graph cannot see.
+    shadow_map_ = builder.Read(RGTag_v<"CsmShadows">, RGUsageHint::ShaderRead);
 
     // Экспортируем именно тот тег, который пишут остальные проходы сцены (небо, сетка,
     // гизмо): апскейл читает его и отдаёт в `ForwardColor` уже в целевом разрешении.
@@ -307,6 +346,9 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
                               .sun = sun_,
                               .mip_bias = MipBias(viewport_, target_)};
     frag_data.screen_size = das::float2(static_cast<float>(viewport_.width), static_cast<float>(viewport_.height));
+    // The cascades `CsmPass` fitted this frame. The block travels with the fragment data, so a
+    // material that does not declare the shadow binding compiles without ever reading it.
+    frag_data.shadow = shadows_;
     TransientAllocation frag_alloc =
         ctx.AllocateTransient(&frag_data, sizeof(FragmentDataGPU), alignof(FragmentDataGPU));
 
@@ -337,13 +379,17 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
 
     Shader* current_shader = nullptr;
     const Material* current_material = nullptr;
-    // Bindings of the shader's pass set (set 0): the acceleration structure and the resolved
-    // ambient occlusion. Both are null for shaders that do not declare them.
+    // Bindings of the shader's pass set (set 0): the acceleration structure, the resolved
+    // ambient occlusion and the sun's cascades. All are null for shaders that do not declare
+    // them.
     const ShaderReflectedBinding* current_as_binding = nullptr;
     const ShaderReflectedBinding* current_ao_binding = nullptr;
+    const ShaderReflectedBinding* current_shadow_binding = nullptr;
     VkAccelerationStructureKHR bound_tlas = VK_NULL_HANDLE;
     const VkImageView ao_view = ctx.GetImageView(ao_);
     VkImageView bound_ao = VK_NULL_HANDLE;
+    const VkImageView shadow_view = ctx.GetImageView(shadow_map_);
+    VkImageView bound_shadow = VK_NULL_HANDLE;
 
     // What the frame's opaque work comes down to: a draw per object, the triangles those draws
     // cover and the descriptor sets written on their way. Counted per frame, not per pass.
@@ -395,8 +441,10 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
             current_material = nullptr;
             current_as_binding = nullptr;
             current_ao_binding = shader.reflection.FindBinding("ao_map");
+            current_shadow_binding = shader.reflection.FindBinding("shadow_map");
             bound_tlas = VK_NULL_HANDLE;
             bound_ao = VK_NULL_HANDLE;
+            bound_shadow = VK_NULL_HANDLE;
             for (const ShaderReflectedBinding& binding : shader.reflection.bindings) {
                 if (binding.kind == ShaderResourceKind::AccelerationStructure) {
                     current_as_binding = &binding;
@@ -413,6 +461,13 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
             continue;
         }
         if (current_ao_binding && (ao_view == VK_NULL_HANDLE || ao_sampler_ == VK_NULL_HANDLE)) {
+            i = end;
+            continue;
+        }
+        // The shadow map is bound even when no cascade was fitted: the material's read sits
+        // inside a branch validation cannot prove is dead, so the descriptor has to be valid.
+        if (current_shadow_binding &&
+            (shadow_view == VK_NULL_HANDLE || !CreateShadowSampler(ctx.device, shadow_sampler_))) {
             i = end;
             continue;
         }
@@ -463,7 +518,7 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
         vkCmdPushConstants(ctx.cmd_buffer, shader.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(PushConstants), &pc);
 
-        // Both frame-wide descriptors are pushed only when the shader or the view changes:
+        // The frame-wide descriptors are pushed only when the shader or the view changes:
         // they are the same for every draw of the shader, and a push per object was the bulk
         // of the `opaque.descriptors` counter.
         if (current_as_binding && bound_tlas != tlas) {
@@ -498,6 +553,24 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
             vkCmdPushDescriptorSet(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader.layout,
                                    current_ao_binding->set, 1, &write);
             bound_ao = ao_view;
+            ++descriptors;
+        }
+
+        if (current_shadow_binding && bound_shadow != shadow_view) {
+            VkDescriptorImageInfo image_info{};
+            image_info.sampler = shadow_sampler_;
+            image_info.imageView = shadow_view;
+            image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstBinding = current_shadow_binding->binding;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.pImageInfo = &image_info;
+
+            vkCmdPushDescriptorSet(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader.layout,
+                                   current_shadow_binding->set, 1, &write);
+            bound_shadow = shadow_view;
             ++descriptors;
         }
 

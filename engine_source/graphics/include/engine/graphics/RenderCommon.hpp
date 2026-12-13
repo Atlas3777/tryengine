@@ -45,7 +45,8 @@ struct alignas(16) CameraGPU {
 };
 
 //! Зеркало `SceneSettingsC` в Render.das: что сцена говорит о своём виде. Читают тонмаппинг
-//! (экспозиция) и проходы сцены (SSAO); компоновка — 16 байт, как у скриптовой структуры.
+//! (экспозиция) и проходы сцены (SSAO, каскады теней); компоновка — 24 байта, как у
+//! скриптовой структуры.
 struct SceneSettingsData {
     float exposure = 1.0f;
     //! Ненулевое значение — сцена хочет SSAO. Слово, а не `bool`: daslang-структура держит
@@ -55,9 +56,15 @@ struct SceneSettingsData {
     //! решает, достанет ли AO от висящего объекта до пола.
     float ssao_radius = 0.75f;
     float ssao_intensity = 1.0f;
+    //! Солнечные тени каскадными картами: слово вместо `bool` по той же причине, что у SSAO,
+    //! и дальность в метрах — до какого расстояния от камеры солнце вообще затеняет.
+    uint32_t csm = 1;
+    float shadow_distance = 80.0f;
 };
 
-static_assert(sizeof(SceneSettingsData) == 16, "SceneSettingsData must match SceneSettingsC in Render.das");
+static_assert(sizeof(SceneSettingsData) == 24, "SceneSettingsData must match SceneSettingsC in Render.das");
+static_assert(offsetof(SceneSettingsData, csm) == 16);
+static_assert(offsetof(SceneSettingsData, shadow_distance) == 20);
 
 //! Камера кадра в форме, нужной апскейлеру. Публикует её `OpaquePass::Collect` — он один
 //! знает, с каким сдвигом нарисована сцена, — а читают `SkyPass` (векторы движения неба) и
@@ -125,5 +132,38 @@ struct GlobalLight {
     das::float4 ambient_color;
     das::float4 view_pos;
 };
+
+//! Cascades of the sun's shadow map. The shader keeps the same number as a compile-time array
+//! size, so the block never resizes at runtime; `count` is how many of the slots this frame
+//! filled, and zero means "no cascaded shadows" (the shader then falls back to the ray query).
+inline constexpr uint32_t kMaxShadowCascades = 4;
+
+//! One cascade, mirrored by `ShadowCascade` in engine/opaque.slang.
+//!
+//! `view_proj` is a world-to-clip transform of a light-space orthographic camera whose depth
+//! runs 0..1 from the near plane facing the sun to the far one; the shader divides nothing,
+//! because an orthographic w is always 1.
+//!
+//! `params.x` is the world size of one shadow texel, `params.y` the world depth the whole 0..1
+//! range covers (the shader divides its bias by it), and `params.zw` the camera distances this
+//! cascade covers, in meters.
+struct alignas(16) ShadowCascadeGPU {
+    das::float4x4 view_proj;
+    das::float4 params;
+};
+
+static_assert(sizeof(ShadowCascadeGPU) == 80, "ShadowCascadeGPU must match ShadowCascade in engine/opaque.slang");
+
+//! The frame's cascaded shadow block, appended to `FragmentData` at offset 112. `map_width`
+//! and `map_height` are the resolution of a single cascade, in texels.
+struct alignas(16) ShadowDataGPU {
+    ShadowCascadeGPU cascades[kMaxShadowCascades];
+    uint32_t count = 0;
+    uint32_t map_width = 0;
+    uint32_t map_height = 0;
+    uint32_t _pad = 0;
+};
+
+static_assert(sizeof(ShadowDataGPU) == 336, "ShadowDataGPU must match ShadowData in engine/opaque.slang");
 
 }  // namespace tryengine::graphics

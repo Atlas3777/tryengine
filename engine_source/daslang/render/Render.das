@@ -52,13 +52,15 @@ struct DirectionalLightC {
 }
 
 //! Mirrors `SceneSettingsData` in RenderCommon.hpp: exposure, the SSAO switch as a 32-bit
-//! word and the two SSAO knobs. Four 32-bit fields, 16 bytes, the size the script side
-//! allocates.
+//! word, the two SSAO knobs, and the sun's cascaded shadow switch and reach. Six 32-bit
+//! fields, 24 bytes, the size the script side allocates.
 struct SceneSettingsC {
-    exposure       : float
-    ssao           : uint
-    ssao_radius    : float
-    ssao_intensity : float
+    exposure        : float
+    ssao            : uint
+    ssao_radius     : float
+    ssao_intensity  : float
+    csm             : uint
+    shadow_distance : float
 }
 
 var scene_settingsC : SceneSettingsC
@@ -69,7 +71,8 @@ var scene_settingsC : SceneSettingsC
 //! and a snake_case spelling here silently leaves the exposure at its default.
 [export]
 def GetSceneSettings() : SceneSettingsC? {
-    scene_settingsC = SceneSettingsC(exposure = 1.0f, ssao = 1u, ssao_radius = 0.75f, ssao_intensity = 1.0f)
+    scene_settingsC = SceneSettingsC(exposure = 1.0f, ssao = 1u, ssao_radius = 0.75f, ssao_intensity = 1.0f,
+                                     csm = 1u, shadow_distance = 80.0f)
 
     var found = false
     query() $(eid : EntityId; look : SceneSettings) {
@@ -81,6 +84,8 @@ def GetSceneSettings() : SceneSettingsC? {
         scene_settingsC.ssao = look.ssao ? 1u : 0u
         scene_settingsC.ssao_radius = look.ssao_radius
         scene_settingsC.ssao_intensity = look.ssao_intensity
+        scene_settingsC.csm = look.csm ? 1u : 0u
+        scene_settingsC.shadow_distance = look.shadow_distance
     }
 
     return unsafe(addr(scene_settingsC))

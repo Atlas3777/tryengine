@@ -145,6 +145,16 @@ void BenchApp::Init(const BenchOptions& options) {
                 settings.upscale_preset = UpscalePreset::Default;
             settings.version++;
         }
+        // Каскадов теней: сравнение «3 против 4» и «один каскад вместо четырёх» — тот же
+        // замер, что и остальные ручки сцены, поэтому через окружение, как апскейл.
+        // Four is the size of the shader's cascade array (`kMaxShadowCascades`).
+        settings.csm_cascades = std::clamp(EnvUint("TRY_CSM_CASCADES", settings.csm_cascades), 1u, 4u);
+        if (const char* distance = std::getenv("TRY_CSM_DISTANCE")) {
+            char* end = nullptr;
+            const float parsed = std::strtof(distance, &end);
+            if (end != distance && parsed > 0.0f)
+                settings.csm_distance = parsed;
+        }
     }
     // DLSS и потолок MSAA спрашиваются у устройства один раз, до компиляции скриптов: меню
     // читает готовый ответ и не предлагает то, чего на этой машине нет.

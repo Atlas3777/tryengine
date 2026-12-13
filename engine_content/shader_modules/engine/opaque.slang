@@ -15,6 +15,33 @@ public struct PointLight
     public float  intensity;
 };
 
+// One cascade of the sun's shadow map, mirrored by ShadowCascadeGPU in RenderCommon.hpp.
+// `viewProj` is a world-to-clip orthographic transform whose depth runs 0..1 from the plane
+// facing the sun to the far one, so the fragment's own depth is `clip.z` and w is always 1.
+//
+// `params.x` is the world size of one shadow texel, `params.y` the world depth one unit of
+// the 0..1 range covers (a depth bias is divided by it), `params.zw` the camera distances
+// this cascade covers, in meters.
+public struct ShadowCascade
+{
+    public float4x4 viewProj;
+    public float4   params;
+};
+
+// The frame's cascaded shadow block. The array size matches kMaxShadowCascades in
+// RenderCommon.hpp: the block is a fixed-size tail of `FragmentData`, so the shader and the
+// C++ side cannot disagree about its stride. `count == 0` means the sun casts no cascaded
+// shadows this frame, which is also the answer when the feature is off or the sun is
+// authored without shadows.
+public struct ShadowData
+{
+    public ShadowCascade cascades[4];
+    public uint  count;
+    public uint  mapWidth;
+    public uint  mapHeight;
+    public uint  _pad;
+};
+
 // Mirrors FragmentDataGPU in OpaquePass.cpp; the pass fills the same push-constant block for
 // every material shader. `sun` is appended at the end: a shader compiled before the
 // directional light existed ignores it, and the block grows without moving the fields it
@@ -37,7 +64,11 @@ public struct FragmentData
     // the material (ambient occlusion) address their textures by normalized screen
     // coordinates, and SV_Position is in these pixels.
     public float2      screenSize;
+    // Alignment padding: the shadow block starts at offset 112 in C++, where the mirrored
+    // struct is 16-byte aligned. Keeping the two bytes here is what makes the offsets equal
+    // without a second padding rule on the C++ side.
     public float2      _tail;
+    public ShadowData  shadow;
 };
 
 public struct DrawPushConstants<TFragmentData>

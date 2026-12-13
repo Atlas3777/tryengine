@@ -64,11 +64,77 @@ RaytracingAccelerationStructure tlas;
 [[vk::binding(1, 0)]]
 Sampler2D ao_map;
 
-// One shadow ray from the shaded point toward the sun. The instances in the TLAS are built
-// without face culling, so a closed mesh blocks the ray from every side; the surface offset
-// keeps the ray from immediately hitting the triangle it starts on.
+// The sun's cascaded shadow map: one array layer per cascade, filled by `CsmPass` before this
+// draw. Depth only, so the sample is a plain depth compare; the shader selects the cascade by
+// camera distance and filters nine texels around the point.
+//
+// Point sampled on purpose: a linear filter over depth would average two surfaces into a
+// depth neither of them has, and the compare would then be against a surface in mid-air.
+[[vk::binding(2, 0)]]
+Sampler2DArray shadow_map;
+
+// Percentage-closer filtering inside one cascade.
+//
+// The sample is moved along the surface normal by two texels before it is compared: that is
+// what removes the acne a pure depth bias has to trade against peter-panning, because it
+// changes where the depth is read rather than how much is subtracted from it. The remaining
+// slope-scaled bias covers the flat surfaces the offset does not reach.
+float cascadeShadow(uint layer, float3 worldPos, float3 normal, float3 toLight)
+{
+    ShadowCascade cascade = pc.fragment->shadow.cascades[layer];
+    float texelWorld = cascade.params.x;
+    float depthRange = max(cascade.params.y, 0.001);
+
+    float4 clip = mul(float4(worldPos + normal * (texelWorld * 2.0), 1.0), cascade.viewProj);
+    // Clip space goes to texels the same way for the pass and for this sample: `CsmPass` draws
+    // with exactly this `viewProj`, and Vulkan NDC +Y runs down the framebuffer, so the map's V
+    // grows with `clip.y` and no axis is flipped. Inverting V here mirrors the sample: the map
+    // still holds the scene, the compare then touches a texel of *another* surface and the
+    // shadows land away from their casters instead of disappearing.
+    float2 uv = clip.xy * 0.5 + 0.5;
+    // Outside the cascade's box the depth means nothing: the point is not covered by this
+    // slice, and it is lit rather than shadowed by whatever the clamped edge holds.
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+        return 1.0;
+
+    float ndotl = saturate(dot(normal, toLight));
+    float bias = max(0.0004, (0.02 + 0.08 * (1.0 - ndotl)) / depthRange);
+    float reference = clip.z - bias;
+
+    float2 texel = float2(1.0 / float(pc.fragment->shadow.mapWidth), 1.0 / float(pc.fragment->shadow.mapHeight));
+    float lit = 0.0;
+    for (int y = -1; y <= 1; ++y)
+    {
+        for (int x = -1; x <= 1; ++x)
+        {
+            float stored = shadow_map.Sample(float3(uv + float2(x, y) * texel, float(layer))).r;
+            lit += reference <= stored ? 1.0 : 0.0;
+        }
+    }
+    return lit * (1.0 / 9.0);
+}
+
+// One shadow test for the sun: cascaded shadow maps when the frame fitted them, otherwise a
+// ray query against the scene's TLAS. `CsmPass` publishes zero cascades when the feature is
+// off, when the sun is authored without shadows, or when its own shader is missing — so a
+// device without ray tracing still gets raster shadows, and one with it can compare the two
+// paths from the same build.
 float sunShadow(float3 worldPos, float3 normal, float3 toLight)
 {
+    uint cascadeCount = pc.fragment->shadow.count;
+    if (cascadeCount > 0u)
+    {
+        float viewDepth = -mul(float4(worldPos, 1.0), pc.fragment->camera->view).z;
+        for (uint i = 0; i < cascadeCount; ++i)
+        {
+            if (viewDepth <= pc.fragment->shadow.cascades[i].params.w)
+                return cascadeShadow(i, worldPos, normal, toLight);
+        }
+        // Beyond the last split the sun is not shadowed: cheaper than a clipmap, and the cut
+        // sits far enough away to be invisible on the scene this engine targets.
+        return 1.0;
+    }
+
 #if defined(TRY_NO_RAY_TRACING)
     return 1.0;
 #else

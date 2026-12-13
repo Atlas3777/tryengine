@@ -22,6 +22,9 @@
 #   tools/bench.sh --upscaler dlss-quality --dlss-preset m   # DLSS 4.5 model, 3x the cost here
 #   tools/bench.sh --exposure 2.0                # tonemap exposure (default 1.0)
 #   tools/bench.sh --ssao false                  # forward path: the AO target is cleared to white
+#   tools/bench.sh --csm false                   # no cascaded shadows: the sun casts them by ray query alone
+#   tools/bench.sh --csm true --no-rt            # forward+csm: raster shadows on a device with no ray query
+#   tools/bench.sh --csm-cascades 3 --csm-distance 60   # cascade count and shadow reach
 #   tools/bench.sh --no-rt                       # force the no-ray-tracing shader/device path
 #   tools/bench.sh --fullscreen --size 1920x1080
 #   tools/bench.sh --offscreen              # the frame cost without the compositor
@@ -96,6 +99,9 @@ upscaler=""
 preset=""
 exposure=""
 ssao=""
+csm=""
+csm_cascades=""
+csm_distance=""
 no_rt=0
 
 usage() {
@@ -124,6 +130,9 @@ while [[ $# -gt 0 ]]; do
         --dlss-preset) preset="${2:?}"; shift ;;
         --exposure) exposure="${2:?}"; shift ;;
         --ssao) ssao="${2:?}"; shift ;;
+        --csm) csm="${2:?}"; shift ;;
+        --csm-cascades) csm_cascades="${2:?}"; shift ;;
+        --csm-distance) csm_distance="${2:?}"; shift ;;
         --no-rt) no_rt=1 ;;
         --sweep) sweep="${2:?}"; shift ;;
         --save) save_baseline=1 ;;
@@ -292,6 +301,9 @@ run_once() {
     [[ -n "$sun" ]] && env_args+=("TRY_BENCH_SUN=$sun")
     [[ -n "$shadows" ]] && env_args+=("TRY_BENCH_SHADOWS=$shadows")
     [[ -n "$ssao" ]] && env_args+=("TRY_SSAO=$ssao")
+    [[ -n "$csm" ]] && env_args+=("TRY_CSM=$csm")
+    [[ -n "$csm_cascades" ]] && env_args+=("TRY_CSM_CASCADES=$csm_cascades")
+    [[ -n "$csm_distance" ]] && env_args+=("TRY_CSM_DISTANCE=$csm_distance")
     (( no_rt )) && env_args+=("TRY_NO_RT=1")
     env_args+=("$@")
 
@@ -357,7 +369,13 @@ for value in "${variants[@]}"; do
     extra=()
     if [[ -n "$value" ]]; then
         label="bench $sweep_key=$value"
-        extra+=("TRY_BENCH_$(printf '%s' "$sweep_key" | tr '[:lower:]' '[:upper:]')=$value")
+        # Два флага рендера читает не BenchConfig по TRY_BENCH_*, а приложение по своему
+        # имени; остальные ключи — поля BenchConfig.
+        case "$sweep_key" in
+            ssao) extra+=("TRY_SSAO=$value") ;;
+            csm) extra+=("TRY_CSM=$value") ;;
+            *) extra+=("TRY_BENCH_$(printf '%s' "$sweep_key" | tr '[:lower:]' '[:upper:]')=$value") ;;
+        esac
     fi
 
     means=(); fpses=(); low1s=(); low01s=(); p95s=(); p99s=(); maxes=()

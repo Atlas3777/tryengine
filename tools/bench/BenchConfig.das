@@ -52,6 +52,10 @@ struct public BenchConfig {
     exposure   : float = 1.0
     //! Same for SSAO: the switch is authored in `SceneSettings`, and `TRY_SSAO` only seeds it.
     ssao       : bool = true
+    //! Sun shadows from cascaded shadow maps, also seeded into `SceneSettings`. With `--no-rt`
+    //! this is the only shadow path, and with RT on it is the one `forward+csm` measures;
+    //! `shadows = false` keeps the sun but drops its shadows on both paths.
+    csm        : bool = true
 }
 
 def private EnvText(name : string) : string {
@@ -103,6 +107,7 @@ def public Parse() : BenchConfig {
         cfg.exposure = clamp(to_float(exposure), 0.05f, 16.0f)
     }
     cfg.ssao = EnvFlag("TRY_SSAO", cfg.ssao)
+    cfg.csm = EnvFlag("TRY_CSM", cfg.csm)
 
     let camera = EnvText("TRY_BENCH_CAMERA")
     if (!empty(camera)) {
@@ -115,7 +120,7 @@ def public Parse() : BenchConfig {
 //! One line for the log: the report is compared across runs, so the settings a run used must
 //! be recoverable from its own log.
 def public Describe(cfg : BenchConfig) : string {
-    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} shadows={cfg.shadows} camera={cfg.camera} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao}"
+    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} shadows={cfg.shadows} camera={cfg.camera} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao} csm={cfg.csm}"
 }
 
 //! What was actually built, in one line: defaults fill in what the command line did not say, and
@@ -129,7 +134,10 @@ def public DescribeScene(cfg : BenchConfig) : string {
     }
     text += cfg.lights > 0 ? ", {cfg.lights} point lights" : ", no point lights"
     if (cfg.sun) {
-        text += cfg.shadows ? ", sun with ray-query shadows" : ", sun without shadows"
+        // Which path shades that shadow matters to the number: a ray query costs a TLAS and
+        // a trace per pixel, the shadow map costs four extra draws.
+        let path = cfg.csm ? "cascaded shadow maps" : "ray-query shadows"
+        text += cfg.shadows ? ", sun with {path}" : ", sun without shadows"
     } else {
         text += ", no sun"
     }
