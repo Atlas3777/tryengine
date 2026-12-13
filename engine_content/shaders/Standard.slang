@@ -212,14 +212,29 @@ PBRFragOutput fsMain(PBRVSOutput input)
     float3 color = ambient * ao;
 
     // ---- 3. Point lights ----
+    // The loop is what a lit frame costs: the stress scene has 24 lights, while a pixel is
+    // inside the reach of a handful of them. Both tests are exact rather than an
+    // approximation - the attenuation window is zero at `dist >= radius`, and the BRDF is
+    // zero behind the surface - so skipping here changes what the frame costs, not what it
+    // shows. On the reference 24-light scene most of the 24 never reach the shading terms.
     for (uint i = 0; i < pc.fragment->lightCount; i++)
     {
         PointLight light = pc.fragment->lights[i];
 
-        float3 lightVec = light.position_radius.xyz - input.outFragPos;
-        float  dist     = length(lightVec);
-        float  radius   = max(light.position_radius.w, 0.0001);
-        float3 L        = lightVec / max(dist, 0.0001);
+        // Same floor as `PointLightAttenuation`: below it the distance is clamped, so the
+        // early out has to use the clamped radius or it would drop a light the BRDF kept.
+        float  radius = max(light.position_radius.w, 0.05);
+        float3 toLight = light.position_radius.xyz - input.outFragPos;
+        float  dist2   = dot(toLight, toLight);
+        if (dist2 >= radius * radius)
+            continue;
+
+        float  dist = sqrt(dist2);
+        float3 L    = toLight / max(dist, 0.0001);
+        // Lambert before the attenuating math: a lamp behind the surface used to pay a
+        // normalize and the falloff only to hand `EvaluateDirect` a zero.
+        if (dot(N, L) <= 0.0)
+            continue;
 
         float3 radiance = UnpackColorRgb(light.color) * light.intensity * PointLightAttenuation(dist, radius);
         color += EvaluateDirect(surface, N, V, L, radiance, 1.0);

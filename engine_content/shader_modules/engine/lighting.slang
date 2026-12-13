@@ -142,6 +142,10 @@ public float PointLightAttenuation(float dist, float radius)
 {
     float d = max(dist, 0.05);
     float r = max(radius, 0.05);
-    float window = saturate(1.0 - pow(d / r, 4.0));
+    // `pow(d / r, 4.0)` is two multiplies: the exponent is an integer, and the transcendental
+    // call sits in a loop that runs per light per fragment.
+    float x = d / r;
+    float x2 = x * x;
+    float window = saturate(1.0 - x2 * x2);
     return window * window / (d * d);
 }

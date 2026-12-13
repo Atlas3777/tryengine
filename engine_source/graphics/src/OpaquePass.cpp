@@ -190,7 +190,7 @@ void OpaquePass::Collect(CollectContext& ctx) {
     auto* procedural = ctx.engine.TryGet<ProceduralMeshCache>();
     if (procedural)
         procedural->Purge(ctx.frame_index);
-    if (auto* settings = ctx.engine.TryGet<RenderSettings>())
+    if (const auto* settings = ctx.engine.TryGet<RenderSettings>())
         wireframe_ = settings->wireframe;
     // Published by `DepthPrepass::Collect`, which runs earlier in the node order.
     const auto* prepass = ctx.cpu_bb.GetAs<bool>(RGTag_v<"PrepassActive">);
@@ -216,9 +216,20 @@ void OpaquePass::Collect(CollectContext& ctx) {
     // The TLAS pass instantiates exactly this list. The span stays valid until the next
     // Collect, and every Collect of the frame runs before any Execute, so the pass that builds
     // the structure may execute before this pass does.
+    //
+    // A ray is traced only when the sun has no cascade to compare against: with a map fitted,
+    // `sunShadow` returns before the ray query, and the structure would be built for a binding
+    // the material never reads (0.13 ms of a 2.83 ms frame on the 3050 at 1920x1080). The build
+    // is skipped then, and the slot's handle stays bindable. It has to be *current*, though:
+    // the ray path reads it the moment cascades are turned off (live reload, a scene change),
+    // and a structure from before a rebuild traces a world that no longer exists. A slot with
+    // no structure at all builds one, which is the first frame of the process.
+    const auto* ray_tracing = ctx.engine.TryGet<RayTracingScene>();
+    const bool ray_shadows = sun_.cast_shadows > 0.5f && shadows_.count == 0;
+    const bool has_structure = ray_tracing != nullptr && ray_tracing->Tlas(ctx.frame_index) != VK_NULL_HANDLE;
     ctx.cpu_bb.Put(RGTag_v<"TlasBuild">,
                    TlasBuildRequest{eastl::span<const MeshDrawCall>(draw_queue_.data(), draw_queue_.size()),
-                                    sun_.cast_shadows > 0.5f});
+                                    ray_shadows || !has_structure});
 }
 
 void OpaquePass::Setup(RenderGraphBuilder& builder) {
