@@ -180,6 +180,21 @@ struct SceneSettings {
     @min = 5.0
     @max = 500.0
     shadow_distance : float = 80.0f
+    //! Glow of the frame's highlights. A sunlit snow field without it reads as a flat white
+    //! surface: the spill is what tells the eye how bright the surface is when the display
+    //! cannot show it. On does not rebuild the pass graph; off writes black into the bloom
+    //! target and the tonemap adds nothing.
+    bloom          : bool = true
+    //! How much of the glow is added to the exposed scene. 0 is the same picture as `bloom`
+    //! off, so a scene can scale the effect without a separate switch.
+    @min = 0.0
+    @max = 1.0
+    bloom_intensity : float = 0.10f
+    //! Luminance above which a pixel glows, in exposed units. It decides what is a highlight:
+    //! snow and ice at one value, a white wall at the same value is not.
+    @min = 0.0
+    @max = 8.0
+    bloom_threshold : float = 1.2f
 }
 
 [Component]

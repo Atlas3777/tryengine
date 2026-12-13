@@ -15,7 +15,11 @@ namespace {
 //! Mirror of TonemapPushConstants in Tonemap.slang.
 struct TonemapPushConstants {
     float exposure;
-    float _pad[3] = {0.0f, 0.0f, 0.0f};
+    //! 1 when the bloom target is bound, 0 when the frame has none. The material always holds a
+    //! descriptor for `bloom_map` (the default white texture fills the gap), so the multiply in
+    //! the shader is what turns that placeholder into "no glow".
+    float bloom;
+    float _pad[2] = {0.0f, 0.0f};
 };
 
 static_assert(sizeof(TonemapPushConstants) == 16, "TonemapPushConstants must match Tonemap.slang");
@@ -64,6 +68,10 @@ void TonemapPass::Setup(RenderGraphBuilder& builder) {
     else
         color_ = builder.Read(RGTag_v<"SceneColor">, RGUsageHint::ShaderRead);
 
+    // The glow of this frame, already in exposed units and with its own intensity applied.
+    // `BloomPass` runs before this pass in every scope; its target is a quarter of the frame.
+    bloom_ = builder.Read(RGTag_v<"BloomTexture">, RGUsageHint::ShaderRead);
+
     RGTextureDesc desc{
         .width = extent->width,
         .height = extent->height,
@@ -77,7 +85,7 @@ void TonemapPass::Setup(RenderGraphBuilder& builder) {
     builder.Export(RGTag_v<"DisplayColor">, display_);
 }
 
-void TonemapPass::BindSource(VulkanDevice& device, VkImageView view) {
+void TonemapPass::BindSource(VulkanDevice& device, VkImageView view, VkImageView bloom) {
     const auto* binding = shader_->reflection.FindBinding("albedo_map");
     if (binding == nullptr) {
         LogError(LogCategory::Graphics, "Tonemap: the shader has no 'albedo_map' binding");
@@ -89,11 +97,18 @@ void TonemapPass::BindSource(VulkanDevice& device, VkImageView view) {
     created->InitGpuResources(device.GetDevice(), device.GetPhysicalDevice());
     // Сэмплер белой текстуры — линейный и с зажимом: вход и выход совпадают по размеру,
     // так что фильтрация тут ничего не сглаживает, а второй сэмплер был бы лишним объектом.
+    // Сияние читается им же: его таргет вчетверо мельче кадра, и билинейная выборка — то,
+    // что растягивает его обратно без ступенек.
     created->SetRawTexture(binding->binding, view, device.GetDefaultWhiteTexture().sampler);
+    if (const auto* bloom_binding = shader_->reflection.FindBinding("bloom_map");
+        bloom_binding != nullptr && bloom != VK_NULL_HANDLE) {
+        created->SetRawTexture(bloom_binding->binding, bloom, device.GetDefaultWhiteTexture().sampler);
+    }
     created->FinalizeDescriptors();
 
     material_ = eastl::move(created);
     source_view_ = view;
+    bloom_view_ = bloom;
 }
 
 void TonemapPass::Execute(RGExecuteContext& ctx) {
@@ -102,12 +117,13 @@ void TonemapPass::Execute(RGExecuteContext& ctx) {
         return;
 
     const VkImageView source = ctx.GetImageView(color_);
+    const VkImageView bloom = ctx.GetImageView(bloom_);
     const RGTextureDesc& desc = ctx.GetTextureDesc(display_);
     if (source == VK_NULL_HANDLE || desc.width == 0 || desc.height == 0)
         return;
 
-    if (source_view_ != source || !material_)
-        BindSource(*device_, source);
+    if (source_view_ != source || bloom_view_ != bloom || !material_)
+        BindSource(*device_, source, bloom);
     if (!material_)
         return;
 
@@ -132,7 +148,7 @@ void TonemapPass::Execute(RGExecuteContext& ctx) {
                                 &material_->descriptor_set, 0, nullptr);
     }
 
-    const TonemapPushConstants pc{.exposure = exposure_};
+    const TonemapPushConstants pc{.exposure = exposure_, .bloom = bloom_view_ != VK_NULL_HANDLE ? 1.0f : 0.0f};
     vkCmdPushConstants(ctx.cmd_buffer, shader->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof(TonemapPushConstants), &pc);
 

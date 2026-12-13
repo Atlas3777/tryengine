@@ -3,6 +3,7 @@
 #include "engine/core/Engine.hpp"
 #include "engine/core/Profiler.hpp"
 #include "engine/graphics/BlitPass.hpp"
+#include "engine/graphics/BloomPass.hpp"
 #include "engine/graphics/CsmPass.hpp"
 #include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
@@ -40,6 +41,7 @@ GameRender::GameRender(tryengine::graphics::VulkanDevice& device, tryengine::gra
     // TAA resolves the HDR scene before the tone map. With TAA off it is a no-op and the
     // tone map reads `SceneColor` directly, so the off path pays nothing.
     rg_.AddNode<tryengine::graphics::TaaPass>(kMainScope);
+    rg_.AddNode<tryengine::graphics::BloomPass>(kMainScope);
     rg_.AddNode<tryengine::graphics::TonemapPass>(kMainScope);
     // Everything that writes the scene colour in this scope leaves motion vectors, so the
     // upscaler may keep a history of it.
@@ -115,6 +117,9 @@ void GameRender::Render(tryengine::core::Engine& engine, tryengine::graphics::Vu
         render_settings.ssao_intensity = (*look_res)->ssao_intensity;
         render_settings.csm = (*look_res)->csm != 0;
         render_settings.csm_distance = (*look_res)->shadow_distance;
+        render_settings.bloom = (*look_res)->bloom != 0;
+        render_settings.bloom_intensity = (*look_res)->bloom_intensity;
+        render_settings.bloom_threshold = (*look_res)->bloom_threshold;
     }
     if (render_settings.version != last_settings_version_) {
         last_settings_version_ = render_settings.version;

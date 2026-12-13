@@ -31,7 +31,8 @@ def NodeText(body : string) : string {
 }
 
 def BuildText(with_settings : bool; exposure : float; ssao : bool; radius : float; intensity : float;
-              csm : bool; shadow_distance : float) : string {
+              csm : bool; shadow_distance : float; bloom : bool; bloom_intensity : float;
+              bloom_threshold : float) : string {
     var body = "Transform = \{\n"
     body += "\t\t\t\tposition: f32x3 = [0 0 0]\n"
     body += "\t\t\t\trotation: f32x4 = [0 0 0 1]\n"
@@ -45,6 +46,9 @@ def BuildText(with_settings : bool; exposure : float; ssao : bool; radius : floa
         body += "\t\t\t\tssao_intensity: f32 = {intensity}\n"
         body += "\t\t\t\tcsm: bool = {csm ? "true" : "false"}\n"
         body += "\t\t\t\tshadow_distance: f32 = {shadow_distance}\n"
+        body += "\t\t\t\tbloom: bool = {bloom ? "true" : "false"}\n"
+        body += "\t\t\t\tbloom_intensity: f32 = {bloom_intensity}\n"
+        body += "\t\t\t\tbloom_threshold: f32 = {bloom_threshold}\n"
         body += "\t\t\t\}"
     }
 
@@ -61,7 +65,7 @@ def main() : int {
     // Without the component the scene renders at the neutral exposure: an old scene must not
     // go dark just because the engine grew a tonemap.
     var empty_deps : Content::Dependencies
-    let plain <- Scene::CompileScene(1ul, BuildText(false, 1.0f, true, 0.75f, 1.0f, true, 80.0f), empty_deps)
+    let plain <- Scene::CompileScene(1ul, BuildText(false, 1.0f, true, 0.75f, 1.0f, true, 80.0f, true, 0.10f, 1.2f), empty_deps)
     Check(plain != null, "a scene without settings compiles")
     if (plain != null) {
         let plain_ids <- Ecs::SpawnTemplate(*plain)
@@ -76,11 +80,14 @@ def main() : int {
             Check(abs(default_look.ssao_intensity - 1.0f) < 1e-5f, "a scene without the component keeps SSAO intensity")
             Check(default_look.csm != 0, "a scene without the component keeps cascaded shadows on")
             Check(abs(default_look.shadow_distance - 80.0f) < 1e-5f, "a scene without the component keeps the shadow reach")
+            Check(default_look.bloom != 0, "a scene without the component keeps bloom on")
+            Check(abs(default_look.bloom_intensity - 0.10f) < 1e-5f, "a scene without the component keeps the glow strength")
+            Check(abs(default_look.bloom_threshold - 1.2f) < 1e-5f, "a scene without the component keeps the bright pass")
         }
     }
 
     var authored_deps : Content::Dependencies
-    let authored <- Scene::CompileScene(2ul, BuildText(true, 0.35f, false, 0.5f, 0.8f, false, 35.0f), authored_deps)
+    let authored <- Scene::CompileScene(2ul, BuildText(true, 0.35f, false, 0.5f, 0.8f, false, 35.0f, false, 0.25f, 2.0f), authored_deps)
     Check(authored != null, "a scene with the component compiles")
     if (authored != null) {
         let ids <- Ecs::SpawnTemplate(*authored)
@@ -95,6 +102,9 @@ def main() : int {
             Check(abs(maybe_look.ssao_intensity - 0.8f) < 1e-5f, "an authored SSAO intensity reaches the block")
             Check(maybe_look.csm == 0, "an authored cascaded-shadow off reaches the block")
             Check(abs(maybe_look.shadow_distance - 35.0f) < 1e-5f, "an authored shadow reach reaches the block")
+            Check(maybe_look.bloom == 0, "an authored bloom off reaches the block")
+            Check(abs(maybe_look.bloom_intensity - 0.25f) < 1e-5f, "an authored glow strength reaches the block")
+            Check(abs(maybe_look.bloom_threshold - 2.0f) < 1e-5f, "an authored bright pass reaches the block")
         }
 
         // The panel edits the same component, so the next read has to see the new value
@@ -106,6 +116,9 @@ def main() : int {
         look.ssao_intensity = 0.6f
         look.csm = true
         look.shadow_distance = 120.0f
+        look.bloom = true
+        look.bloom_intensity = 0.4f
+        look.bloom_threshold = 0.7f
         EcsSet(ids[0], look)
 
         let edited <- GetSceneSettings()
@@ -117,6 +130,9 @@ def main() : int {
             Check(abs(edited.ssao_intensity - 0.6f) < 1e-5f, "an edited SSAO intensity is read back the same frame")
             Check(edited.csm != 0, "an edited cascaded-shadow switch is read back the same frame")
             Check(abs(edited.shadow_distance - 120.0f) < 1e-5f, "an edited shadow reach is read back the same frame")
+            Check(edited.bloom != 0, "an edited bloom switch is read back the same frame")
+            Check(abs(edited.bloom_intensity - 0.4f) < 1e-5f, "an edited glow strength is read back the same frame")
+            Check(abs(edited.bloom_threshold - 0.7f) < 1e-5f, "an edited bright pass is read back the same frame")
         }
     }
 

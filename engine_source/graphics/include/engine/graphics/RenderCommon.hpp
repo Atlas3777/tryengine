@@ -7,6 +7,7 @@
 #include <daScript/simulate/runtime_matrices.h>
 
 #include "RuntimeTypes.hpp"
+#include "engine/graphics/RasterState.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 
 namespace tryengine::graphics {
@@ -16,6 +17,17 @@ struct CameraData {
     das::float4x4 proj;
     das::float3 position;
 };
+
+//! Shader and raster state of a fullscreen pass: no depth, no culling, one target, the whole
+//! viewport. The passes that fill a target with a triangle share it so their state cannot
+//! drift apart (a blend bit left on in one of them is a silently brighter effect).
+inline void BindFullscreenShader(VkCommandBuffer cmd, const Shader& shader, VkExtent2D extent) {
+    SetViewportScissor(cmd, extent);
+    ApplyRasterState(cmd, {.cull_mode = VK_CULL_MODE_NONE, .depth_test = false, .depth_write = false});
+    VkShaderStageFlagBits stages[] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
+    VkShaderEXT shaders[] = {shader.vertex_shader, shader.fragment_shader};
+    vkCmdBindShadersEXT(cmd, 2, stages, shaders);
+}
 
 //! Разрешение рендера сцены: целевое, ужатое по режиму апскейла. Обе стороны чётные —
 //! NGX и тайловые проходы требуют чётных размеров, — иначе ровно те же, что ждёт проекция.
@@ -60,11 +72,19 @@ struct SceneSettingsData {
     //! и дальность в метрах — до какого расстояния от камеры солнце вообще затеняет.
     uint32_t csm = 1;
     float shadow_distance = 80.0f;
+    //! Сияние: включено ли, множитель и порог в единицах экспонированной радиансы. Порог
+    //! решает, что вообще светится, поэтому он ручка сцены, а не отладки: снег и лёд светятся
+    //! при одном значении, а белая стена при том же — уже нет.
+    uint32_t bloom = 1;
+    float bloom_intensity = 0.10f;
+    float bloom_threshold = 1.2f;
 };
 
-static_assert(sizeof(SceneSettingsData) == 24, "SceneSettingsData must match SceneSettingsC in Render.das");
+static_assert(sizeof(SceneSettingsData) == 36, "SceneSettingsData must match SceneSettingsC in Render.das");
 static_assert(offsetof(SceneSettingsData, csm) == 16);
 static_assert(offsetof(SceneSettingsData, shadow_distance) == 20);
+static_assert(offsetof(SceneSettingsData, bloom) == 24);
+static_assert(offsetof(SceneSettingsData, bloom_threshold) == 32);
 
 //! Камера кадра в форме, нужной апскейлеру. Публикует её `OpaquePass::Collect` — он один
 //! знает, с каким сдвигом нарисована сцена, — а читают `SkyPass` (векторы движения неба) и

@@ -25,6 +25,8 @@
 #   tools/bench.sh --csm false                   # no cascaded shadows: the sun casts them by ray query alone
 #   tools/bench.sh --csm true --no-rt            # forward+csm: raster shadows on a device with no ray query
 #   tools/bench.sh --csm-cascades 3 --csm-distance 60   # cascade count and shadow reach
+#   tools/bench.sh --bloom false                 # the flat HDR frame, no glow
+#   tools/bench.sh --bloom-intensity 0.2 --bloom-threshold 1.5   # glow strength and bright pass
 #   tools/bench.sh --no-rt                       # force the no-ray-tracing shader/device path
 #   tools/bench.sh --fullscreen --size 1920x1080
 #   tools/bench.sh --offscreen              # the frame cost without the compositor
@@ -102,6 +104,9 @@ ssao=""
 csm=""
 csm_cascades=""
 csm_distance=""
+bloom=""
+bloom_intensity=""
+bloom_threshold=""
 no_rt=0
 
 usage() {
@@ -133,6 +138,9 @@ while [[ $# -gt 0 ]]; do
         --csm) csm="${2:?}"; shift ;;
         --csm-cascades) csm_cascades="${2:?}"; shift ;;
         --csm-distance) csm_distance="${2:?}"; shift ;;
+        --bloom) bloom="${2:?}"; shift ;;
+        --bloom-intensity) bloom_intensity="${2:?}"; shift ;;
+        --bloom-threshold) bloom_threshold="${2:?}"; shift ;;
         --no-rt) no_rt=1 ;;
         --sweep) sweep="${2:?}"; shift ;;
         --save) save_baseline=1 ;;
@@ -204,6 +212,12 @@ export LD_LIBRARY_PATH="$sdk_root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # Апскейл — режим рендера, а не аргумент сцены: приложение читает его из окружения.
 if [[ -n "$upscaler" ]]; then
     export TRY_UPSCALER="$upscaler"
+elif [[ -n "$shot" ]]; then
+    # Снимок — это то, что нарисовал движок, пиксель в пиксель: кадр из меньшего разрешения,
+    # растянутый DLSS или билинейкой, отвечает на вопрос «как выглядит апскейл», а не «как
+    # выглядит кадр». Переменная окружения могла остаться от другого прогона, поэтому
+    # снимок её снимает; явный `--upscaler` её возвращает.
+    export TRY_UPSCALER=off
 fi
 
 # Модель DLSS — такая же часть режима рендера: у трансформера и свёрточной модели цена
@@ -304,6 +318,9 @@ run_once() {
     [[ -n "$csm" ]] && env_args+=("TRY_CSM=$csm")
     [[ -n "$csm_cascades" ]] && env_args+=("TRY_CSM_CASCADES=$csm_cascades")
     [[ -n "$csm_distance" ]] && env_args+=("TRY_CSM_DISTANCE=$csm_distance")
+    [[ -n "$bloom" ]] && env_args+=("TRY_BLOOM=$bloom")
+    [[ -n "$bloom_intensity" ]] && env_args+=("TRY_BLOOM_INTENSITY=$bloom_intensity")
+    [[ -n "$bloom_threshold" ]] && env_args+=("TRY_BLOOM_THRESHOLD=$bloom_threshold")
     (( no_rt )) && env_args+=("TRY_NO_RT=1")
     env_args+=("$@")
 
@@ -374,6 +391,7 @@ for value in "${variants[@]}"; do
         case "$sweep_key" in
             ssao) extra+=("TRY_SSAO=$value") ;;
             csm) extra+=("TRY_CSM=$value") ;;
+            bloom) extra+=("TRY_BLOOM=$value") ;;
             *) extra+=("TRY_BENCH_$(printf '%s' "$sweep_key" | tr '[:lower:]' '[:upper:]')=$value") ;;
         esac
     fi
@@ -410,7 +428,7 @@ if [[ -n "$frames" ]]; then
 else
     printf 'settings    %s s of wall clock + %s s warmup, %s%s, camera %s%s' \
         "$seconds" "$warmup_s" "$size" "$( (( fullscreen )) && printf ', fullscreen' )" "$camera" \
-        "$( [[ -n "$upscaler" ]] && printf ', upscaler %s' "$upscaler" )$( [[ -n "$preset" ]] && printf ', dlss preset %s' "$preset" )$( [[ -n "$exposure" ]] && printf ', exposure %s' "$exposure" )"
+        "$( [[ -n "$upscaler" ]] && printf ', upscaler %s' "$upscaler" )$( [[ -n "$preset" ]] && printf ', dlss preset %s' "$preset" )$( [[ -n "$exposure" ]] && printf ', exposure %s' "$exposure" )$( [[ -n "$bloom" ]] && printf ', bloom %s' "$bloom" )$( [[ -n "$bloom_intensity" ]] && printf ', bloom intensity %s' "$bloom_intensity" )"
 fi
 printf '\n'
 if (( offscreen )); then

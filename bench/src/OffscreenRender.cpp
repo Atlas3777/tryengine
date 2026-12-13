@@ -10,6 +10,7 @@
 #include "engine/core/Profiler.hpp"
 #include "engine/core/ScriptSystem.hpp"
 #include "engine/graphics/BlitPass.hpp"
+#include "engine/graphics/BloomPass.hpp"
 #include "engine/graphics/CsmPass.hpp"
 #include "engine/graphics/DeferredGpuDelete.hpp"
 #include "engine/graphics/DepthPrepass.hpp"
@@ -54,6 +55,7 @@ OffscreenRender::OffscreenRender(RenderGraph& render_graph, FrameSync& frame_syn
     rg_.AddNode<OpaquePass>(kMainScope);
     rg_.AddNode<SkyPass>(kMainScope);
     rg_.AddNode<TaaPass>(kMainScope);
+    rg_.AddNode<BloomPass>(kMainScope);
     rg_.AddNode<TonemapPass>(kMainScope);
     rg_.AddNode<UpscalePass>(kMainScope);
     rg_.AddNode<UiPass>(kMainScope, kMainScope);
@@ -121,6 +123,9 @@ void OffscreenRender::Render(Engine& engine, VulkanDevice& device) {
         render_settings.ssao_intensity = (*look_res)->ssao_intensity;
         render_settings.csm = (*look_res)->csm != 0;
         render_settings.csm_distance = (*look_res)->shadow_distance;
+        render_settings.bloom = (*look_res)->bloom != 0;
+        render_settings.bloom_intensity = (*look_res)->bloom_intensity;
+        render_settings.bloom_threshold = (*look_res)->bloom_threshold;
     }
     if (render_settings.version != last_settings_version_) {
         last_settings_version_ = render_settings.version;

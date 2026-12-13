@@ -13,13 +13,23 @@ public static const uint MESH_ATTRIBUTES = 0xFFFFFFFEu;
 struct TonemapPushConstants
 {
     float exposure;
-    float3 _pad;
+    // 1 when `bloom_map` holds this frame's glow, 0 when the frame has none. The material
+    // always binds a descriptor (the default white texture fills the gap), so the multiply is
+    // what turns that placeholder into "no glow".
+    float bloom;
+    float2 _pad;
 };
 
 [vk::push_constant] TonemapPushConstants pc;
 
 [[vk::binding(1, 1)]]
 Sampler2D albedo_map;
+
+// Already-blurred glow of this frame, in the same exposed units as the scene below. The bloom
+// pass multiplies its own intensity, so this is a plain add before the curve: a highlight that
+// spills has to be part of what the curve compresses, not a layer on top of the encoded image.
+[[vk::binding(2, 1)]]
+Sampler2D bloom_map;
 
 struct VSOutput
 {
@@ -64,6 +74,6 @@ float3 EncodeSrgb(float3 c)
 [shader("fragment")]
 float4 fsMain(VSOutput input) : SV_Target
 {
-    float3 hdr = albedo_map.Sample(input.uv).rgb * pc.exposure;
+    float3 hdr = albedo_map.Sample(input.uv).rgb * pc.exposure + bloom_map.Sample(input.uv).rgb * pc.bloom;
     return float4(EncodeSrgb(AcesFilmic(hdr)), 1.0);
 }

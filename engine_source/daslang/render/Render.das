@@ -52,8 +52,8 @@ struct DirectionalLightC {
 }
 
 //! Mirrors `SceneSettingsData` in RenderCommon.hpp: exposure, the SSAO switch as a 32-bit
-//! word, the two SSAO knobs, and the sun's cascaded shadow switch and reach. Six 32-bit
-//! fields, 24 bytes, the size the script side allocates.
+//! word, the two SSAO knobs, the sun's cascaded shadow switch and reach, and the bloom switch,
+//! intensity and threshold. Nine 32-bit fields, 36 bytes, the size the script side allocates.
 struct SceneSettingsC {
     exposure        : float
     ssao            : uint
@@ -61,6 +61,9 @@ struct SceneSettingsC {
     ssao_intensity  : float
     csm             : uint
     shadow_distance : float
+    bloom           : uint
+    bloom_intensity : float
+    bloom_threshold : float
 }
 
 var scene_settingsC : SceneSettingsC
@@ -72,7 +75,8 @@ var scene_settingsC : SceneSettingsC
 [export]
 def GetSceneSettings() : SceneSettingsC? {
     scene_settingsC = SceneSettingsC(exposure = 1.0f, ssao = 1u, ssao_radius = 0.75f, ssao_intensity = 1.0f,
-                                     csm = 1u, shadow_distance = 80.0f)
+                                     csm = 1u, shadow_distance = 80.0f, bloom = 1u, bloom_intensity = 0.10f,
+                                     bloom_threshold = 1.2f)
 
     var found = false
     query() $(eid : EntityId; look : SceneSettings) {
@@ -86,6 +90,9 @@ def GetSceneSettings() : SceneSettingsC? {
         scene_settingsC.ssao_intensity = look.ssao_intensity
         scene_settingsC.csm = look.csm ? 1u : 0u
         scene_settingsC.shadow_distance = look.shadow_distance
+        scene_settingsC.bloom = look.bloom ? 1u : 0u
+        scene_settingsC.bloom_intensity = look.bloom_intensity
+        scene_settingsC.bloom_threshold = look.bloom_threshold
     }
 
     return unsafe(addr(scene_settingsC))

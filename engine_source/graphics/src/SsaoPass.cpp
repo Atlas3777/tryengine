@@ -60,16 +60,6 @@ struct BlurPushConstants {
 
 static_assert(sizeof(BlurPushConstants) == 16);
 
-//! Bind shader and the fullscreen raster state of an AO pass: no depth, no culling, one
-//! target, the whole viewport.
-void BindFullscreen(VkCommandBuffer cmd, const Shader& shader, VkExtent2D extent) {
-    SetViewportScissor(cmd, extent);
-    ApplyRasterState(cmd, {.cull_mode = VK_CULL_MODE_NONE, .depth_test = false, .depth_write = false});
-    VkShaderStageFlagBits stages[] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
-    VkShaderEXT shaders[] = {shader.vertex_shader, shader.fragment_shader};
-    vkCmdBindShadersEXT(cmd, 2, stages, shaders);
-}
-
 bool CreatePointSampler(VkDevice device, VkSampler& sampler) {
     if (sampler != VK_NULL_HANDLE)
         return true;
@@ -172,7 +162,7 @@ void SsaoPass::Execute(RGExecuteContext& ctx) {
         params.power = kSsaoPower;
         TransientAllocation params_alloc = ctx.AllocateTransient(&params, sizeof(params), alignof(SsaoParamsGPU));
 
-        BindFullscreen(ctx.cmd_buffer, *shader, {desc.width, desc.height});
+        BindFullscreenShader(ctx.cmd_buffer, *shader, {desc.width, desc.height});
 
         VkDescriptorImageInfo info{};
         info.sampler = point_sampler_;
@@ -267,7 +257,7 @@ void SsaoBlurPass::Execute(RGExecuteContext& ctx) {
 
     Shader* shader = shader_.Get();
     if (enabled_ && shader != nullptr && device_ != nullptr && EnsurePointSampler(*device_)) {
-        BindFullscreen(ctx.cmd_buffer, *shader, {desc.width, desc.height});
+        BindFullscreenShader(ctx.cmd_buffer, *shader, {desc.width, desc.height});
 
         VkDescriptorImageInfo info{};
         info.sampler = point_sampler_;

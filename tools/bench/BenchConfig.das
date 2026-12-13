@@ -56,6 +56,12 @@ struct public BenchConfig {
     //! this is the only shadow path, and with RT on it is the one `forward+csm` measures;
     //! `shadows = false` keeps the sun but drops its shadows on both paths.
     csm        : bool = true
+    //! Bloom of the scene highlights, seeded into `SceneSettings` like the rest of the look.
+    //! `--bloom false` is the flat HDR frame the pass is measured against.
+    bloom      : bool = true
+    //! Glow multiplier and the luminance where the bright pass starts, in exposed units.
+    bloom_intensity : float = 0.10
+    bloom_threshold : float = 1.2
 }
 
 def private EnvText(name : string) : string {
@@ -108,6 +114,15 @@ def public Parse() : BenchConfig {
     }
     cfg.ssao = EnvFlag("TRY_SSAO", cfg.ssao)
     cfg.csm = EnvFlag("TRY_CSM", cfg.csm)
+    cfg.bloom = EnvFlag("TRY_BLOOM", cfg.bloom)
+    let bloom_intensity = EnvText("TRY_BLOOM_INTENSITY")
+    if (!empty(bloom_intensity)) {
+        cfg.bloom_intensity = clamp(to_float(bloom_intensity), 0.0, 1.0)
+    }
+    let bloom_threshold = EnvText("TRY_BLOOM_THRESHOLD")
+    if (!empty(bloom_threshold)) {
+        cfg.bloom_threshold = clamp(to_float(bloom_threshold), 0.0, 8.0)
+    }
 
     let camera = EnvText("TRY_BENCH_CAMERA")
     if (!empty(camera)) {
@@ -120,7 +135,7 @@ def public Parse() : BenchConfig {
 //! One line for the log: the report is compared across runs, so the settings a run used must
 //! be recoverable from its own log.
 def public Describe(cfg : BenchConfig) : string {
-    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} shadows={cfg.shadows} camera={cfg.camera} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao} csm={cfg.csm}"
+    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} shadows={cfg.shadows} camera={cfg.camera} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao} csm={cfg.csm} bloom={cfg.bloom} bloom_intensity={cfg.bloom_intensity} bloom_threshold={cfg.bloom_threshold}"
 }
 
 //! What was actually built, in one line: defaults fill in what the command line did not say, and

@@ -8,6 +8,7 @@
 #include "engine/core/Assert.hpp"
 #include "engine/core/Engine.hpp"
 #include "engine/core/Profiler.hpp"
+#include "engine/graphics/BloomPass.hpp"
 #include "engine/graphics/CsmPass.hpp"
 #include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
@@ -71,6 +72,9 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     // `TonemapPass` reads `SceneColor` directly. The node is always here so the graph order
     // (and the `TaaResolved` flag it publishes) does not depend on the menu.
     rg_.AddNode<tryengine::graphics::TaaPass>(kEditorScope);
+    // Сияние читает уже разрешённый HDR и добавляется тонмаппингом: кривая должна видеть кадр
+    // вместе с ореолом, иначе пересвет обрезается до того, как успел растенься.
+    rg_.AddNode<tryengine::graphics::BloomPass>(kEditorScope);
     // Сцена HDR-ная: тонмаппинг сводит её к дисплею до апскейла и оверлеев — те пишут
     // авторские цвета и не должны проходить через кривую.
     rg_.AddNode<tryengine::graphics::TonemapPass>(kEditorScope);
@@ -93,6 +97,7 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     rg_.AddNode<tryengine::graphics::SkyPass>(kGameScope);
     // Тот же проход и в игровом scope: вьюпорт и игра обязаны показывать одну картинку.
     rg_.AddNode<tryengine::graphics::TaaPass>(kGameScope);
+    rg_.AddNode<tryengine::graphics::BloomPass>(kGameScope);
     rg_.AddNode<tryengine::graphics::TonemapPass>(kGameScope);
     // The game view is the temporal scope too; its own NGX feature keeps the history apart
     // from the scene view's.
@@ -216,6 +221,9 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
         render_settings.ssao_intensity = (*look_res)->ssao_intensity;
         render_settings.csm = (*look_res)->csm != 0;
         render_settings.csm_distance = (*look_res)->shadow_distance;
+        render_settings.bloom = (*look_res)->bloom != 0;
+        render_settings.bloom_intensity = (*look_res)->bloom_intensity;
+        render_settings.bloom_threshold = (*look_res)->bloom_threshold;
     }
     if (render_settings.version != last_settings_version_) {
         last_settings_version_ = render_settings.version;

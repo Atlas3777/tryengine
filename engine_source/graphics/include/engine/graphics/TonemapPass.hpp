@@ -45,21 +45,25 @@ public:
     void Execute(RGExecuteContext& ctx) override;
 
 private:
-    //! Материал на шейдер тональной компрессии: он же держит дескриптор входной картинки.
-    //! Пересобирается, когда граф пересоздал `SceneColor` (ресайз, смена апскейла).
-    void BindSource(VulkanDevice& device, VkImageView view);
+    //! Материал на шейдер тональной компрессии: он же держит дескрипторы входной картинки и
+    //! сияния. Пересобирается, когда граф пересоздал `SceneColor` (ресайз, смена апскейла)
+    //! или `BloomColor`.
+    void BindSource(VulkanDevice& device, VkImageView view, VkImageView bloom);
 
     resources::ResourceHandle<Shader> shader_;
     bool load_requested_ = false;
     VulkanDevice* device_ = nullptr;
     eastl::unique_ptr<Material> material_;
     VkImageView source_view_ = VK_NULL_HANDLE;
+    //! Сияние этого кадра; ноль — пасс сияния не отдал таргет, и добавка выключена.
+    VkImageView bloom_view_ = VK_NULL_HANDLE;
     float exposure_ = 1.0f;
     //! Этот кадр читает `TaaColor` (TAA включён), а не `SceneColor`. Флаг публикует `TaaPass`
     //! в CPU-борде; без него режим менялся бы только при пересборке графа.
     bool taa_input_ = false;
 
     RGResourceHandle color_;
+    RGResourceHandle bloom_;
     RGResourceHandle display_;
 };
 
