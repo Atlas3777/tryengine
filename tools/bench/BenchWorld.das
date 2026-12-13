@@ -164,13 +164,25 @@ def public BuildSettings(exposure : float; ssao : bool; csm : bool; bloom : bool
 }
 
 //! The sun. Shadows are a ray query built against the same TLAS the meshes feed, so this is
-//! the only switch the shadow benchmark needs.
-def public BuildSun(cast_shadows : bool) : EntityId {
+//! the only switch the shadow benchmark needs. `time_of_day` below zero keeps the authored
+//! heading; otherwise it puts the sun on the solar path, which is how the night preset is
+//! reached without a scene document.
+def public BuildSun(cast_shadows : bool; time_of_day : float) : EntityId {
     let eid = Spawn()
     ApplyEntityTransform(eid, float3(0.0, 0.0, 12.0), float4(0.0, 0.0, 0.0, 1.0), float3(1.0, 1.0, 1.0))
     EcsSet(eid, Name(value = "Sun"))
     EcsSet(eid, DirectionalLight(direction = normalize(float3(0.4, 0.35, 0.85)), intensity = 3.0,
-                                 cast_shadows = cast_shadows))
+                                 cast_shadows = cast_shadows, time_of_day = time_of_day))
+    return eid
+}
+
+//! The scene's atmosphere and night sky. The benchmark always builds the component, so a run
+//! can exercise the same `GetSkySettings` path the editor and the game use; `aurora = 0` is
+//! the clear sky the other runs were measured with.
+def public BuildSky(aurora : float; overcast : float) : EntityId {
+    let eid = Spawn()
+    EcsSet(eid, Name(value = "Sky"))
+    EcsSet(eid, Sky(aurora = aurora, overcast = overcast))
     return eid
 }
 

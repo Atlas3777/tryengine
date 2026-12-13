@@ -127,6 +127,11 @@ void GameRender::Render(tryengine::core::Engine& engine, tryengine::graphics::Vu
         render_settings.bloom_intensity = (*look_res)->bloom_intensity;
         render_settings.bloom_threshold = (*look_res)->bloom_threshold;
     }
+    // Sky, weather and aurora of the scene; the same block reaches the sky pass, the
+    // material ambient and the ray tracer. It also carries the clock the aurora moves on.
+    auto sky_res = script.SimpleReturnUnsafe<"GetSkySettings", tryengine::graphics::SkySettings*>();
+    if (sky_res.has_value() && *sky_res != nullptr)
+        render_settings.sky = *(*sky_res);
     if (render_settings.version != last_settings_version_) {
         last_settings_version_ = render_settings.version;
         rg_.Invalidate();

@@ -7,6 +7,7 @@
 
 import engine.common;
 import engine.geometry;
+import engine.sky;
 
 public struct PointLight
 {
@@ -68,6 +69,11 @@ public struct FragmentData
     // without a second padding rule on the C++ side.
     public float2      _tail;
     public ShadowData  shadow;
+    // Atmosphere, weather, night sky and aurora of this frame. A pointer because the same
+    // 52-byte block is read by the sky pass and the ray tracer, and a BDA keeps this struct
+    // from growing with it; the tail padding keeps the C++ mirror 16-byte sized.
+    public SkySettings* sky;
+    public float2       _skyTail;
 };
 
 public struct DrawPushConstants<TFragmentData>

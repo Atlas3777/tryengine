@@ -39,6 +39,10 @@ private:
     eastl::vector<MeshDrawCall> draw_queue_;
     eastl::vector<PointLightGPU> point_lights_;
     DirectionalLightGPU sun_{};
+    //! Atmosphere, weather and night sky of this frame, from `RenderSettings::sky`. It travels
+    //! to every material shader by pointer, so ambient and reflections read the same model the
+    //! sky pass draws.
+    SkySettings sky_{};
     //! Frame's ray-tracing scene, used to build the TLAS and to bind it as a push descriptor.
     RayTracingScene* ray_tracing_ = nullptr;
     //! Device the samplers belong to; `Collect` fills it, the destructor needs it.

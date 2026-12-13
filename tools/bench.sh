@@ -11,6 +11,11 @@
 #   tools/bench.sh --seconds 60             # longer window
 #   tools/bench.sh --repeats 3 --save       # 3 runs, keep the median as the baseline
 #   tools/bench.sh --sweep lights=0,10,24   # one run per value of one knob
+#   tools/bench.sh --sun true --sun-time 18.2     # the sun on its evening path
+#   tools/bench.sh --sun-time 0 --aurora 1 --camera north   # night preset in the aurora camera
+#   tools/bench.sh --overcast 1                  # the weather lid: grey sky, dim sun
+#   tools/bench.sh --ray-trace                   # the reference tracer instead of the raster path
+#   tools/bench.sh --camera north                 # stand still and look at the northern sky
 #   tools/bench.sh --sweep shadows=false,true
 #   tools/bench.sh --upscaler dlss-quality      # scene at 1280x720, NVIDIA DLSS up to the target
 #   tools/bench.sh --upscaler dlss-dlaa          # scene at the target size, DLSS anti-aliasing only
@@ -92,6 +97,9 @@ bodies=""
 basin=""
 lights=""
 sun=""
+sun_time=""
+aurora=""
+overcast=""
 shadows=""
 sweep=""
 present_note=""
@@ -107,6 +115,7 @@ bloom=""
 bloom_intensity=""
 bloom_threshold=""
 no_rt=0
+ray_trace=0
 
 usage() {
     sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2
@@ -129,6 +138,9 @@ while [[ $# -gt 0 ]]; do
         --size) size="${2:?}"; shift ;;
         --camera) camera="${2:?}"; shift ;;
         --sun) sun="${2:?}"; shift ;;
+        --sun-time) sun_time="${2:?}"; shift ;;
+        --aurora) aurora="${2:?}"; shift ;;
+        --overcast) overcast="${2:?}"; shift ;;
         --shadows) shadows="${2:?}"; shift ;;
         --upscaler) upscaler="${2:?}"; shift ;;
         --dlss-preset) preset="${2:?}"; shift ;;
@@ -141,6 +153,7 @@ while [[ $# -gt 0 ]]; do
         --bloom-intensity) bloom_intensity="${2:?}"; shift ;;
         --bloom-threshold) bloom_threshold="${2:?}"; shift ;;
         --no-rt) no_rt=1 ;;
+        --ray-trace) ray_trace=1 ;;
         --sweep) sweep="${2:?}"; shift ;;
         --save) save_baseline=1 ;;
         --no-build) do_build=0 ;;
@@ -312,6 +325,9 @@ run_once() {
     [[ -n "$basin" ]] && env_args+=("TRY_BENCH_BASIN=$basin")
     [[ -n "$lights" ]] && env_args+=("TRY_BENCH_LIGHTS=$lights")
     [[ -n "$sun" ]] && env_args+=("TRY_BENCH_SUN=$sun")
+    [[ -n "$sun_time" ]] && env_args+=("TRY_BENCH_SUN_TIME=$sun_time")
+    [[ -n "$aurora" ]] && env_args+=("TRY_BENCH_AURORA=$aurora")
+    [[ -n "$overcast" ]] && env_args+=("TRY_BENCH_OVERCAST=$overcast")
     [[ -n "$shadows" ]] && env_args+=("TRY_BENCH_SHADOWS=$shadows")
     [[ -n "$ssao" ]] && env_args+=("TRY_SSAO=$ssao")
     [[ -n "$csm" ]] && env_args+=("TRY_CSM=$csm")
@@ -321,6 +337,7 @@ run_once() {
     [[ -n "$bloom_intensity" ]] && env_args+=("TRY_BLOOM_INTENSITY=$bloom_intensity")
     [[ -n "$bloom_threshold" ]] && env_args+=("TRY_BLOOM_THRESHOLD=$bloom_threshold")
     (( no_rt )) && env_args+=("TRY_NO_RT=1")
+    (( ray_trace )) && env_args+=("TRY_RAY_TRACE=1")
     env_args+=("$@")
 
     if [[ -n "$frames" ]]; then

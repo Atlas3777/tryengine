@@ -4,6 +4,33 @@
 
 namespace tryengine::graphics {
 
+//! Mirror of `SkyC` in `tryengine/render/Render.das`: the scene's atmosphere, weather, night
+//! sky and aurora. Plain floats in the script's order — the struct travels as a BDA pointer
+//! into three shaders (sky, standard material, ray tracer), and Slang lays floats out in the
+//! same order, so the fields are read as they are written.
+//!
+//! The authoring values live in the `Sky` component, the script fills this block from it once
+//! per frame (`GetSkySettings`), and the apps copy it into `RenderSettings::sky` exactly like
+//! `SceneSettings`. `time` is the only runtime field: seconds of the root clock, which the
+//! aurora reads to move.
+struct SkySettings {
+    float rayleigh = 1.6f;
+    float mie = 0.5f;
+    float mie_anisotropy = 0.76f;
+    float overcast = 0.0f;
+    float haze = 0.0f;
+    float stars = 1.0f;
+    float moon = 1.0f;
+    float moon_phase = 0.5f;
+    float aurora = 0.0f;
+    float aurora_speed = 0.5f;
+    float aurora_height = 180.0f;
+    float aurora_scale = 1.0f;
+    float time = 0.0f;
+};
+
+static_assert(sizeof(SkySettings) == 52, "SkySettings must match SkyC in tryengine/render/Render.das");
+
 //! Куда приходит картинка сцены: сразу в целевое разрешение или через апскейлер.
 //! `Dlss` доступен только там, где `RenderFeatures::dlss` — решение принял драйвер, а не
 //! настройка, поэтому меню и предлагает пункт по этому флагу. `Taa` — не апскейл, а
@@ -152,6 +179,11 @@ struct RenderSettings {
     bool bloom = true;
     float bloom_intensity = 0.10f;
     float bloom_threshold = 1.2f;
+
+    //! Атмосфера, погода, звёзды и сияние: транспорт блока `Sky` сцены. Не пересобирает
+    //! граф — шейдеры читают его по указателю каждый кадр, поэтому правка любого ползунка
+    //! видна сразу, в том числе в ray tracer'е.
+    SkySettings sky{};
 
     //! Счётчик правок из настроек. Граф собирается под разрешение рендера, поэтому смена
     //! режима или качества требует пересборки — приложение сравнивает счётчик с прошлым

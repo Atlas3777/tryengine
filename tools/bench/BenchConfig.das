@@ -39,6 +39,13 @@ struct public BenchConfig {
     basin      : float = 4.0
     lights     : int = 24
     sun        : bool = true
+    //! Hours on the sun's solar path; negative keeps the authored heading. `--sun-time 0` is
+    //! the night preset: the sky shows the stars, the moon and whatever `aurora` asks for.
+    sun_time   : float = -1.0
+    //! Aurora strength of the scene's `Sky` component. Zero builds the clear sky.
+    aurora     : float = 0.0
+    //! Weather of the same component: an overcast lid dims the sun and hides the night sky.
+    overcast   : float = 0.0
     shadows    : bool = true
     //! `orbit` moves the camera along the spline, `fixed` keeps it still.
     camera     : string = "orbit"
@@ -104,6 +111,18 @@ def public Parse() : BenchConfig {
     }
     cfg.lights = max(0, EnvInt("TRY_BENCH_LIGHTS", cfg.lights))
     cfg.sun = EnvFlag("TRY_BENCH_SUN", cfg.sun)
+    let sun_time = EnvText("TRY_BENCH_SUN_TIME")
+    if (!empty(sun_time)) {
+        cfg.sun_time = clamp(to_float(sun_time), -1.0f, 24.0f)
+    }
+    let aurora = EnvText("TRY_BENCH_AURORA")
+    if (!empty(aurora)) {
+        cfg.aurora = clamp(to_float(aurora), 0.0f, 1.0f)
+    }
+    let overcast = EnvText("TRY_BENCH_OVERCAST")
+    if (!empty(overcast)) {
+        cfg.overcast = clamp(to_float(overcast), 0.0f, 1.0f)
+    }
     cfg.shadows = EnvFlag("TRY_BENCH_SHADOWS", cfg.shadows)
     cfg.steps = max(1, EnvInt("TRY_BENCH_STEPS", cfg.steps))
     cfg.capture_mb = max(1, EnvInt("TRY_BENCH_CAPTURE_MB", cfg.capture_mb))
@@ -135,7 +154,7 @@ def public Parse() : BenchConfig {
 //! One line for the log: the report is compared across runs, so the settings a run used must
 //! be recoverable from its own log.
 def public Describe(cfg : BenchConfig) : string {
-    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} shadows={cfg.shadows} camera={cfg.camera} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao} csm={cfg.csm} bloom={cfg.bloom} bloom_intensity={cfg.bloom_intensity} bloom_threshold={cfg.bloom_threshold}"
+    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} sun_time={cfg.sun_time} aurora={cfg.aurora} overcast={cfg.overcast} shadows={cfg.shadows} camera={cfg.camera} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao} csm={cfg.csm} bloom={cfg.bloom} bloom_intensity={cfg.bloom_intensity} bloom_threshold={cfg.bloom_threshold}"
 }
 
 //! What was actually built, in one line: defaults fill in what the command line did not say, and
@@ -153,8 +172,17 @@ def public DescribeScene(cfg : BenchConfig) : string {
         // a trace per pixel, the shadow map costs four extra draws.
         let path = cfg.csm ? "cascaded shadow maps" : "ray-query shadows"
         text += cfg.shadows ? ", sun with {path}" : ", sun without shadows"
+        if (cfg.sun_time >= 0.0) {
+            text += ", sun at {cfg.sun_time} h"
+        }
     } else {
         text += ", no sun"
+    }
+    if (cfg.aurora > 0.0) {
+        text += ", aurora {cfg.aurora}"
+    }
+    if (cfg.overcast > 0.0) {
+        text += ", overcast {cfg.overcast}"
     }
     return text
 }

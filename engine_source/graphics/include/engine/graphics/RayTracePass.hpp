@@ -91,6 +91,11 @@ public:
         //! The history buffer exists only while the pass accumulates; the shader guards both
         //! its read and its write with this flag.
         uint32_t history_enabled = 0;
+        //! Atmosphere, weather, night sky and aurora of this frame, the same block the sky
+        //! pass and the material read. The tracer evaluates it for escaping rays, so a night
+        //! reflection shows the stars and the aurora instead of yesterday's gradient.
+        VkDeviceAddress sky = 0;
+        float _tail[2] = {0.0f, 0.0f};  // keeps the C++ mirror 16-byte sized
     };
 
     void BuildTables();
@@ -114,6 +119,8 @@ public:
     resources::ResourceHandle<Shader> shader_;
     CameraData camera_{};
     DirectionalLightGPU sun_{};
+    //! Atmosphere, weather and night sky of this frame, from `RenderSettings::sky`.
+    SkySettings sky_{};
     VkExtent2D extent_{};
 
     VmaAllocation history_allocation_ = VK_NULL_HANDLE;

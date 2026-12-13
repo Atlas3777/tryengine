@@ -79,6 +79,12 @@ def private OnSceneLoaded(name : string; path : string; empty : bool) {
         EcsSet(dir_light, Name(value = "Directional Light"))
         ApplyEntityTransform(dir_light, float3(3.0f, -4.0f, 4.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
         EcsSet(dir_light, DirectionalLight())
+
+        // A new scene has a sky like it has a sun: the node makes the atmosphere, the weather
+        // and the aurora reachable in the Inspector without hiding them in a defaults table.
+        let sky = Spawn()
+        EcsSet(sky, Name(value = "Sky"))
+        EcsSet(sky, Sky())
     }
 }
 

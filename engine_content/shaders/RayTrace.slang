@@ -72,6 +72,9 @@ public struct TraceScene
     public TraceInstance* instances;
     public TraceMaterial* materials;
     public uint     historyEnabled;  // 0 = no buffer this frame: do not touch `history`
+    //! Atmosphere, weather, night sky and aurora, the same block the raster path reads.
+    public SkySettings* sky;
+    public float2   _tail;          // keeps the C++ mirror 16-byte sized
 };
 
 struct RayTracePushConstants
@@ -227,22 +230,19 @@ bool Occluded(float3 origin, float3 direction)
 // SHADING
 // ============================================================================
 
-//! Radiance an escaping ray sees: the shared sky gradient plus the sun's halo. The visible
-//! disc belongs to the sky pass; a reflection only needs the glow.
-float3 SkyRadiance(float3 direction, float3 toLight, float3 sunRadiance)
-{
-    return SkyGradient(direction) + SkyGlow(direction, toLight, sunRadiance);
-}
-
 //! Roughness up to which a reflection is a ray and not a lobe. GGX uses `roughness` squared
 //! as its width, so 0.15 is a few degrees: narrower than that the mirror ray is the lobe.
 static const float MIRROR_ROUGHNESS = 0.15;
+//! The tracer is a reference image, not the game path: it can afford a cleaner atmosphere
+//! than the sky pass, and reflections of the aurora are what sells an ice scene at night.
+static const int SKY_TRACE_STEPS = 6;
 
 float3 TracePath(float3 origin, float3 direction, inout uint state)
 {
     float3 radiance = float3(0.0, 0.0, 0.0);
     float3 throughput = float3(1.0, 1.0, 1.0);
 
+    SkySettings sky = *pc.scene->sky;
     const float3 L = pc.scene->sunDirection;
     const float3 sunRadiance = UnpackColorRgb(pc.scene->sunColor) * pc.scene->sunIntensity;
 
@@ -251,7 +251,7 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         Hit hit = Trace(origin, direction);
         if (!hit.hit)
         {
-            radiance += throughput * SkyRadiance(direction, L, sunRadiance);
+            radiance += throughput * SkyRadiance(sky, direction, L, sunRadiance, SKY_TRACE_STEPS);
             break;
         }
 
@@ -281,11 +281,11 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         if (dot(normal, L) > 0.0 && pc.scene->sunShadows != 0u &&
             Occluded(hit.position + normal * SHADOW_BIAS, L))
             shadow = 0.0;
-        radiance += throughput * EvaluateDirect(surface, normal, V, L, sunRadiance, shadow);
+        radiance += throughput * EvaluateDirect(surface, normal, V, L, sunRadiance * SunWeather(sky), shadow);
 
         // Diffuse sky light. The specular half is the traced reflection below, not a separate
         // term, so it is not added twice.
-        radiance += throughput * AmbientDiffuse(surface, SkyAmbient(normal));
+        radiance += throughput * AmbientDiffuse(surface, SkyAmbient(sky, normal, L, sunRadiance));
 
         // A lobe wide enough to blur the room is not something four rays can integrate: a
         // stochastic sample of a high-contrast room lands either on the bright side or on the
@@ -304,7 +304,7 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
             // so a sheet in the sun keeps a sheen instead of turning into white plastic. An
             // inside hit sees no sky, so only the entering surface adds the reflection.
             if (front)
-                radiance += throughput * f_amb * SkyRadiance(reflected, L, sunRadiance);
+                radiance += throughput * f_amb * SkyRadiance(sky, reflected, L, sunRadiance, SKY_TRACE_STEPS);
 
             float eta = front ? (1.0 / surface.ior) : surface.ior;
             float cosI = max(dot(-direction, normal), 1e-4);
@@ -331,7 +331,7 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         }
         else
         {
-            radiance += throughput * AmbientSpecular(surface, normal, V);
+            radiance += throughput * AmbientSpecular(surface, normal, V, sky, L, sunRadiance);
             break;
         }
 

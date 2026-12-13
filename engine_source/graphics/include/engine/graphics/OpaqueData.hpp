@@ -70,12 +70,18 @@ struct alignas(16) FragmentDataGPU {
     //! Cascades of the sun's shadow map, filled by `OpaquePass` from what `CsmPass` fitted
     //! this frame. Zero `count` is the "no cascaded shadows" path of the material.
     ShadowDataGPU shadow;
+    //! Atmosphere, weather and night sky of this frame, the same block the sky pass and the
+    //! ray tracer read. A pointer keeps this block independent of the 52-byte sky layout; the
+    //! tail padding is what makes the C++ size 16-byte aligned like the Slang one.
+    SkySettings* sky = nullptr;
+    das::float2 _sky_tail;
 };
 
-static_assert(sizeof(FragmentDataGPU) == 448, "FragmentDataGPU must match FragmentData in engine/opaque.slang");
+static_assert(sizeof(FragmentDataGPU) == 464, "FragmentDataGPU must match FragmentData in engine/opaque.slang");
 static_assert(offsetof(FragmentDataGPU, mip_bias) == 92);
 static_assert(offsetof(FragmentDataGPU, screen_size) == 96);
 static_assert(offsetof(FragmentDataGPU, shadow) == 112);
+static_assert(offsetof(FragmentDataGPU, sky) == 448);
 
 struct PushConstants {
     VkDeviceAddress objects;   // BDA to the frame's GPUObjectData array

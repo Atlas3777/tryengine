@@ -15,6 +15,7 @@
 #include "engine/graphics/DeferredGpuDelete.hpp"
 #include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
+#include "engine/graphics/RayTracePass.hpp"
 #include "engine/graphics/RenderCommon.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/SkyPass.hpp"
@@ -60,6 +61,9 @@ OffscreenRender::OffscreenRender(RenderGraph& render_graph, FrameSync& frame_syn
     rg_.AddNode<TonemapPass>(kMainScope);
     rg_.AddNode<UpscalePass>(kMainScope);
     rg_.AddNode<UiPass>(kMainScope, kMainScope);
+    // The tracer (TRY_RAY_TRACE=1) overwrites the finished image, so it is the last writer of
+    // `ForwardColor`; `BlitPass` copies whatever it produced.
+    rg_.AddNode<RayTracePass>(kMainScope, kMainScope);
     rg_.AddNode<BlitPass>(kMainScope);
 }
 
@@ -128,6 +132,11 @@ void OffscreenRender::Render(Engine& engine, VulkanDevice& device) {
         render_settings.bloom_intensity = (*look_res)->bloom_intensity;
         render_settings.bloom_threshold = (*look_res)->bloom_threshold;
     }
+    // Sky, weather and aurora of the scene. `time` comes from the script's root clock, so the
+    // benchmark's aurora moves exactly as it does in the game.
+    auto sky_res = script.SimpleReturnUnsafe<"GetSkySettings", SkySettings*>();
+    if (sky_res.has_value() && *sky_res != nullptr)
+        render_settings.sky = *(*sky_res);
     if (render_settings.version != last_settings_version_) {
         last_settings_version_ = render_settings.version;
         rg_.Invalidate();

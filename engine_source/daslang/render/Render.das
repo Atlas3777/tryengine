@@ -8,6 +8,7 @@ require tryengine/ecs/Types
 require tryengine/ecs/TransformSystem
 require tryengine/render/Model
 require tryengine/render/Skinning
+require tryengine/core/Time
 require tryRenderer
 require tryResources
 require daslib/math_boost
@@ -99,7 +100,78 @@ def GetSceneSettings() : SceneSettingsC? {
     return unsafe(addr(scene_settingsC))
 }
 
+//! Mirrors `SkySettings` in RenderSettings.hpp: atmosphere, weather, night sky and aurora.
+//! Thirteen floats in the same order; the shaders read the block through a BDA pointer, so
+//! the order and the types are the whole contract.
+[cpp_layout]
+struct SkyC {
+    rayleigh       : float
+    mie            : float
+    mie_anisotropy : float
+    overcast       : float
+    haze           : float
+    stars          : float
+    moon           : float
+    moon_phase     : float
+    aurora         : float
+    aurora_speed   : float
+    aurora_height  : float
+    aurora_scale   : float
+    time           : float
+}
+
+var skyC : SkyC
+
+//! The scene's atmosphere and night sky. The first entity carrying `Sky` wins; without one
+//! the clear-sky defaults are returned, so a scene authored before the component keeps a
+//! plausible sky. `time` is the root clock, not authored state: the aurora is a view effect
+//! and keeps moving while gameplay is paused.
+[export]
+def GetSkySettings() : SkyC? {
+    var clock = 0.0f
+    if (root_clock.slot_ >= 0) {
+        clock = float(TimeTotal(root_clock))
+    }
+    skyC = SkyC(rayleigh = 1.6f, mie = 0.5f, mie_anisotropy = 0.76f, overcast = 0.0f, haze = 0.0f,
+                stars = 1.0f, moon = 1.0f, moon_phase = 0.5f, aurora = 0.0f, aurora_speed = 0.5f,
+                aurora_height = 180.0f, aurora_scale = 1.0f, time = clock)
+
+    var found = false
+    query() $(eid : EntityId; sky : Sky) {
+        if (found) {
+            return
+        }
+        found = true
+        skyC.rayleigh = sky.rayleigh
+        skyC.mie = sky.mie
+        skyC.mie_anisotropy = sky.mie_anisotropy
+        skyC.overcast = sky.overcast
+        skyC.haze = sky.haze
+        skyC.stars = sky.stars
+        skyC.moon = sky.moon
+        skyC.moon_phase = sky.moon_phase
+        skyC.aurora = sky.aurora
+        skyC.aurora_speed = sky.aurora_speed
+        skyC.aurora_height = sky.aurora_height
+        skyC.aurora_scale = sky.aurora_scale
+    }
+
+    return unsafe(addr(skyC))
+}
+
 var directional_lightC : DirectionalLightC
+
+//! Unit vector from the ground toward the sun at `hours`, on the solar path of `latitude`.
+//! Declination is zero (equinox): x is east, y is north and z is up, so the sun rises in the
+//! east at 6, stays low in the south at noon and sets in the west at 18. The caller still
+//! applies the entity's world rotation, so the whole path can be swung by the gizmo.
+def private SunDirection(hours : float; latitude : float) : float3 {
+    let hour_angle = (hours - 12.0f) * (PI / 12.0f)
+    let phi = radians(clamp(latitude, 0.0f, 89.9f))
+    let sin_hour = sin(hour_angle)
+    let cos_hour = cos(hour_angle)
+    return normalize(float3(-sin_hour, -sin(phi) * cos_hour, cos(phi) * cos_hour))
+}
 
 // One directional light per scene: the first entity that carries the component wins and the
 // rest are ignored. Without the component the GPU block is all zeros, and both the shading
@@ -133,7 +205,13 @@ def get_directional_light() : DirectionalLightC? {
         let authored_len = length(authored)
         // A zero or near-zero authored direction would make every dot product NaN; fall back
         // to a light straight above the scene.
-        let unit = authored_len > 1.0e-6f ? authored / authored_len : float3(0.0f, 0.0f, 1.0f)
+        var unit = authored_len > 1.0e-6f ? authored / authored_len : float3(0.0f, 0.0f, 1.0f)
+        // A time of day replaces the manual heading with the sun's place on the solar path.
+        // Sky, shading and shadows all read this one vector, so a low sun cannot light the
+        // snow from one side while the sky draws it on the other.
+        if (light.time_of_day >= 0.0f) {
+            unit = SunDirection(light.time_of_day, light.latitude)
+        }
         let dir = quat_mul_vec(rotation, unit)
         directional_lightC.direction = float4(dir.x, dir.y, dir.z, 1.0f)
         directional_lightC.color = unsafe(reinterpret<uint>(light.color))

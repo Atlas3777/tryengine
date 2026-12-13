@@ -232,6 +232,11 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
         render_settings.bloom_intensity = (*look_res)->bloom_intensity;
         render_settings.bloom_threshold = (*look_res)->bloom_threshold;
     }
+    // Небо, погода и сияние: блок `Sky` сцены. Он же приносит время для анимации сияния из
+    // корневого клока, поэтому читается каждый кадр и без компонента (тогда — умолчания).
+    auto sky_res = script.SimpleReturnUnsafe<"GetSkySettings", tryengine::graphics::SkySettings*>();
+    if (sky_res.has_value() && *sky_res != nullptr)
+        render_settings.sky = *(*sky_res);
     if (render_settings.version != last_settings_version_) {
         last_settings_version_ = render_settings.version;
         rg_.Invalidate();

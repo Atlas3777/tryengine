@@ -155,6 +155,13 @@ void BenchApp::Init(const BenchOptions& options) {
             if (end != distance && parsed > 0.0f)
                 settings.csm_distance = parsed;
         }
+        // The traced preview is a viewing mode, not a quality knob. It is here because it
+        // reads the same sky block the raster path does, and a layout mistake in `TraceScene`
+        // would otherwise only show up in the editor's View menu.
+        if (const char* ray_trace = std::getenv("TRY_RAY_TRACE")) {
+            settings.ray_trace = eastl::string_view(ray_trace) != "0";
+            settings.version++;
+        }
     }
     // DLSS и потолок MSAA спрашиваются у устройства один раз, до компиляции скриптов: меню
     // читает готовый ответ и не предлагает то, чего на этой машине нет.

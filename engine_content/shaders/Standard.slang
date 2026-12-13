@@ -206,9 +206,19 @@ PBRFragOutput fsMain(PBRVSOutput input)
     // belongs: it stands for the sky that the prepass showed is not reachable from here.
     // `screenSize` is the scene render target, so this addresses the AO target even when the
     // frame is rendered below the display resolution.
+    //
+    // The sky block is shared with the background and the ray tracer, so ambient, reflections
+    // and the visible sky agree on the same atmosphere, sun elevation and weather.
+    SkySettings sky = *pc.fragment->sky;
+    DirectionalLight sunLight = pc.fragment->sun;
+    bool hasSun = sunLight.direction.w > 0.5;
+    float3 toLight = hasSun ? normalize(sunLight.direction.xyz) : NO_SUN_DIRECTION;
+    float3 sunRadiance = UnpackColorRgb(sunLight.color) * sunLight.intensity;
+
     float2 screenUv = input.position.xy / pc.fragment->screenSize;
     float ao = ao_map.Sample(screenUv).r;
-    float3 ambient = AmbientDiffuse(surface, SkyAmbient(N)) + AmbientSpecular(surface, N, V);
+    float3 ambient = AmbientDiffuse(surface, SkyAmbient(sky, N, toLight, sunRadiance)) +
+                     AmbientSpecular(surface, N, V, sky, toLight, sunRadiance);
     float3 color = ambient * ao;
 
     // ---- 3. Point lights ----
@@ -246,16 +256,16 @@ PBRFragOutput fsMain(PBRVSOutput input)
     }
 
     // ---- 4. The scene's directional light (the sun) ----
-    DirectionalLight sunLight = pc.fragment->sun;
-    if (sunLight.direction.w > 0.5)
+    if (hasSun)
     {
-        float3 L = normalize(sunLight.direction.xyz);
+        float3 L = toLight;
         // A surface facing away from the sun is unlit, not shadowed: its ray would be traced
         // only to multiply the result by zero. On the stress scene the room's back faces are a
         // third of the frame, and the trace is the most expensive thing per pixel.
         float shadow = dot(N, L) > 0.0 ? sunShadow(input.outFragPos, N, L) : 0.0;
-        float3 radiance = UnpackColorRgb(sunLight.color) * sunLight.intensity;
-        color += EvaluateDirect(terms, L, radiance, shadow);
+        // Weather dims the direct sun; the sky block is where the weather lives, so the
+        // raster path, the traced path and the background all agree on it.
+        color += EvaluateDirect(terms, L, sunRadiance * SunWeather(sky), shadow);
     }
 
     PBRFragOutput output;

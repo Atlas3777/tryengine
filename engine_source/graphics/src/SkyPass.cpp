@@ -32,9 +32,9 @@ static_assert(sizeof(SkyCameraGPU) == 400, "SkyCameraGPU must match SkyCamera in
 struct SkyPushConstants {
     VkDeviceAddress camera;
     VkDeviceAddress sun;
+    VkDeviceAddress sky;
     float screen_width;
     float screen_height;
-    float _pad[2] = {0.0f, 0.0f};
 };
 
 static_assert(sizeof(SkyPushConstants) == 32, "SkyPushConstants must match Sky.slang");
@@ -43,6 +43,12 @@ static_assert(sizeof(SkyPushConstants) == 32, "SkyPushConstants must match Sky.s
 
 void SkyPass::Collect(CollectContext& ctx) {
     sun_ = CollectDirectionalLight(ctx.engine);
+    // The scene's atmosphere and night sky, filled by the app from its `Sky` component every
+    // frame. Absence of the system is the clear-sky default, like a scene without the
+    // component: the sky pass still draws a sky.
+    sky_ = SkySettings{};
+    if (const auto* settings = ctx.engine.TryGet<RenderSettings>())
+        sky_ = settings->sky;
     // Whether the frame writes motion vectors at all: they exist for a temporal upscaler, and
     // without one the sky would fill a full-resolution target that nobody reads.
     temporal_ = TemporalUpscaleActive(ctx.engine);
@@ -108,6 +114,7 @@ void SkyPass::Execute(RGExecuteContext& ctx) {
 
     TransientAllocation camera_alloc = ctx.AllocateTransient(&camera, sizeof(camera), alignof(SkyCameraGPU));
     TransientAllocation sun_alloc = ctx.AllocateTransient(&sun_, sizeof(sun_), alignof(DirectionalLightGPU));
+    TransientAllocation sky_alloc = ctx.AllocateTransient(&sky_, sizeof(sky_), alignof(SkySettings));
 
     RGColorAttachment color_attachment{};
     color_attachment.handle = color_;
@@ -148,6 +155,7 @@ void SkyPass::Execute(RGExecuteContext& ctx) {
 
     SkyPushConstants pc{.camera = camera_alloc.bda_address,
                         .sun = sun_alloc.bda_address,
+                        .sky = sky_alloc.bda_address,
                         .screen_width = static_cast<float>(extent->width),
                         .screen_height = static_cast<float>(extent->height)};
 

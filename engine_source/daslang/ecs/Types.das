@@ -199,6 +199,60 @@ struct SceneSettings {
     bloom_threshold : float = 1.2f
 }
 
+//! Atmosphere, weather, night sky and aurora of the scene. One entity per scene carries it,
+//! the same rule the sun and the look follow, and a scene without it gets the clear-sky
+//! defaults. The values go to the renderer through `GetSkySettings` (`Render.das`) and are
+//! read by `engine/sky.slang`, which the sky pass, the material ambient and the ray tracer
+//! share — so a sunset, an overcast lid and a night with aurora are one set of numbers.
+[Component]
+struct Sky {
+    //! Multipliers of the physical Rayleigh and Mie coefficients. 1 is the clear-sky
+    //! reference; more Rayleigh deepens the blue, more Mie thickens the halo and the haze.
+    @min = 0.0
+    @max = 8.0
+    rayleigh : float = 1.6f
+    @min = 0.0
+    @max = 8.0
+    mie : float = 0.5f
+    //! Mie forward-scattering lobe: 0 is isotropic, 0.76 is the usual haze.
+    @min = 0.0
+    @max = 0.95
+    mie_anisotropy : float = 0.76f
+    //! Weather. `overcast` flattens the sky, dims the sun and hides the night sky; `haze`
+    //! thickens only the horizon band.
+    @min = 0.0
+    @max = 1.0
+    overcast : float = 0.0f
+    @min = 0.0
+    @max = 1.0
+    haze : float = 0.0f
+    //! Night sky. Stars and the moon come out when the sun is below the horizon; the phase is
+    //! 0.5 for the full disc and 0 or 1 for the new one.
+    @min = 0.0
+    @max = 2.0
+    stars : float = 1.0f
+    @min = 0.0
+    @max = 2.0
+    moon : float = 1.0f
+    @min = 0.0
+    @max = 1.0
+    moon_phase : float = 0.5f
+    //! Aurora: strength, animation speed, curtain altitude in meters and the number of
+    //! curtains across the northern sky. Zero strength turns the layer off.
+    @min = 0.0
+    @max = 1.0
+    aurora : float = 0.0f
+    @min = 0.0
+    @max = 4.0
+    aurora_speed : float = 0.5f
+    @min = 20.0
+    @max = 1000.0
+    aurora_height : float = 180.0f
+    @min = 0.1
+    @max = 4.0
+    aurora_scale : float = 1.0f
+}
+
 [Component]
 struct PointLight {
     //! Packed sRGB RGBA8: four bytes, no padding, and the GPU reads the same word. `@color`
@@ -217,10 +271,15 @@ struct PointLight {
 // ignores the rest. `direction` is the sun's heading in the entity's local space and points
 // from the surface toward the light; the entity's world rotation turns it, so rotating the
 // node (the gizmo or the Inspector) moves the sun and its shadows.
+//
+// `time_of_day` replaces that authored heading with the sun's place on a solar path: the sky,
+// the shading and the shadows all take the same vector from `Render.das`, so a dawn cannot
+// look lit from one side while the snow is lit from the other. A negative value keeps the
+// manual direction, which is what every existing scene does.
 [Component]
 struct DirectionalLight {
     // Towards the light, not the direction the light travels. Normalised, then rotated by the
-    // entity's world rotation.
+    // entity's world rotation. Ignored when `time_of_day` is not negative.
     direction : float3 = float3(0.5f, 0.35f, 0.8f)
     @color
     color     : ubyte4 = ubyte4(255, 247, 235, 255)
@@ -228,6 +287,17 @@ struct DirectionalLight {
     intensity : float = 3.0f
     // Ray-query shadow rays from the visible surface toward the light.
     cast_shadows : bool = true
+    //! Hours, 0..24. The sun rises in the east at 6, is low in the south at noon and sets in
+    //! the west at 18; below the horizon it is night, which is when the sky shows the stars,
+    //! the moon and the aurora. -1 keeps the authored `direction`.
+    @min = -1.0
+    @max = 24.0
+    time_of_day : float = -1.0f
+    //! Latitude of the solar path, in degrees. 68 degrees is the arctic reference: the noon
+    //! sun stays low and summer nights are bright, which is the scene this renderer targets.
+    @min = 0.0
+    @max = 90.0
+    latitude    : float = 68.0f
 }
 
 // Editor-only marker of the editor camera. It lives here, not in the editor, because the

@@ -64,6 +64,9 @@ var private g_capture_at : double
 
 //! Where the camera looks: the middle of the pile, a little above the ground.
 let private kTarget : float3 = float3(0.0, 0.0, 2.5)
+//! The target this run actually uses. The compass cameras replace it once in `BuildScene`,
+//! and every frame must look at the same point or the camera would snap back to the pile.
+var private g_look_target : float3 = kTarget
 
 [export]
 def GameStart() {
@@ -78,14 +81,19 @@ def private BuildScene() {
     // run differs from another only by what the command line asked for.
     BenchWorld::BuildBasin(float3(0.0, 0.0, 0.0), g_config.basin, kBasinHeight)
     if (g_config.sun) {
-        BenchWorld::BuildSun(g_config.shadows)
+        BenchWorld::BuildSun(g_config.shadows, g_config.sun_time)
     }
+    BenchWorld::BuildSky(g_config.aurora, g_config.overcast)
     BenchWorld::BuildPointLights(float3(0.0, 0.0, 0.0), g_config.lights)
     BenchWorld::BuildSettings(g_config.exposure, g_config.ssao, g_config.csm, g_config.bloom,
                               g_config.bloom_intensity, g_config.bloom_threshold)
 
     let start = BenchSpline::Sample(g_path, 0.0)
-    g_camera = BenchWorld::BuildCamera(start, BenchSpline::LookRotation(start, kTarget))
+    // The compass cameras stand where `fixed` does and look at that side of the sky, so a run
+    // can put the sun or the aurora in frame without moving the path the other modes measure.
+    let look_at = start + SkyLookOffset(g_config.camera)
+    g_look_target = length(look_at - start) > 0.0 ? look_at : kTarget
+    g_camera = BenchWorld::BuildCamera(start, BenchSpline::LookRotation(start, g_look_target))
     g_built = true
     LogInfo(LogCategory.Script, "benchmark scene: {BenchConfig::DescribeScene(g_config)}")
 }
@@ -108,10 +116,28 @@ def private SceneSteps() : int {
 //! camera driven by the integer step alone would jump at 60 Hz while the objects around it
 //! moved smoothly, which reads as the whole picture stuttering.
 def private CameraAt(step : float) : float3 {
-    if (g_config.camera == "fixed") {
+    if (g_config.camera == "fixed" || SkyLookOffset(g_config.camera) != float3(0.0, 0.0, 0.0)) {
         return BenchSpline::Sample(g_path, 0.0)
     }
     return BenchSpline::Sample(g_path, step / float(SceneSteps()))
+}
+
+//! Where a compass camera looks, relative to its position. The vector is not normalized: an
+//! empty one means "the orbit/fixed mode keeps looking at the pile".
+def private SkyLookOffset(camera : string) : float3 {
+    if (camera == "north") {
+        return float3(0.0, 1.0, 0.35)
+    }
+    if (camera == "south") {
+        return float3(0.0, -1.0, 0.35)
+    }
+    if (camera == "east") {
+        return float3(1.0, 0.0, 0.35)
+    }
+    if (camera == "west") {
+        return float3(-1.0, 0.0, 0.35)
+    }
+    return float3(0.0, 0.0, 0.0)
 }
 
 //! One simulation step: spawn what is due at this scene time, then advance the world. The spawn
@@ -201,7 +227,7 @@ def GameUpdate() {
     // arc of this one. Only the camera's own subtree is composed here, or the pass would
     // recompose the bodies and drop their blend.
     let position = CameraAt(cam_step)
-    BenchWorld::MoveCamera(g_camera, position, BenchSpline::LookRotation(position, kTarget))
+    BenchWorld::MoveCamera(g_camera, position, BenchSpline::LookRotation(position, g_look_target))
     UpdateWorldTransformsFor(g_camera)
     g_frame += 1
     if (g_capturing) {

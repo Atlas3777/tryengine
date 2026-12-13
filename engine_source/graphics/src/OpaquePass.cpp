@@ -194,8 +194,12 @@ void OpaquePass::Collect(CollectContext& ctx) {
     auto* procedural = ctx.engine.TryGet<ProceduralMeshCache>();
     if (procedural)
         procedural->Purge(ctx.frame_index);
-    if (const auto* settings = ctx.engine.TryGet<RenderSettings>())
+    if (const auto* settings = ctx.engine.TryGet<RenderSettings>()) {
         wireframe_ = settings->wireframe;
+        // The sky block is read by the material's ambient and reflections; the app filled it
+        // from the scene's `Sky` component this frame. No copy means the clear-sky defaults.
+        sky_ = settings->sky;
+    }
     // Published by `DepthPrepass::Collect`, which runs earlier in the node order.
     const auto* prepass = ctx.cpu_bb.GetAs<bool>(RGTag_v<"PrepassActive">);
     prepass_ = prepass != nullptr && *prepass;
@@ -366,6 +370,7 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
 
     TransientAllocation lights_alloc = ctx.AllocateTransient(
         point_lights_.data(), sizeof(PointLightGPU) * point_lights_.size(), alignof(PointLightGPU));
+    TransientAllocation sky_alloc = ctx.AllocateTransient(&sky_, sizeof(sky_), alignof(SkySettings));
 
     FragmentDataGPU frag_data{.camera = camera_alloc.bda_address,
                               .lights = lights_alloc.bda_address,
@@ -373,7 +378,8 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
                               .ambient_color = light_ubo->ambient_color,
                               .view_pos = light_ubo->view_pos,
                               .sun = sun_,
-                              .mip_bias = MipBias(viewport_, target_)};
+                              .mip_bias = MipBias(viewport_, target_),
+                              .sky = reinterpret_cast<SkySettings*>(sky_alloc.bda_address)};
     frag_data.screen_size = das::float2(static_cast<float>(viewport_.width), static_cast<float>(viewport_.height));
     // The cascades `CsmPass` fitted this frame. The block travels with the fragment data, so a
     // material that does not declare the shadow binding compiles without ever reading it.

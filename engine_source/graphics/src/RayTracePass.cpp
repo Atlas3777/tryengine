@@ -18,10 +18,11 @@ namespace {
 
 static_assert(sizeof(RayTracePass::MaterialRecord) == 20, "MaterialRecord must match TraceMaterial");
 static_assert(sizeof(RayTracePass::InstanceRecord) == 192, "InstanceRecord must match TraceInstance");
-static_assert(sizeof(RayTracePass::SceneRecord) == 240, "SceneRecord must match TraceScene");
+static_assert(sizeof(RayTracePass::SceneRecord) == 256, "SceneRecord must match TraceScene");
 static_assert(offsetof(RayTracePass::SceneRecord, history) == 208, "TraceScene.history offset");
 static_assert(offsetof(RayTracePass::SceneRecord, history_sample) == 200, "TraceScene.historySample offset");
 static_assert(offsetof(RayTracePass::SceneRecord, history_enabled) == 232, "TraceScene.historyEnabled offset");
+static_assert(offsetof(RayTracePass::SceneRecord, sky) == 240, "TraceScene.sky offset");
 
 //! Ray budget of one trace. The sample count itself is a `RenderSettings` field, so the View
 //! menu can trade it against the frame time without a rebuild.
@@ -104,6 +105,7 @@ void RayTracePass::Collect(CollectContext& ctx) {
     camera_ = *camera;
     extent_ = *extent;
     sun_ = CollectDirectionalLight(ctx.engine);
+    sky_ = settings->sky;
 
     draws_.assign(queue.begin(), queue.end());
     BuildTables();
@@ -195,6 +197,10 @@ uint64_t RayTracePass::HistoryKey() const {
 
     mix(&camera_, sizeof(camera_));
     mix(&sun_, sizeof(sun_));
+    // Everything the sky is made of except its clock: the aurora moves every frame, and
+    // hashing `time` would throw the accumulation away on every still frame. A slowly moving
+    // aurora is allowed to smear into the history, the way a real exposure would.
+    mix(&sky_, offsetof(SkySettings, time));
     const uint32_t count = static_cast<uint32_t>(draws_.size());
     mix(&count, sizeof(count));
     for (const MeshDrawCall& draw : draws_) {
@@ -303,8 +309,10 @@ void RayTracePass::Execute(RGExecuteContext& ctx) {
         ctx.AllocateTransient(instances_.data(), instance_bytes, alignof(InstanceRecord));
     TransientAllocation materials_alloc =
         ctx.AllocateTransient(materials_.data(), material_bytes, alignof(MaterialRecord));
+    TransientAllocation sky_alloc = ctx.AllocateTransient(&sky_, sizeof(sky_), alignof(SkySettings));
     scene.instances = instances_alloc.bda_address;
     scene.materials = materials_alloc.bda_address;
+    scene.sky = sky_alloc.bda_address;
     scene.instance_count = static_cast<uint32_t>(instances_.size());
     scene.material_count = static_cast<uint32_t>(materials_.size());
     TransientAllocation scene_alloc = ctx.AllocateTransient(&scene, sizeof(scene), alignof(SceneRecord));

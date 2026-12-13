@@ -155,13 +155,16 @@ public float3 AmbientDiffuse(Surface s, float3 sky_irradiance)
 
 //! Raster stand-in for an environment probe: the sky in the reflection direction, roughened
 //! by blending toward the hemisphere average. Without it a metal in shadow is black.
-public float3 AmbientSpecular(Surface s, float3 N, float3 V)
+//!
+//! Both ends come from the shared model, so a metal at sunset reflects the same orange the
+//! background shows, and a night scene does not keep a daytime sheen.
+public float3 AmbientSpecular(Surface s, float3 N, float3 V, SkySettings sky, float3 toLight, float3 sunRadiance)
 {
     float3 R = reflect(-V, N);
     float3 F = FresnelSchlickRoughness(max(dot(N, V), 1e-4), s.f0, s.roughness);
-    float3 sky = SkyGradient(R);
-    float3 ambient = SkyAmbient(R);
-    return lerp(sky, ambient, s.roughness) * F;
+    float3 reflected = SkyRadiance(sky, R, toLight, sunRadiance, 3);
+    float3 ambient = SkyAmbient(sky, R, toLight, sunRadiance);
+    return lerp(reflected, ambient, s.roughness) * F;
 }
 
 // Point-light falloff lives at its call site (`Standard.slang`): it needs the squared

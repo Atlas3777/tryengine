@@ -1,6 +1,6 @@
 // Procedural skybox: a full-screen triangle that reconstructs the view ray per pixel and
-// shades a gradient plus the sun disc. There is no texture asset behind it — the sky follows
-// the scene's directional light, so moving the sun moves the disc.
+// shades the shared atmosphere from `engine.sky`, with its sun disc. There is no texture asset
+// behind it — the sky follows the scene's directional light, so moving the sun moves the disc.
 //
 // The pass draws after the opaque pass with the depth test on: a fragment writes the far
 // depth, so every pixel that already holds geometry fails the test and the sky only reaches
@@ -34,12 +34,15 @@ struct SkyCamera
     float    _pad;
 };
 
+//! Atmosphere, weather, night sky and aurora of the scene, mirrored by `SkySettings` in
+//! RenderSettings.hpp. A pointer rather than an inline block: the same layout is read by the
+//! material and the ray tracer, and one pointer keeps all three shaders out of its way.
 struct SkyPushConstants
 {
     SkyCamera*        camera;
     DirectionalLight* sun;
+    SkySettings*      sky;
     float2            screenSize;
-    float2            _pad;
 };
 
 [vk::push_constant] SkyPushConstants pc;
@@ -55,9 +58,6 @@ struct FSOutput
     // Previous minus current clip position of the same direction, in NDC (see screenMotion).
     float2 motion : SV_Target1;
 };
-
-// The gradient constants and the sun disc come from engine.sky: the standard material takes
-// the same model as ambient light and the ray tracer evaluates it for escaping rays.
 
 [shader("vertex")]
 VSOutput vsMain(uint vertexID : SV_VertexID)
@@ -81,18 +81,18 @@ FSOutput fsMain(float4 position : SV_Position)
     float3 origin = pc.camera->position;
     float3 direction = normalize(farWorld.xyz / farWorld.w - origin);
 
-    // Gradient plus the visible disc; the halo keeps the disc from looking pasted on.
-    float3 sky = SkyGradient(direction);
+    SkySettings sky = *pc.sky;
+    // `direction.xyz` points toward the light. Without a directional light the scene is a
+    // night sky: no sun disc, but stars, the moon and the aurora are still there.
+    bool hasSun = pc.sun->direction.w > 0.5f;
+    float3 toLight = hasSun ? normalize(pc.sun->direction.xyz) : NO_SUN_DIRECTION;
+    float3 sunRadiance = UnpackColorRgb(pc.sun->color) * pc.sun->intensity;
 
-    // `direction.xyz` points toward the light; without a directional light the disc is simply
-    // not drawn.
-    if (pc.sun->direction.w > 0.5f) {
-        float3 toLight = normalize(pc.sun->direction.xyz);
-        float3 radiance = UnpackColorRgb(pc.sun->color) * saturate(pc.sun->intensity);
-        sky += SkyDisc(direction, toLight, radiance) + SkyGlow(direction, toLight, radiance);
-    }
+    float3 color = SkyRadiance(sky, direction, toLight, sunRadiance, 12);
+    if (hasSun)
+        color += SkyDisc(sky, direction, toLight, sunRadiance);
 
-    output.color = float4(sky, 1.0f);
+    output.color = float4(color, 1.0f);
     // A point at infinity: w = 0 drops the camera translation out and leaves only rotation,
     // which is the whole motion of the sky.
     float4 directionH = float4(direction, 0.0);

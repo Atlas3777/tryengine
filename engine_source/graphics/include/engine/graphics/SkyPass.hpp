@@ -38,6 +38,8 @@ private:
     resources::ResourceHandle<Shader> shader_;
     bool load_requested_ = false;
     DirectionalLightGPU sun_{};
+    //! Atmosphere, weather, stars, moon and aurora of this frame, from `RenderSettings::sky`.
+    SkySettings sky_{};
 
     RGResourceHandle color_;
     RGResourceHandle depth_;
