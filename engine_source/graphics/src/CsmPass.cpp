@@ -199,12 +199,16 @@ bool FitCascade(const CameraData& camera, V3 to_light, float near_distance, floa
     const float center_x = std::floor(((min_x + max_x) * 0.5f) / texel) * texel;
     const float center_y = std::floor(((min_y + max_y) * 0.5f) / texel) * texel;
 
-    // The depth range is the slice's own, padded on both sides: a caster standing between the
-    // sun and the slice belongs in the map even when it is outside the frustum, and one behind
-    // the slice must not be dropped either. Padding costs nothing at 32-bit float depth.
-    constexpr float kDepthPadding = 30.0f;
-    const float near_depth = max_z + kDepthPadding;
-    const float far_depth = min_z - kDepthPadding;
+    // The depth range is padded on both sides, and the padding scales with the box: a caster
+    // between the sun and the slice belongs in the map even when it is outside the frustum, and
+    // a *receiver* has to be inside the range too, or it samples the clear value and is lit. A
+    // surface crossing the box drifts by up to `2 * half / dot(to_light, normal)` along the
+    // light, so a low sun needs several box widths: with 30 m of padding the ground left the
+    // range as soon as the camera turned and the shadows vanished with it. Six box widths cover
+    // any sun above ~18 degrees; 32-bit float depth makes the range itself free.
+    const float depth_padding = half * 6.0f + 30.0f;
+    const float near_depth = max_z + depth_padding;
+    const float far_depth = min_z - depth_padding;
     const float depth_range = near_depth - far_depth;
 
     // The light camera sits on the near plane, centred on the box: every view-space coordinate

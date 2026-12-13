@@ -98,7 +98,10 @@ float cascadeShadow(uint layer, float3 worldPos, float3 normal, float3 toLight)
         return 1.0;
 
     float ndotl = saturate(dot(normal, toLight));
-    float bias = max(0.0004, (0.02 + 0.08 * (1.0 - ndotl)) / depthRange);
+    // In meters, then divided by the cascade's depth span: the bias has to follow the surface
+    // tilt, not the range, so it moves with `params.y` instead of being a fixed normalized
+    // epsilon. That epsilon used to hide the shadow entirely once the range grew.
+    float bias = max(0.004, 0.02 + 0.08 * (1.0 - ndotl)) / depthRange;
     float reference = clip.z - bias;
 
     float2 texel = float2(1.0 / float(pc.fragment->shadow.mapWidth), 1.0 / float(pc.fragment->shadow.mapHeight));
