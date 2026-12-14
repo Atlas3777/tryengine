@@ -25,6 +25,16 @@ struct TonemapCamera
 {
     float4x4 view;
     float4x4 proj;
+    float4x4 viewInverse;
+    // Inverse of the frame's projection, with the sub-pixel jitter folded in when a temporal
+    // upscaler is active. The history is reprojected from the depth buffer through these
+    // matrices, so a turning camera cannot leave the previous frame behind in screen space.
+    float4x4 projInverse;
+    float4x4 prevViewProj;
+    // The previous frame's sub-pixel shift, in pixels: the history image lives in that frame's
+    // jittered pixel grid, so the reprojected position has to add it back.
+    float2 prevJitter;
+    float2 _pad;
 };
 
 struct TonemapSun
@@ -177,7 +187,12 @@ FSOutput fsMain(VSOutput input)
 
     float2 uv = input.uv;
     float2 size = float2(pc.screenWidth, pc.screenHeight);
-    float3 hdr = color_map.Sample(uv).rgb * pc.exposure + bloom_map.Sample(uv).rgb * pc.bloom;
+    // The scene radiance and the screen-space beauty effects stay apart: the afterimage is
+    // temporal history of the scene, while bloom, lens flare and sun shafts are recomputed
+    // from the current frame. Letting those into the history leaves their halo behind when
+    // the camera or a bright object moves, which reads as bloom smearing across the screen.
+    float3 sceneHdr = color_map.Sample(uv).rgb * pc.exposure;
+    float3 beauty = bloom_map.Sample(uv).rgb * pc.bloom;
 
     bool hasSun = pc.sun->direction.w > 0.5 && pc.sun->direction.z > -0.02;
     float2 sunUv = float2(-1.0, -1.0);
@@ -208,20 +223,51 @@ FSOutput fsMain(VSOutput input)
 
     if (hasSun && sunVisibility > 0.0)
     {
-        hdr += LensFlare(uv, sunUv, size) * pc.sun->radiance.rgb * sunVisibility * pc.lensFlare;
-        hdr += SunShafts(uv, sunUv) * pc.sun->radiance.rgb * sunVisibility;
+        beauty += LensFlare(uv, sunUv, size) * pc.sun->radiance.rgb * sunVisibility * pc.lensFlare;
+        beauty += SunShafts(uv, sunUv) * pc.sun->radiance.rgb * sunVisibility;
     }
 
     // Afterimage: the bright frame stays for a few frames while the new one is drawn over it.
     // Taking the per-channel maximum keeps a static frame from accumulating into white: only
     // where the past is brighter than the present does the trail show.
+    //
+    // The history is a display image from the previous frame, so it is in that frame's screen
+    // space. Sampling it at the same pixel would leave a bright silhouette behind whenever the
+    // camera turns; unprojecting this pixel through the depth buffer and projecting it with
+    // the previous view-projection moves the history with the surface it belongs to.
     float3 previous = float3(0.0, 0.0, 0.0);
     if (pc.historyValid != 0.0)
-        previous = history_map.Sample(uv).rgb;
-    float3 exposed = max(hdr, previous * pc.afterimage);
-    exposed = min(exposed, float3(64.0, 64.0, 64.0));
+    {
+        float2 ndc = uv * 2.0 - 1.0;
+        float rawDepth = depth_map.Sample(uv).r;
+        float4 prevClip;
+        if (rawDepth >= 0.999999)
+        {
+            // The sky is at infinity: only the camera rotation moves it, so the translation
+            // part of the previous view-projection must not contribute.
+            float4 farView = mul(float4(ndc, 1.0, 1.0), pc.camera->projInverse);
+            float3 viewDirection = farView.xyz / farView.w;
+            float3 worldDirection = mul(float4(viewDirection, 0.0), pc.camera->viewInverse).xyz;
+            prevClip = mul(float4(worldDirection, 0.0), pc.camera->prevViewProj);
+        }
+        else
+        {
+            float4 viewH = mul(float4(ndc, rawDepth, 1.0), pc.camera->projInverse);
+            float3 viewPosition = viewH.xyz / viewH.w;
+            float4 worldPosition = mul(float4(viewPosition, 1.0), pc.camera->viewInverse);
+            prevClip = mul(worldPosition, pc.camera->prevViewProj);
+        }
+        if (abs(prevClip.w) > 1.0e-6)
+        {
+            float2 historyUv = prevClip.xy / prevClip.w * 0.5 + 0.5 + pc.camera->prevJitter / size;
+            if (all(historyUv >= 0.0) && all(historyUv <= 1.0))
+                previous = history_map.Sample(historyUv).rgb;
+        }
+    }
+    float3 afterimage = max(sceneHdr, previous * pc.afterimage);
+    afterimage = min(afterimage, float3(64.0, 64.0, 64.0));
 
-    output.history = float4(exposed, 1.0);
-    output.color = float4(EncodeSrgb(AcesFilmic(exposed)), 1.0);
+    output.history = float4(afterimage, 1.0);
+    output.color = float4(EncodeSrgb(AcesFilmic(min(afterimage + beauty, float3(64.0, 64.0, 64.0)))), 1.0);
     return output;
 }

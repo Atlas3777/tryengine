@@ -21,8 +21,12 @@ class VulkanDevice;
 //! shows and the form a temporal upscaler was trained on.
 //!
 //! The pass also keeps an HDR history of its own. Target 0 is the display image; target 1 is
-//! the exposed frame stored for the next frame's afterimage. That history is independent of
-//! `TaaColor`: it survives camera motion, which is exactly what a film afterimage is.
+//! the exposed scene radiance stored for the next frame's afterimage. That history is
+//! independent of `TaaColor`, so it has to reproject itself: the shader unprojects the current
+//! depth through the camera and samples the previous frame at the point the same surface
+//! occupied there, otherwise a turning camera leaves the bright frame behind in screen space.
+//! Bloom, lens flare and sun shafts stay out of the history and are added from the current
+//! frame, so their halo cannot smear behind a moving camera or object.
 //!
 //! With TAA on, the input is `TaaColor` (the same radiance, already resolved over frames)
 //! instead of `SceneColor`: the temporal blend runs before the curve, because a clip to 255

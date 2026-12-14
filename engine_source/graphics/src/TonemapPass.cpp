@@ -21,7 +21,14 @@ namespace {
 struct alignas(16) TonemapCameraGPU {
     das::float4x4 view;
     das::float4x4 proj;
+    das::float4x4 view_inverse;
+    das::float4x4 proj_inverse;
+    das::float4x4 prev_view_proj;
+    das::float2 prev_jitter;
+    das::float2 _pad;
 };
+
+static_assert(sizeof(TonemapCameraGPU) == 336, "TonemapCameraGPU must match TonemapCamera in Tonemap.slang");
 
 //! Mirror of TonemapSun in Tonemap.slang.
 struct alignas(16) TonemapSunGPU {
@@ -69,8 +76,7 @@ void TonemapPass::Collect(CollectContext& ctx) {
     bloom_enabled_ = settings == nullptr || settings->bloom;
     afterimage_ = settings != nullptr ? ClampSetting(settings->afterimage, 0.0f, 0.95f, 0.85f) : 0.85f;
     lens_flare_ = settings != nullptr ? ClampSetting(settings->lens_flare, 0.0f, 3.0f, 1.0f) : 1.0f;
-    volumetric_light_ =
-        settings != nullptr ? ClampSetting(settings->volumetric_light, 0.0f, 3.0f, 1.0f) : 1.0f;
+    volumetric_light_ = settings != nullptr ? ClampSetting(settings->volumetric_light, 0.0f, 3.0f, 1.0f) : 1.0f;
 
     // TAA идёт до тонмаппинга и оставляет вместо сцены HDR-разрешение. Флаг кладёт `TaaPass`
     // в том же scope; порядок `AddNode` — контракт, а без пасса флаг отсутствует и сцена
@@ -153,8 +159,7 @@ void TonemapPass::Execute(RGExecuteContext& ctx) {
     const VkImageView bloom = ctx.GetImageView(bloom_);
     const VkImageView depth = ctx.GetImageView(depth_);
     const VkImageView display = ctx.GetImageView(display_);
-    if (source == VK_NULL_HANDLE || bloom == VK_NULL_HANDLE || depth == VK_NULL_HANDLE ||
-        display == VK_NULL_HANDLE)
+    if (source == VK_NULL_HANDLE || bloom == VK_NULL_HANDLE || depth == VK_NULL_HANDLE || display == VK_NULL_HANDLE)
         return;
 
     // Previous frame is read; this frame is written. The pair alternates like TAA's history,
@@ -227,19 +232,30 @@ void TonemapPass::Execute(RGExecuteContext& ctx) {
     pc.volumetric_light = volumetric_light_;
     pc.screen_width = static_cast<float>(history_extent_.width);
     pc.screen_height = static_cast<float>(history_extent_.height);
-    pc.history_valid = history_valid_ && afterimage_ > 0.0f ? 1.0f : 0.0f;
-
     TonemapCameraGPU camera{};
-    if (const auto* camera_data = ctx.cpu_bb->GetAs<CameraData>(RGTag_v<"Camera">)) {
+    bool can_reproject = false;
+    if (const auto* camera_data = ctx.cpu_bb->GetAs<CameraData>(RGTag_v<"Camera">);
+        camera_data != nullptr && camera_data->proj.m[0].x != 0.0f) {
         camera.view = camera_data->view;
         camera.proj = camera_data->proj;
+        camera.view_inverse = das::float4x4_inverse(camera_data->view);
+        if (const auto* motion = ctx.cpu_bb->GetAs<CameraMotion>(RGTag_v<"CameraMotion">)) {
+            camera.proj_inverse = das::float4x4_inverse(motion->jittered_proj);
+            camera.prev_view_proj = motion->prev_view_proj;
+            camera.prev_jitter = das::float2(motion->prev_jitter_x, motion->prev_jitter_y);
+        } else {
+            camera.proj_inverse = das::float4x4_inverse(camera_data->proj);
+            camera.prev_view_proj = das::float4x4_mul(camera_data->proj, camera_data->view);
+        }
+        can_reproject = true;
     }
+    pc.history_valid = history_valid_ && afterimage_ > 0.0f && can_reproject ? 1.0f : 0.0f;
     TonemapSunGPU sun{};
     if (sun_.direction.w > 0.5f) {
         sun.direction = das::float4(sun_.direction.x, sun_.direction.y, sun_.direction.z, 1.0f);
         const auto radiance = UnpackColorSrgb(sun_.color);
-        sun.radiance = das::float4(radiance[0] * sun_.intensity, radiance[1] * sun_.intensity,
-                                   radiance[2] * sun_.intensity, 1.0f);
+        sun.radiance =
+            das::float4(radiance[0] * sun_.intensity, radiance[1] * sun_.intensity, radiance[2] * sun_.intensity, 1.0f);
     } else {
         sun.direction = das::float4(0.0f, 0.0f, -1.0f, 0.0f);
         sun.radiance = das::float4(0.0f, 0.0f, 0.0f, 1.0f);
