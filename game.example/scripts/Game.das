@@ -26,6 +26,7 @@ require tryengine/ecs/TransformSystem
 require tryengine/render/Render
 require tryengine/ui/Ui
 require tryengine/world/Scene
+require tryengine/world/Terrain
 
 require ui/UiTheme
 
@@ -89,4 +90,5 @@ def GameUpdate() {
         SetMouseCaptured(false)
     }
     UpdateWorldTransforms()
+    Terrain::Update(false)
 }

@@ -257,7 +257,41 @@ void GenerateNextMip(const uint8_t* src, uint32_t srcW, uint32_t srcH, uint8_t* 
 
 tryengine::Result<eastl::vector<uint8_t>> TextureProcessor::ProcessFromEncodedMemory(
     eastl::span<const uint8_t> encoded_bytes, const TextureProcessSettings& settings) {
+    const bool scalar =
+        settings.format == TextureFormat::VK_FORMAT_R16_UNORM || settings.format == TextureFormat::VK_FORMAT_R32_SFLOAT;
     int w = 0, h = 0, comp = 0;
+    if (scalar) {
+        // Карта высот — один канал. Исходные 16 бит сохраняем, если они есть: 8-битный
+        // декодер выбросил бы почти весь диапазон высот ещё до выходного формата.
+        eastl::vector<float> samples;
+        if (stbi_is_16_bit_from_memory(encoded_bytes.data(), static_cast<int>(encoded_bytes.size())) != 0) {
+            stbi_us* pixels = stbi_load_16_from_memory(encoded_bytes.data(), static_cast<int>(encoded_bytes.size()), &w,
+                                                       &h, &comp, 1);
+            if (!pixels) {
+                const char* reason = stbi_failure_reason();
+                return LogAndMakeError("Failed to decode image memory via stb_image: {}",
+                                       reason != nullptr ? reason : "unknown");
+            }
+            samples.resize(static_cast<size_t>(w) * h);
+            for (size_t i = 0; i < samples.size(); ++i)
+                samples[i] = static_cast<float>(pixels[i]) / 65535.0f;
+            stbi_image_free(pixels);
+        } else {
+            stbi_uc* pixels =
+                stbi_load_from_memory(encoded_bytes.data(), static_cast<int>(encoded_bytes.size()), &w, &h, &comp, 1);
+            if (!pixels) {
+                const char* reason = stbi_failure_reason();
+                return LogAndMakeError("Failed to decode image memory via stb_image: {}",
+                                       reason != nullptr ? reason : "unknown");
+            }
+            samples.resize(static_cast<size_t>(w) * h);
+            for (size_t i = 0; i < samples.size(); ++i)
+                samples[i] = static_cast<float>(pixels[i]) / 255.0f;
+            stbi_image_free(pixels);
+        }
+        return ProcessFromRawScalar(samples.data(), static_cast<uint32_t>(w), static_cast<uint32_t>(h), settings);
+    }
+
     stbi_uc* pixels =
         stbi_load_from_memory(encoded_bytes.data(), static_cast<int>(encoded_bytes.size()), &w, &h, &comp, 4);
     if (!pixels)
@@ -503,6 +537,102 @@ tryengine::Result<eastl::vector<uint8_t>> TextureProcessor::ProcessFromRawPixels
             eastl::vector<uint8_t> next_mip_rgba(static_cast<size_t>(next_w) * next_h * 4);
             GenerateNextMip(current_mip_rgba.data(), temp_w, temp_h, next_mip_rgba.data(), next_w, next_h, is_srgb);
             current_mip_rgba = std::move(next_mip_rgba);
+            temp_w = next_w;
+            temp_h = next_h;
+        }
+    }
+
+    return tryengine::resources::TextureBinary::Pack(header, mips);
+}
+
+namespace {
+
+//! Масштабирование скаляра (один канал, 0..1) во float: 8-битные функции stb огрубили бы
+//! карту высот, а float-путь не трогает значение между исходником и форматом, кроме фильтра.
+void ResizeScalar(const float* src, uint32_t srcW, uint32_t srcH, float* dst, uint32_t dstW, uint32_t dstH) {
+    stbir_resize_float_linear(src, static_cast<int>(srcW), static_cast<int>(srcH), 0, dst, static_cast<int>(dstW),
+                              static_cast<int>(dstH), 0, STBIR_1CHANNEL);
+}
+
+void WriteScalarMip(const float* src, uint32_t width, uint32_t height, TextureFormat format, uint8_t* out) {
+    const size_t pixels = static_cast<size_t>(width) * height;
+    if (format == TextureFormat::VK_FORMAT_R16_UNORM) {
+        auto* dst = reinterpret_cast<uint16_t*>(out);
+        for (size_t i = 0; i < pixels; ++i) {
+            const float value = src[i] < 0.0f ? 0.0f : (src[i] > 1.0f ? 1.0f : src[i]);
+            dst[i] = static_cast<uint16_t>(value * 65535.0f + 0.5f);
+        }
+    } else {
+        std::memcpy(out, src, pixels * sizeof(float));
+    }
+}
+
+}  // namespace
+
+tryengine::Result<eastl::vector<uint8_t>> TextureProcessor::ProcessFromRawScalar(
+    const float* data, uint32_t width, uint32_t height, const TextureProcessSettings& settings) {
+    if (!data || width == 0 || height == 0)
+        return LogAndMakeError("ProcessFromRawScalar: null pixel data or zero-sized image");
+    if (settings.format != TextureFormat::VK_FORMAT_R16_UNORM && settings.format != TextureFormat::VK_FORMAT_R32_SFLOAT)
+        return LogAndMakeError("ProcessFromRawScalar: format {} needs the 8-bit RGBA entry point",
+                               static_cast<int>(settings.format));
+
+    const bool r16 = settings.format == TextureFormat::VK_FORMAT_R16_UNORM;
+    const uint32_t bpp = r16 ? 2u : 4u;
+
+    // Необязательное уменьшение идёт до цепочки мипов и тоже во float.
+    eastl::vector<float> scaled;
+    const float* base = data;
+    uint32_t w = width;
+    uint32_t h = height;
+    if (settings.max_size > 0 && (width > settings.max_size || height > settings.max_size)) {
+        const float scale = static_cast<float>(settings.max_size) / static_cast<float>(eastl::max(width, height));
+        const uint32_t nw = eastl::max(1u, static_cast<uint32_t>(static_cast<float>(width) * scale));
+        const uint32_t nh = eastl::max(1u, static_cast<uint32_t>(static_cast<float>(height) * scale));
+        scaled.resize(static_cast<size_t>(nw) * nh);
+        ResizeScalar(data, width, height, scaled.data(), nw, nh);
+        base = scaled.data();
+        w = nw;
+        h = nh;
+    }
+
+    const uint32_t mip_count = settings.generate_mips ? MipCountFor(w, h) : 1;
+
+    TextureHeader header;
+    header.magic = tryengine::resources::TextureMagic;
+    header.version = tryengine::resources::TextureVersion;
+    header.format = settings.format;
+    header.type = tryengine::resources::TextureType::VK_IMAGE_TYPE_2D;
+    header.width = w;
+    header.height = h;
+    header.depth = 1;
+    header.mip_count = mip_count;
+    header.sampler = settings.sampler;
+
+    uint64_t total_size = 0;
+    {
+        uint32_t temp_w = w, temp_h = h;
+        for (uint32_t i = 0; i < mip_count; ++i) {
+            total_size += static_cast<uint64_t>(temp_w) * temp_h * bpp;
+            temp_w = (temp_w > 1) ? (temp_w >> 1) : 1;
+            temp_h = (temp_h > 1) ? (temp_h >> 1) : 1;
+        }
+    }
+
+    eastl::vector<uint8_t> mips(total_size);
+    uint8_t* write_ptr = mips.data();
+    eastl::vector<float> current(base, base + static_cast<size_t>(w) * h);
+    uint32_t temp_w = w;
+    uint32_t temp_h = h;
+    for (uint32_t i = 0; i < mip_count; ++i) {
+        WriteScalarMip(current.data(), temp_w, temp_h, settings.format, write_ptr);
+        write_ptr += static_cast<uint64_t>(temp_w) * temp_h * bpp;
+        if (i < mip_count - 1) {
+            const uint32_t next_w = (temp_w > 1) ? (temp_w >> 1) : 1;
+            const uint32_t next_h = (temp_h > 1) ? (temp_h >> 1) : 1;
+            eastl::vector<float> next(static_cast<size_t>(next_w) * next_h);
+            ResizeScalar(current.data(), temp_w, temp_h, next.data(), next_w, next_h);
+            current = eastl::move(next);
             temp_w = next_w;
             temp_h = next_h;
         }

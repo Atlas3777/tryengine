@@ -14,7 +14,8 @@ namespace tryeditor {
 // Settings live in the asset's .meta, a ConfigFormat document the user edits in Import Settings.
 // The enum-like fields are strings on purpose: the only place the names are mapped is this file,
 // so a typo is an import error instead of a silently different texture. Supported values:
-//   format : rgba8, rgba8_srgb, r8, rg8, bc1, bc1_srgb, bc3, bc3_srgb, bc7, bc7_srgb
+//   format : rgba8, rgba8_srgb, r8, rg8, r16, r32, bc1, bc1_srgb, bc3, bc3_srgb, bc7, bc7_srgb
+//            (r16/r32 are single-channel height data: the source's 16 bits survive the import)
 //   filter : linear, nearest
 //   wrap   : repeat, clamp, mirror
 struct TextureImportSettings {

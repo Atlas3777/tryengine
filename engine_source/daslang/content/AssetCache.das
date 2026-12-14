@@ -153,6 +153,7 @@ def public AdvanceText(var values : table<uint64; auto(TT)?>; id : uint64;
     clone(g_meta[id].deps.materials, deps.materials)
     clone(g_meta[id].deps.textures, deps.textures)
     clone(g_meta[id].deps.fonts, deps.fonts)
+    clone(g_meta[id].deps.heightmaps, deps.heightmaps)
 
     values[id] <- value
     g_meta[id].state = AssetState.Ready
@@ -171,6 +172,7 @@ def public Store(var values : table<uint64; auto(TT)?>; kind : string; id : uint
     clone(meta.deps.materials, deps.materials)
     clone(meta.deps.textures, deps.textures)
     clone(meta.deps.fonts, deps.fonts)
+    clone(meta.deps.heightmaps, deps.heightmaps)
     g_meta[id] <- meta
     values[id] <- value
 }
@@ -194,6 +196,7 @@ def public Dependencies(id : uint64) : Content::Dependencies {
         clone(deps.materials, g_meta[id].deps.materials)
         clone(deps.textures, g_meta[id].deps.textures)
         clone(deps.fonts, g_meta[id].deps.fonts)
+        clone(deps.heightmaps, g_meta[id].deps.heightmaps)
     }
     return <- deps
 }

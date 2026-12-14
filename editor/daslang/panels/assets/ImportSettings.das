@@ -60,7 +60,7 @@ struct public AssetMetaHeader {
 // Mirrors of tryeditor::TextureImportSettings.
 struct public TextureImportSettings {
     @caption = "Format"
-    @choices = "rgba8,rgba8_srgb,r8,rg8,bc1,bc1_srgb,bc3,bc3_srgb,bc7,bc7_srgb"
+    @choices = "rgba8,rgba8_srgb,r8,rg8,r16,r32,bc1,bc1_srgb,bc3,bc3_srgb,bc7,bc7_srgb"
     format        : string = "rgba8_srgb"
     @caption = "Generate mips"
     generate_mips : bool = true

@@ -7,6 +7,7 @@ require tryengine/ecs/Ecs
 require tryengine/ecs/Types
 require tryengine/ecs/TransformSystem
 require tryengine/render/Model
+require tryengine/world/Terrain
 require tryengine/render/Skinning
 require tryengine/core/Time
 require tryRenderer
@@ -81,7 +82,7 @@ var scene_settingsC : SceneSettingsC
 def GetSceneSettings() : SceneSettingsC? {
     scene_settingsC = SceneSettingsC(exposure = 1.0f, ssao = 1u, ssao_radius = 0.75f, ssao_intensity = 1.0f,
                                      csm = 0u, shadow_distance = 80.0f, bloom = 1u, bloom_intensity = 0.10f,
-                                     bloom_threshold = 1.2f, afterimage = 0.85f, lens_flare = 1.0f,
+                                     bloom_threshold = 1.2f, afterimage = 0.0f, lens_flare = 1.0f,
                                      volumetric_light = 1.0f)
 
     var found = false
@@ -323,6 +324,27 @@ def get_render_obj() : array<DrawCall>? {
             }
         }
         PushDraw(eid, world, prev_pose, mesh.mesh, material.material, mesh_scale, null, null, 0u)
+    }
+
+    // Terrain chunks are generated geometry without entities of their own. They join the same
+    // list the entity query fills, so the opaque pass, the shadow map and the TLAS all see them;
+    // the mesh is already in world space, hence the identity matrix.
+    var terrain_draws : array<TerrainDraw>
+    Terrain::AppendDraws(terrain_draws)
+    for (draw in terrain_draws) {
+        if (draw.mesh == null || draw.material == null) {
+            continue
+        }
+        dcs.push(DrawCall(
+            matrix = IdentityMatrix(),
+            prev_matrix = IdentityMatrix(),
+            mesh_id = draw.mesh,
+            material_id = draw.material,
+            entity_id = draw.entity_id,
+            palette = null,
+            prev_palette = null,
+            joint_count = 0u
+        ))
     }
 
     return unsafe(addr(dcs))

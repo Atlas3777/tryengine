@@ -49,7 +49,9 @@ inline tryengine::resources::VkSamplerAddressMode MapGltfWrap(const int gltf_wra
 }
 
 struct TextureProcessSettings {
-    // Compressed (BC1/BC3/BC7 and friends) or uncompressed 8-bit (R8, R8G8, RGBA8, SRGB).
+    // Compressed (BC1/BC3/BC7 and friends), uncompressed 8-bit (R8, R8G8, RGBA8, SRGB) or
+    // single-channel 16/32-bit (R16_UNORM, R32_SFLOAT). The last two take a float scalar
+    // source through ProcessFromRawScalar; the 8-bit RGBA entry points reject them.
     tryengine::resources::TextureFormat format = tryengine::resources::TextureFormat::VK_FORMAT_A8B8G8R8_UNORM_PACK32;
     tryengine::resources::SamplerDesc sampler;
     //! Build the whole mip chain. Off keeps one level: UI sprites and pixel art usually want
@@ -70,6 +72,12 @@ public:
                                                                               const TextureProcessSettings& settings);
 
     static tryengine::Result<eastl::vector<uint8_t>> ProcessFromRawPixels(const uint8_t* rgba_data, uint32_t width,
+                                                                          uint32_t height,
+                                                                          const TextureProcessSettings& settings);
+
+    //! Single-channel float source (0..1) for R16_UNORM and R32_SFLOAT. Mips and the optional
+    //! max_size resize are built in float, so a height map never round-trips through 8 bits.
+    static tryengine::Result<eastl::vector<uint8_t>> ProcessFromRawScalar(const float* data, uint32_t width,
                                                                           uint32_t height,
                                                                           const TextureProcessSettings& settings);
 };

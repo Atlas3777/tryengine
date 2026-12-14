@@ -87,6 +87,7 @@ struct public Dependencies {
     materials : array<uint64>
     textures  : array<uint64>
     fonts     : array<uint64>
+    heightmaps : array<uint64>
 }
 
 def public AddPrefabDependency(var deps : Dependencies; id : uint64) {
@@ -110,6 +111,12 @@ def public AddMaterialDependency(var deps : Dependencies; id : uint64) {
 def public AddTextureDependency(var deps : Dependencies; id : uint64) {
     if (id != 0ul && !deps.textures.contains(id)) {
         deps.textures |> push(id)
+    }
+}
+
+def public AddHeightmapDependency(var deps : Dependencies; id : uint64) {
+    if (id != 0ul && !deps.heightmaps.contains(id)) {
+        deps.heightmaps |> push(id)
     }
 }
 

@@ -10,6 +10,7 @@
 #include "engine/core/Profiler.hpp"
 #include "engine/core/ScriptSystem.hpp"
 #include "engine/graphics/Dlss.hpp"
+#include "engine/graphics/Heightmap.hpp"
 #include "engine/graphics/ProceduralMesh.hpp"
 #include "engine/graphics/RayTracing.hpp"
 #include "engine/graphics/RenderFeatures.hpp"
@@ -17,6 +18,7 @@
 #include "engine/graphics/UiSystem.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
 #include "engine/graphics/loaders/FontLoader.hpp"
+#include "engine/graphics/loaders/HeightmapLoader.hpp"
 #include "engine/graphics/loaders/MaterialLoader.hpp"
 #include "engine/graphics/loaders/MeshLoader.hpp"
 #include "engine/graphics/loaders/ShaderLoader.hpp"
@@ -87,6 +89,7 @@ void GameApp::Init() {
     rm.RegisterType<Shader>(ShaderLoader(vulkan_device_->GetDevice(), vulkan_device_->SupportsRayTracing()));
     rm.RegisterType<TextureSampler>(TextureLoader(*vulkan_device_));
     rm.RegisterType<Font>(FontLoader(*vulkan_device_));
+    rm.RegisterType<Heightmap>(HeightmapLoader());
 
     // Game UI: the game bundle brings the base material, fonts and textures; the UI only reads
     // ready resources. UiPass draws nothing until the base material is resident.

@@ -53,6 +53,7 @@ def public CompilePrefab(id : uint64; var text : string;
     clone(deps.prefabs, tplDeps.prefabs)
     clone(deps.meshes, tplDeps.meshes)
     clone(deps.materials, tplDeps.materials)
+    clone(deps.heightmaps, tplDeps.heightmaps)
     return new Ecs::EcsTemplate(nodes <- tpl.nodes, relations <- tpl.relations)
 }
 

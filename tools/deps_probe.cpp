@@ -65,6 +65,21 @@ nodes: Node[] = [
     }
 ]
 )";
+
+// A terrain names its heightmap texture and its material on one component.
+const char* kTerrain = R"(version: u32 = 2
+kind: string = "scene"
+nodes: Node[] = [
+    {
+        components: Component[] = [
+            Terrain: Terrain = {
+                heightmap: u64 = 77
+                material: u64 = 88
+            }
+        ]
+    }
+]
+)";
 }  // namespace
 
 int main() {
@@ -82,6 +97,11 @@ int main() {
     tryengine::resources::ContentDependencies prefab_deps;
     tryengine::resources::CollectPrefabDependencies(Text(kScene), registry, prefab_deps);
     Check(Has(prefab_deps.clips, 4242), "a prefab names its clip artifact too");
+
+    tryengine::resources::ContentDependencies terrain_deps;
+    tryengine::resources::CollectSceneDependencies(Text(kTerrain), registry, terrain_deps);
+    Check(Has(terrain_deps.heightmaps, 77), "the walk finds the heightmap of Terrain");
+    Check(Has(terrain_deps.materials, 88), "the walk finds the material of Terrain");
 
     // Broken text is an error, not a crash: the build reports "no dependencies" and stops on
     // the document itself. The ERROR line this prints is the expected result.

@@ -5,7 +5,6 @@
 #include "editor/import/TextureProcessor.hpp"
 #include "engine/core/MakeError.hpp"
 #include "engine/resources/binary/TextureBinary.hpp"
-#include "stb_image.h"
 
 namespace tryeditor {
 
@@ -29,6 +28,10 @@ bool FormatFromName(eastl::string_view name, TextureFormat& out) {
         out = TextureFormat::VK_FORMAT_R8_UNORM;
     else if (name == "rg8")
         out = TextureFormat::VK_FORMAT_R8G8_UNORM;
+    else if (name == "r16")
+        out = TextureFormat::VK_FORMAT_R16_UNORM;
+    else if (name == "r32")
+        out = TextureFormat::VK_FORMAT_R32_SFLOAT;
     else if (name == "bc1")
         out = TextureFormat::VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
     else if (name == "bc1_srgb")
@@ -78,8 +81,8 @@ tryengine::Result<TextureBakeOutput> BakeTexture(eastl::span<const uint8_t> enco
     TextureFormat format = TextureFormat::VK_FORMAT_UNDEFINED;
     if (!FormatFromName(settings.format, format))
         return LogAndMakeError(
-            "Texture format '{}' is unknown; use rgba8, rgba8_srgb, r8, rg8, bc1, bc1_srgb, "
-            "bc3, bc3_srgb, bc7 or bc7_srgb",
+            "Texture format '{}' is unknown; use rgba8, rgba8_srgb, r8, rg8, r16, r32, bc1, "
+            "bc1_srgb, bc3, bc3_srgb, bc7 or bc7_srgb",
             settings.format.c_str());
 
     VkFilter filter = VkFilter::VK_FILTER_LINEAR;
@@ -89,16 +92,6 @@ tryengine::Result<TextureBakeOutput> BakeTexture(eastl::span<const uint8_t> enco
     VkSamplerAddressMode wrap = VkSamplerAddressMode::VK_SAMPLER_ADDRESS_MODE_REPEAT;
     if (!WrapFromName(settings.wrap, wrap))
         return LogAndMakeError("Texture wrap '{}' is unknown; use repeat, clamp or mirror", settings.wrap.c_str());
-
-    int width = 0;
-    int height = 0;
-    int channels = 0;
-    stbi_uc* pixels = stbi_load_from_memory(encoded_bytes.data(), static_cast<int>(encoded_bytes.size()), &width,
-                                            &height, &channels, 4);
-    if (pixels == nullptr) {
-        const char* reason = stbi_failure_reason();
-        return LogAndMakeError("Texture decode failed: {}", reason != nullptr ? reason : "unknown");
-    }
 
     TextureProcessSettings process;
     process.format = format;
@@ -120,10 +113,7 @@ tryengine::Result<TextureBakeOutput> BakeTexture(eastl::span<const uint8_t> enco
     process.sampler.max_anisotropy = 1.0f;
     process.sampler.max_lod = 0.0f;
 
-    auto baked = TextureProcessor::ProcessFromRawPixels(pixels, static_cast<uint32_t>(width),
-                                                        static_cast<uint32_t>(height), process);
-    stbi_image_free(pixels);
-
+    auto baked = TextureProcessor::ProcessFromEncodedMemory(encoded_bytes, process);
     if (!baked.has_value())
         return eastl::move(baked.error());
 

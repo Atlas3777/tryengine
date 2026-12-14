@@ -5,6 +5,7 @@
 
 #include "engine/core/TryengineContext.hpp"
 #include "engine/graphics/Dlss.hpp"
+#include "engine/graphics/Heightmap.hpp"
 #include "engine/graphics/MaterialConfig.hpp"
 #include "engine/graphics/ProceduralMesh.hpp"
 #include "engine/graphics/RenderFeatures.hpp"
@@ -20,6 +21,7 @@ using das::ModuleLibrary;
 
 MAKE_TYPE_FACTORY(TryMesh, tryengine::graphics::Mesh)
 MAKE_TYPE_FACTORY(TryMat, tryengine::graphics::Material)
+MAKE_TYPE_FACTORY(TryHeightmap, tryengine::graphics::Heightmap)
 
 namespace {
 
@@ -347,6 +349,63 @@ tryengine::graphics::Material* GetMaterialPointer(uint64_t guid, das::Context* c
     return res_manager ? res_manager->GetPointerExplicit<tryengine::graphics::Material>(guid) : nullptr;
 }
 
+// CPU-карта высот текстурного ассета r16/r32. Загрузчик поднимает её через
+// RequestLoadHeightmap; построитель террейна только читает готовый указатель.
+void RequestLoadHeightmap(uint64_t guid, das::Context* ctx) {
+    if (auto* res_manager = GetResourceManager(ctx))
+        res_manager->RequestLoad<tryengine::graphics::Heightmap>(guid);
+}
+
+bool ResourceIsReadyHeightmap(uint64_t guid, das::Context* ctx) {
+    auto* res_manager = GetResourceManager(ctx);
+    return res_manager ? res_manager->IsReady<tryengine::graphics::Heightmap>(guid) : false;
+}
+
+bool ResourceIsFailedHeightmap(uint64_t guid, das::Context* ctx) {
+    auto* res_manager = GetResourceManager(ctx);
+    return res_manager ? res_manager->IsFailed<tryengine::graphics::Heightmap>(guid) : false;
+}
+
+bool HoldHeightmapResource(uint64_t guid, das::Context* ctx) {
+    auto* res_manager = GetResourceManager(ctx);
+    return res_manager ? res_manager->Hold<tryengine::graphics::Heightmap>(guid) : false;
+}
+
+void ReleaseHeightmapResource(uint64_t guid, das::Context* ctx) {
+    if (auto* res_manager = GetResourceManager(ctx))
+        res_manager->Release<tryengine::graphics::Heightmap>(guid);
+}
+
+tryengine::graphics::Heightmap* GetHeightmapPointer(uint64_t guid, das::Context* ctx) {
+    auto* res_manager = GetResourceManager(ctx);
+    return res_manager ? res_manager->GetPointerExplicit<tryengine::graphics::Heightmap>(guid) : nullptr;
+}
+
+uint32_t HeightmapWidth(const tryengine::graphics::Heightmap* heightmap) {
+    return heightmap != nullptr ? heightmap->width : 0u;
+}
+
+uint32_t HeightmapHeight(const tryengine::graphics::Heightmap* heightmap) {
+    return heightmap != nullptr ? heightmap->height : 0u;
+}
+
+float HeightmapSample(const tryengine::graphics::Heightmap* heightmap, float u, float v) {
+    return heightmap != nullptr ? heightmap->Sample(u, v) : 0.0f;
+}
+
+//! Высота и производные по u/v одним вызовом: построитель чанка получает нормаль из карты
+//! высот, не делая четыре дополнительных сэмпла на вершину.
+uint64_t HeightmapRevision(const tryengine::graphics::Heightmap* heightmap) {
+    return heightmap != nullptr ? heightmap->revision : 0ul;
+}
+
+das::float3 HeightmapHeightSlope(const tryengine::graphics::Heightmap* heightmap, float u, float v) {
+    if (heightmap == nullptr)
+        return das::float3(0.0f, 0.0f, 0.0f);
+    const auto sample = heightmap->SampleWithSlope(u, v);
+    return das::float3(sample.height, sample.du, sample.dv);
+}
+
 // Битовая маска атрибутов, которые реально есть у меша (MeshAttributeFlags). 0 — меш ещё не
 // загружен или у него только позиции: редактор в этом случае не прячет материалы, а ждёт.
 uint32_t GetMeshAttributeFlags(uint64_t guid, das::Context* ctx) {
@@ -623,6 +682,10 @@ public:
                                                    sizeof(tryengine::graphics::Material),
                                                    alignof(tryengine::graphics::Material)));
 
+        addAnnotation(new das::DummyTypeAnnotation("TryHeightmap", "tryengine::graphics::Heightmap",
+                                                   sizeof(tryengine::graphics::Heightmap),
+                                                   alignof(tryengine::graphics::Heightmap)));
+
         das::addExtern<DAS_BIND_FUN(RequestLoadMaterial)>(*this, lib, "RequestLoadMaterial",
                                                           das::SideEffects::accessGlobal, "RequestLoadMaterial");
 
@@ -692,6 +755,29 @@ public:
 
         das::addExtern<DAS_BIND_FUN(GetMaterialPointer)>(*this, lib, "GetMaterialPointer",
                                                          das::SideEffects::accessGlobal, "GetMaterialPointer");
+
+        das::addExtern<DAS_BIND_FUN(RequestLoadHeightmap)>(*this, lib, "RequestLoadHeightmap",
+                                                           das::SideEffects::accessGlobal, "RequestLoadHeightmap");
+        das::addExtern<DAS_BIND_FUN(ResourceIsReadyHeightmap)>(
+            *this, lib, "ResourceIsReadyHeightmap", das::SideEffects::accessGlobal, "ResourceIsReadyHeightmap");
+        das::addExtern<DAS_BIND_FUN(ResourceIsFailedHeightmap)>(
+            *this, lib, "ResourceIsFailedHeightmap", das::SideEffects::accessGlobal, "ResourceIsFailedHeightmap");
+        das::addExtern<DAS_BIND_FUN(HoldHeightmapResource)>(*this, lib, "HoldHeightmapResource",
+                                                            das::SideEffects::accessGlobal, "HoldHeightmapResource");
+        das::addExtern<DAS_BIND_FUN(ReleaseHeightmapResource)>(
+            *this, lib, "ReleaseHeightmapResource", das::SideEffects::accessGlobal, "ReleaseHeightmapResource");
+        das::addExtern<DAS_BIND_FUN(GetHeightmapPointer)>(*this, lib, "GetHeightmapPointer",
+                                                          das::SideEffects::accessGlobal, "GetHeightmapPointer");
+        das::addExtern<DAS_BIND_FUN(HeightmapWidth)>(*this, lib, "HeightmapWidth", das::SideEffects::none,
+                                                     "HeightmapWidth");
+        das::addExtern<DAS_BIND_FUN(HeightmapHeight)>(*this, lib, "HeightmapHeight", das::SideEffects::none,
+                                                      "HeightmapHeight");
+        das::addExtern<DAS_BIND_FUN(HeightmapSample)>(*this, lib, "HeightmapSample", das::SideEffects::none,
+                                                      "HeightmapSample");
+        das::addExtern<DAS_BIND_FUN(HeightmapHeightSlope)>(*this, lib, "HeightmapHeightSlope", das::SideEffects::none,
+                                                           "HeightmapHeightSlope");
+        das::addExtern<DAS_BIND_FUN(HeightmapRevision)>(*this, lib, "HeightmapRevision", das::SideEffects::none,
+                                                        "HeightmapRevision");
 
         das::addExtern<DAS_BIND_FUN(CreateProceduralMesh)>(*this, lib, "CreateProceduralMesh",
                                                            das::SideEffects::accessGlobal, "CreateProceduralMesh");

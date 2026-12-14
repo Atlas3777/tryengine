@@ -7,6 +7,7 @@
 //
 // Built on demand into tools/agent/.tmp; never part of the game or the editor.
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -99,6 +100,12 @@ uint64_t ExpectedMipSize(TextureFormat format, uint32_t width, uint32_t height) 
         case TextureFormat::VK_FORMAT_R8G8_UNORM:
             bytes_per_block = 2;
             break;
+        case TextureFormat::VK_FORMAT_R16_UNORM:
+            bytes_per_block = 2;
+            break;
+        case TextureFormat::VK_FORMAT_R32_SFLOAT:
+            bytes_per_block = 4;
+            break;
         case TextureFormat::VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
         case TextureFormat::VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
         case TextureFormat::VK_FORMAT_BC4_UNORM_BLOCK:
@@ -174,6 +181,24 @@ void RunCase(const Case& test, eastl::span<const uint8_t> encoded) {
           "reported stats match the artifact");
 }
 
+const unsigned char kHeight16Png[] = {
+    137, 80,  78,  71,  13,  10,  26,  10,  0,   0,   0,   13,  73,  72,  68,  82,  0,   0,   0,   8,   0,   0,
+    0,   8,   16,  0,   0,   0,   0,   177, 244, 61,  20,  0,   0,   0,   134, 73,  68,  65,  84,  120, 156, 45,
+    197, 49,  14,  193, 96,  28,  198, 225, 223, 219, 54,  41,  161, 241, 85,  19,  155, 32,  97,  67,  226, 0,
+    130, 88,  152, 184, 129, 163, 52,  70,  27,  187, 91,  136, 43,  88,  141, 98,  54,  139, 89,  234, 243, 183,
+    120, 150, 7,   64,  4,   132, 152, 144, 28,  114, 202, 250, 73,  117, 117, 145, 230, 235, 209, 187, 114, 14,
+    94,  223, 77,  169, 24,  222, 174, 131, 99,  227, 228, 118, 233, 3,   98,  18,  154, 140, 201, 41,  228, 67,
+    79,  108, 53,  223, 242, 19,  159, 63,  237, 110, 70,  10,  25,  61,  150, 28,  212, 9,   102, 209, 182, 44,
+    234, 234, 106, 161, 189, 218, 50,  111, 31,  43,  64,  68,  56,  166, 255, 248, 1,   147, 175, 36,  210, 66,
+    142, 69,  230, 0,   0,   0,   0,   73,  69,  78,  68,  174, 66,  96,  130,
+};
+const uint16_t kHeight16Values[] = {
+    0,     1,     2,     3,     255,   256,   257,   4096,  4097, 9005, 12345, 32767, 32768, 50000, 62537, 65534,
+    65535, 33333, 11111, 22222, 44444, 55555, 1234,  4321,  7,    13,   29,    61,    127,   251,   509,   1021,
+    2047,  4093,  8189,  16381, 32749, 65497, 65535, 17,    19,   37,   73,    145,   289,   577,   1153,  2305,
+    4609,  9217,  18433, 36865, 8193,  65533, 65532, 65531, 1,    4,    16,    64,    256,   1024,  4096,  16384,
+};
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -217,6 +242,11 @@ int main(int argc, char** argv) {
     tryeditor::TextureImportSettings r8 = base;
     r8.format = "r8";
     r8.generate_mips = false;
+    tryeditor::TextureImportSettings r16 = base;
+    r16.format = "r16";
+    tryeditor::TextureImportSettings r32 = base;
+    r32.format = "r32";
+    r32.generate_mips = false;
     tryeditor::TextureImportSettings ui_sprite = base;
     ui_sprite.format = "rgba8_srgb";
     ui_sprite.generate_mips = false;
@@ -229,6 +259,8 @@ int main(int argc, char** argv) {
         {"max_size 32", clamped, 32, 32, TextureFormat::VK_FORMAT_R8G8B8A8_SRGB},
         {"bc7_srgb", bc7, 64, 64, TextureFormat::VK_FORMAT_BC7_SRGB_BLOCK},
         {"r8 no mips", r8, 64, 64, TextureFormat::VK_FORMAT_R8_UNORM},
+        {"r16+mips", r16, 64, 64, TextureFormat::VK_FORMAT_R16_UNORM},
+        {"r32 no mips", r32, 64, 64, TextureFormat::VK_FORMAT_R32_SFLOAT},
         {"ui sprite", ui_sprite, 64, 64, TextureFormat::VK_FORMAT_R8G8B8A8_SRGB},
     };
 
@@ -252,6 +284,52 @@ int main(int argc, char** argv) {
         }
     } else {
         Check(false, "ui sprite bakes");
+    }
+
+    // 16-bit source -> r16 must keep the source values, not round them to 8 bits. The PNG is
+    // embedded so this runs without a fixture file; r32 must carry the same values as floats.
+    for (const char* format : {"r16", "r32"}) {
+        tryeditor::TextureImportSettings settings = base;
+        settings.format = format;
+        settings.generate_mips = false;
+        auto baked16 = tryeditor::BakeTexture(eastl::span<const uint8_t>(kHeight16Png, sizeof(kHeight16Png)), settings);
+        Check(baked16.has_value(), "a 16-bit PNG bakes");
+        if (!baked16.has_value()) {
+            baked16.error().Discard();
+            continue;
+        }
+        auto unpacked16 =
+            TextureBinary::UnpackFull(eastl::span<const uint8_t>(baked16->bytes.data(), baked16->bytes.size()));
+        Check(unpacked16.has_value(), "the 16-bit artifact unpacks");
+        if (!unpacked16.has_value()) {
+            unpacked16.error().Discard();
+            continue;
+        }
+        Check(unpacked16->header.width == 8 && unpacked16->header.height == 8, "16-bit source dimensions");
+        Check(unpacked16->mips.size() == 1, "16-bit source without mips");
+        const auto& mip = unpacked16->mips.front();
+        if (format[1] == '1') {
+            Check(unpacked16->header.format == TextureFormat::VK_FORMAT_R16_UNORM, "r16 format");
+            Check(mip.size == sizeof(kHeight16Values), "r16 mip is two bytes per pixel");
+            bool exact = mip.size == sizeof(kHeight16Values);
+            for (size_t i = 0; exact && i < std::size(kHeight16Values); ++i) {
+                const uint16_t value =
+                    static_cast<uint16_t>(mip.data[i * 2]) | static_cast<uint16_t>(mip.data[i * 2 + 1]) << 8;
+                exact = value == kHeight16Values[i];
+            }
+            Check(exact, "r16 keeps every source 16-bit value");
+        } else {
+            Check(unpacked16->header.format == TextureFormat::VK_FORMAT_R32_SFLOAT, "r32 format");
+            Check(mip.size == 8 * 8 * sizeof(float), "r32 mip is four bytes per pixel");
+            bool close = mip.size == 8 * 8 * sizeof(float);
+            for (size_t i = 0; close && i < std::size(kHeight16Values); ++i) {
+                float value = 0.0f;
+                std::memcpy(&value, mip.data.data() + i * 4, sizeof(value));
+                const float expected = static_cast<float>(kHeight16Values[i]) / 65535.0f;
+                close = value == expected;
+            }
+            Check(close, "r32 carries the source 16-bit values as floats");
+        }
     }
 
     // A real .meta from the project: the importer must read exactly these field names, because a

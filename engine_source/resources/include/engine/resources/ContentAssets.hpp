@@ -17,6 +17,9 @@ struct ContentDependencies {
     eastl::vector<uint64_t> materials;
     eastl::vector<uint64_t> textures;
     eastl::vector<uint64_t> fonts;
+    //! Карты высот (текстурные артефакты, импортированные как r16/r32). Загрузчик
+    //! поднимает CPU-поле для террейна, сборка кладёт его в пак как текстуру.
+    eastl::vector<uint64_t> heightmaps;
     //! Animation artifacts: baked clips of the rigs the document spawns. They are read by the
     //! rig itself (`Anim::EnsureClips`), so the Loader does not preload them; packing them is
     //! all the build has to do.
@@ -65,6 +68,16 @@ inline void CollectNodeDependencies(const ConfigObject& node, ContentDependencie
             if (mesh != 0)
                 out.meshes.push_back(mesh);
             const uint64_t material = ConfigUInt64(FindField(*model, "material"));
+            if (material != 0)
+                out.materials.push_back(material);
+        } else if (element.name == "Terrain") {
+            const ConfigObject* terrain = GetObject(element.value);
+            if (!terrain)
+                continue;
+            const uint64_t heightmap = ConfigUInt64(FindField(*terrain, "heightmap"));
+            if (heightmap != 0)
+                out.heightmaps.push_back(heightmap);
+            const uint64_t material = ConfigUInt64(FindField(*terrain, "material"));
             if (material != 0)
                 out.materials.push_back(material);
         } else if (element.name == "Skeleton") {

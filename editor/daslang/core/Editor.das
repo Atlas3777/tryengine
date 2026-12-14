@@ -17,6 +17,7 @@ require math
 require tryengine/ecs/Ecs
 require tryengine/ecs/EcsMacros
 require tryengine/core/Log
+require tryengine/world/Terrain
 require tryengine/render/Model
 require tryengine/world/Scene
 require tryengine/core/Profiling
@@ -211,6 +212,7 @@ def EditorUpdate(){
         // so the interpolation pass draws the current pose (`alpha = 1`) instead of blending.
         UpdateWorldTransforms()
         UpdateRenderTransforms(1.0f)
+        Terrain::Update(true)
     }
     // Edit mode has no player loop, so the editor is the one that publishes: panel and scene
     // actions reach scripts here, at the end of the frame. Play already published inside

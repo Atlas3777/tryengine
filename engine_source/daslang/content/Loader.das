@@ -86,6 +86,7 @@ enum private ResourceJobKind {
     Material
     Texture
     Font
+    Heightmap
 }
 
 //! One queued document. `phase` is fixed when the job is queued: the queue is the plan, so no
@@ -363,9 +364,9 @@ def private NotifyReady() {
 // ---------------------------------------------------------------------------
 // Resource jobs
 // ---------------------------------------------------------------------------
-// Four resource kinds, four operations each. The loader owns the whole table so "where is a
-// texture requested" is one place; a new kind is a compile error until every operation
-// handles it.
+// Five resource kinds, each with its own request/release/ready/failed operation. The loader
+// owns the whole table so "where is a texture requested" is one place; a new kind is a compile
+// error until every operation handles it.
 
 def private RequestResource(kind : ResourceJobKind; id : uint64) {
     if (kind == ResourceJobKind.Mesh) {
@@ -374,8 +375,10 @@ def private RequestResource(kind : ResourceJobKind; id : uint64) {
         RequestLoadMaterial(id)
     } elif (kind == ResourceJobKind.Texture) {
         RequestLoadTexture(id)
-    } else {
+    } elif (kind == ResourceJobKind.Font) {
         RequestLoadFont(id)
+    } else {
+        RequestLoadHeightmap(id)
     }
 }
 
@@ -386,8 +389,10 @@ def private ReleaseResource(kind : ResourceJobKind; id : uint64) {
         ReleaseMaterialResource(id)
     } elif (kind == ResourceJobKind.Texture) {
         ReleaseTextureResource(id)
-    } else {
+    } elif (kind == ResourceJobKind.Font) {
         ReleaseFontResource(id)
+    } else {
+        ReleaseHeightmapResource(id)
     }
 }
 
@@ -401,7 +406,10 @@ def private ResourceReady(kind : ResourceJobKind; id : uint64) : bool {
     if (kind == ResourceJobKind.Texture) {
         return ResourceIsReadyTexture(id)
     }
-    return ResourceIsReadyFont(id)
+    if (kind == ResourceJobKind.Font) {
+        return ResourceIsReadyFont(id)
+    }
+    return ResourceIsReadyHeightmap(id)
 }
 
 def private ResourceFailed(kind : ResourceJobKind; id : uint64) : bool {
@@ -414,7 +422,10 @@ def private ResourceFailed(kind : ResourceJobKind; id : uint64) : bool {
     if (kind == ResourceJobKind.Texture) {
         return ResourceIsFailedTexture(id)
     }
-    return ResourceIsFailedFont(id)
+    if (kind == ResourceJobKind.Font) {
+        return ResourceIsFailedFont(id)
+    }
+    return ResourceIsFailedHeightmap(id)
 }
 
 //! Default material baked into a mesh artifact, 0 for every other kind. A mesh default is
@@ -450,6 +461,9 @@ def private AddDependencies(deps : Dependencies; source : string) {
     }
     for (texture in deps.textures) {
         AddResourceJob(ResourceJobKind.Texture, texture, source)
+    }
+    for (heightmap in deps.heightmaps) {
+        AddResourceJob(ResourceJobKind.Heightmap, heightmap, source)
     }
     for (font in deps.fonts) {
         AddResourceJob(ResourceJobKind.Font, font, source)
@@ -661,7 +675,10 @@ def private ResourceKindName(kind : ResourceJobKind) : string {
     if (kind == ResourceJobKind.Texture) {
         return "texture"
     }
-    return "font"
+    if (kind == ResourceJobKind.Font) {
+        return "font"
+    }
+    return "heightmap"
 }
 
 // Releases the loader's references after the callback. Text requests are one-shot and are
