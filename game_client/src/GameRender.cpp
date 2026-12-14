@@ -3,6 +3,8 @@
 #include "engine/core/Engine.hpp"
 #include "engine/core/Profiler.hpp"
 #include "engine/graphics/BlitPass.hpp"
+#include "engine/graphics/CloudCompositePass.hpp"
+#include "engine/graphics/CloudPass.hpp"
 #include "engine/graphics/BloomPass.hpp"
 #include "engine/graphics/CsmPass.hpp"
 #include "engine/graphics/DepthPrepass.hpp"
@@ -38,7 +40,9 @@ GameRender::GameRender(tryengine::graphics::VulkanDevice& device, tryengine::gra
     rg_.AddNode<tryengine::graphics::OpaquePass>(kMainScope);
     // The sky is the background of the scene colour: it goes right after the pass that owns
     // that colour/depth pair, and before the UI overlay.
+    rg_.AddNode<tryengine::graphics::CloudPass>(kMainScope);
     rg_.AddNode<tryengine::graphics::SkyPass>(kMainScope);
+    rg_.AddNode<tryengine::graphics::CloudCompositePass>(kMainScope);
     // TAA resolves the HDR scene before the tone map. With TAA off it is a no-op and the
     // tone map reads `SceneColor` directly, so the off path pays nothing.
     rg_.AddNode<tryengine::graphics::TaaPass>(kMainScope);
@@ -126,6 +130,9 @@ void GameRender::Render(tryengine::core::Engine& engine, tryengine::graphics::Vu
         render_settings.bloom = (*look_res)->bloom != 0;
         render_settings.bloom_intensity = (*look_res)->bloom_intensity;
         render_settings.bloom_threshold = (*look_res)->bloom_threshold;
+        render_settings.afterimage = (*look_res)->afterimage;
+        render_settings.lens_flare = (*look_res)->lens_flare;
+        render_settings.volumetric_light = (*look_res)->volumetric_light;
     }
     // Sky, weather and aurora of the scene; the same block reaches the sky pass, the
     // material ambient and the ray tracer. It also carries the clock the aurora moves on.

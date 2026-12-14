@@ -197,6 +197,20 @@ struct SceneSettings {
     @min = 0.0
     @max = 8.0
     bloom_threshold : float = 1.2f
+    //! Afterimage: the share of the previous exposed frame that stays behind the new one.
+    //! Zero is off; high values make bright lights leave long cinematic trails.
+    @min = 0.0
+    @max = 0.95
+    afterimage : float = 0.85f
+    //! Lens flare strength: the ghost discs, the anamorphic streak and the warm veil around the
+    //! visible sun. Zero removes the effect without touching bloom.
+    @min = 0.0
+    @max = 3.0
+    lens_flare : float = 1.0f
+    //! Light shafts through the cloud deck and the sun's forward scattering in the air.
+    @min = 0.0
+    @max = 3.0
+    volumetric_light : float = 1.0f
 }
 
 //! Atmosphere, weather, night sky and aurora of the scene. One entity per scene carries it,
@@ -251,6 +265,18 @@ struct Sky {
     @min = 0.1
     @max = 4.0
     aurora_scale : float = 1.0f
+    //! Cloud deck: coverage 0..1, wind speed and the ice-crystal halo/parhelion strength. Clouds
+    //! are a volumetric march in the shared sky model, so they also show up in reflections and
+    //! tint the ambient light that reaches the snow.
+    @min = 0.0
+    @max = 1.0
+    clouds : float = 0.55f
+    @min = 0.0
+    @max = 4.0
+    cloud_speed : float = 0.25f
+    @min = 0.0
+    @max = 1.0
+    halo : float = 0.85f
 }
 
 [Component]

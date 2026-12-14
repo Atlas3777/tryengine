@@ -179,10 +179,10 @@ def public BuildSun(cast_shadows : bool; time_of_day : float) : EntityId {
 //! The scene's atmosphere and night sky. The benchmark always builds the component, so a run
 //! can exercise the same `GetSkySettings` path the editor and the game use; `aurora = 0` is
 //! the clear sky the other runs were measured with.
-def public BuildSky(aurora : float; overcast : float) : EntityId {
+def public BuildSky(aurora : float; overcast : float; clouds : float) : EntityId {
     let eid = Spawn()
     EcsSet(eid, Name(value = "Sky"))
-    EcsSet(eid, Sky(aurora = aurora, overcast = overcast))
+    EcsSet(eid, Sky(aurora = aurora, overcast = overcast, clouds = clouds))
     return eid
 }
 

@@ -26,10 +26,13 @@ struct SkySettings {
     float aurora_speed = 0.5f;
     float aurora_height = 180.0f;
     float aurora_scale = 1.0f;
+    float clouds = 0.55f;
+    float cloud_speed = 0.25f;
+    float halo = 0.85f;
     float time = 0.0f;
 };
 
-static_assert(sizeof(SkySettings) == 52, "SkySettings must match SkyC in tryengine/render/Render.das");
+static_assert(sizeof(SkySettings) == 64, "SkySettings must match SkyC in tryengine/render/Render.das");
 
 //! Куда приходит картинка сцены: сразу в целевое разрешение или через апскейлер.
 //! `Dlss` доступен только там, где `RenderFeatures::dlss` — решение принял драйвер, а не
@@ -179,6 +182,12 @@ struct RenderSettings {
     bool bloom = true;
     float bloom_intensity = 0.10f;
     float bloom_threshold = 1.2f;
+
+    //! Пост-эффекты, читаемые `TonemapPass`: след яркого кадра, линзовые блики и световые
+    //! столбы. Это тот же транспорт, что у bloom: авторские значения живут в `SceneSettings`.
+    float afterimage = 0.85f;
+    float lens_flare = 1.0f;
+    float volumetric_light = 1.0f;
 
     //! Атмосфера, погода, звёзды и сияние: транспорт блока `Sky` сцены. Не пересобирает
     //! граф — шейдеры читают его по указателю каждый кадр, поэтому правка любого ползунка

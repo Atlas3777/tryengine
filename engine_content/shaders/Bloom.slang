@@ -79,17 +79,38 @@ void csMain(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    // Nine taps over a 3x3 grid, three quarter-res texels apart. The weights sum to 16, so the
-    // final divide is the same 1/16 the one-pass version had.
-    const float2 step_uv = 3.0 / pc.targetSize;
+    // Two scales in one dispatch: a wide Gaussian makes the cinematic halo, and a tight
+    // 3x3 keeps a bright core so a single sun pixel does not dissolve into a uniform haze.
+    // The old 3x3 tent alone had no halo to speak of and made highlights read as a square
+    // smudge; the wide term is 13x13 at 1.75 quarter-res texels per tap (about 84 pixels of
+    // reach at 1080p), and the tight term is the old tent at 1.5 texels. Both are normalized
+    // before the intensity, so changing the kernel does not silently change exposure.
+    const float2 wide_step = 1.75 / pc.targetSize;
+    float3 wide = float3(0.0, 0.0, 0.0);
+    float wide_weight = 0.0;
+    for (int y = -6; y <= 6; ++y)
+    {
+        for (int x = -6; x <= 6; ++x)
+        {
+            float radius2 = float(x * x + y * y);
+            float weight = exp(-radius2 / (2.0 * 4.0 * 4.0));
+            wide += source_map.Sample(uv + float2(x, y) * wide_step).rgb * weight;
+            wide_weight += weight;
+        }
+    }
+    wide /= max(wide_weight, 1.0e-4);
+
+    const float2 tight_step = 1.5 / pc.targetSize;
+    float3 tight = float3(0.0, 0.0, 0.0);
     for (int y = -1; y <= 1; ++y)
     {
         for (int x = -1; x <= 1; ++x)
         {
             float weight = float(2 - abs(x)) * float(2 - abs(y));
-            sum += source_map.Sample(uv + float2(x, y) * step_uv).rgb * weight;
+            tight += source_map.Sample(uv + float2(x, y) * tight_step).rgb * weight;
         }
     }
+    tight *= 1.0 / 16.0;
 
-    out_texture[pixel] = float4(sum * (pc.intensity * (1.0 / 16.0)), 1.0);
+    out_texture[pixel] = float4((wide * 0.65 + tight * 0.35) * pc.intensity, 1.0);
 }

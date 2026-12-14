@@ -141,7 +141,7 @@ void OpaquePass::Collect(CollectContext& ctx) {
     // векторы движения; сдвиг прошлого кадра нужен там же, поэтому история хранится здесь,
     // а не в каждом проходе сцены по своей копии.
     CameraMotion motion{};
-    motion.view_proj = das::float4x4_mul(camera->view, camera->proj);
+    motion.view_proj = das::float4x4_mul(camera->proj, camera->view);
     motion.prev_view_proj = prev_view_proj_.m[0].x != 0.0f ? prev_view_proj_ : motion.view_proj;
     prev_view_proj_ = motion.view_proj;
     // Сцена сдвигается только тогда, когда этот сдвиг кто-то прочитает: субпиксельная сетка

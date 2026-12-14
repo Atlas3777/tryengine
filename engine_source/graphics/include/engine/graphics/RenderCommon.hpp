@@ -87,9 +87,14 @@ struct SceneSettingsData {
     uint32_t bloom = 1;
     float bloom_intensity = 0.10f;
     float bloom_threshold = 1.2f;
+    //! Пост-эффекты кадра: послеобраз, линзовые блики и световые столбы. Ноль выключает
+    //! эффект, не меняя форму графа.
+    float afterimage = 0.72f;
+    float lens_flare = 1.0f;
+    float volumetric_light = 1.0f;
 };
 
-static_assert(sizeof(SceneSettingsData) == 36, "SceneSettingsData must match SceneSettingsC in Render.das");
+static_assert(sizeof(SceneSettingsData) == 48, "SceneSettingsData must match SceneSettingsC in Render.das");
 static_assert(offsetof(SceneSettingsData, csm) == 16);
 static_assert(offsetof(SceneSettingsData, shadow_distance) == 20);
 static_assert(offsetof(SceneSettingsData, bloom) == 24);

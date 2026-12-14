@@ -83,7 +83,7 @@ def private BuildScene() {
     if (g_config.sun) {
         BenchWorld::BuildSun(g_config.shadows, g_config.sun_time)
     }
-    BenchWorld::BuildSky(g_config.aurora, g_config.overcast)
+    BenchWorld::BuildSky(g_config.aurora, g_config.overcast, g_config.clouds)
     BenchWorld::BuildPointLights(float3(0.0, 0.0, 0.0), g_config.lights)
     BenchWorld::BuildSettings(g_config.exposure, g_config.ssao, g_config.csm, g_config.bloom,
                               g_config.bloom_intensity, g_config.bloom_threshold)
@@ -92,8 +92,10 @@ def private BuildScene() {
     // The compass cameras stand where `fixed` does and look at that side of the sky, so a run
     // can put the sun or the aurora in frame without moving the path the other modes measure.
     let look_at = start + SkyLookOffset(g_config.camera)
-    g_look_target = length(look_at - start) > 0.0 ? look_at : kTarget
-    g_camera = BenchWorld::BuildCamera(start, BenchSpline::LookRotation(start, g_look_target))
+    let height_offset = float3(0.0, 0.0, g_config.camera_height)
+    g_look_target = length(look_at - start) > 0.0 ? look_at + height_offset : kTarget + height_offset
+    let camera_position = start + height_offset
+    g_camera = BenchWorld::BuildCamera(camera_position, BenchSpline::LookRotation(camera_position, g_look_target))
     g_built = true
     LogInfo(LogCategory.Script, "benchmark scene: {BenchConfig::DescribeScene(g_config)}")
 }
@@ -116,10 +118,11 @@ def private SceneSteps() : int {
 //! camera driven by the integer step alone would jump at 60 Hz while the objects around it
 //! moved smoothly, which reads as the whole picture stuttering.
 def private CameraAt(step : float) : float3 {
+    let height_offset = float3(0.0, 0.0, g_config.camera_height)
     if (g_config.camera == "fixed" || SkyLookOffset(g_config.camera) != float3(0.0, 0.0, 0.0)) {
-        return BenchSpline::Sample(g_path, 0.0)
+        return BenchSpline::Sample(g_path, 0.0) + height_offset
     }
-    return BenchSpline::Sample(g_path, step / float(SceneSteps()))
+    return BenchSpline::Sample(g_path, step / float(SceneSteps())) + height_offset
 }
 
 //! Where a compass camera looks, relative to its position. The vector is not normalized: an
@@ -136,6 +139,9 @@ def private SkyLookOffset(camera : string) : float3 {
     }
     if (camera == "west") {
         return float3(-1.0, 0.0, 0.35)
+    }
+    if (camera == "down") {
+        return float3(0.0, 0.0, -1.0)
     }
     return float3(0.0, 0.0, 0.0)
 }

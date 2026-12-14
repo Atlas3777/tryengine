@@ -9,6 +9,8 @@
 #include "engine/core/Engine.hpp"
 #include "engine/core/Profiler.hpp"
 #include "engine/graphics/BloomPass.hpp"
+#include "engine/graphics/CloudCompositePass.hpp"
+#include "engine/graphics/CloudPass.hpp"
 #include "engine/graphics/CsmPass.hpp"
 #include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
@@ -68,7 +70,9 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     rg_.AddNode<tryengine::graphics::OpaquePass>(kEditorScope);
     // Небо — фон SceneColor/SceneDepth этого scope: сразу после пасса, которому принадлежит
     // эта пара, и до оверлеев.
+    rg_.AddNode<tryengine::graphics::CloudPass>(kEditorScope);
     rg_.AddNode<tryengine::graphics::SkyPass>(kEditorScope);
+    rg_.AddNode<tryengine::graphics::CloudCompositePass>(kEditorScope);
     // TAA resolves the HDR scene before the tone map; without it the pass is a no-op and
     // `TonemapPass` reads `SceneColor` directly. The node is always here so the graph order
     // (and the `TaaResolved` flag it publishes) does not depend on the menu.
@@ -96,7 +100,9 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     rg_.AddNode<tryengine::graphics::SsaoPass>(kGameScope);
     rg_.AddNode<tryengine::graphics::SsaoBlurPass>(kGameScope);
     rg_.AddNode<tryengine::graphics::OpaquePass>(kGameScope);
+    rg_.AddNode<tryengine::graphics::CloudPass>(kGameScope);
     rg_.AddNode<tryengine::graphics::SkyPass>(kGameScope);
+    rg_.AddNode<tryengine::graphics::CloudCompositePass>(kGameScope);
     // Тот же проход и в игровом scope: вьюпорт и игра обязаны показывать одну картинку.
     rg_.AddNode<tryengine::graphics::TaaPass>(kGameScope);
     rg_.AddNode<tryengine::graphics::BloomDownsamplePass>(kGameScope);
@@ -231,6 +237,9 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
         render_settings.bloom = (*look_res)->bloom != 0;
         render_settings.bloom_intensity = (*look_res)->bloom_intensity;
         render_settings.bloom_threshold = (*look_res)->bloom_threshold;
+        render_settings.afterimage = (*look_res)->afterimage;
+        render_settings.lens_flare = (*look_res)->lens_flare;
+        render_settings.volumetric_light = (*look_res)->volumetric_light;
     }
     // Небо, погода и сияние: блок `Sky` сцены. Он же приносит время для анимации сияния из
     // корневого клока, поэтому читается каждый кадр и без компонента (тогда — умолчания).

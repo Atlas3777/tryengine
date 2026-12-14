@@ -63,9 +63,12 @@ struct SceneSettingsC {
     ssao_intensity  : float
     csm             : uint
     shadow_distance : float
-    bloom           : uint
-    bloom_intensity : float
-    bloom_threshold : float
+    bloom            : uint
+    bloom_intensity  : float
+    bloom_threshold  : float
+    afterimage       : float
+    lens_flare       : float
+    volumetric_light : float
 }
 
 var scene_settingsC : SceneSettingsC
@@ -78,7 +81,8 @@ var scene_settingsC : SceneSettingsC
 def GetSceneSettings() : SceneSettingsC? {
     scene_settingsC = SceneSettingsC(exposure = 1.0f, ssao = 1u, ssao_radius = 0.75f, ssao_intensity = 1.0f,
                                      csm = 0u, shadow_distance = 80.0f, bloom = 1u, bloom_intensity = 0.10f,
-                                     bloom_threshold = 1.2f)
+                                     bloom_threshold = 1.2f, afterimage = 0.85f, lens_flare = 1.0f,
+                                     volumetric_light = 1.0f)
 
     var found = false
     query() $(eid : EntityId; look : SceneSettings) {
@@ -95,14 +99,17 @@ def GetSceneSettings() : SceneSettingsC? {
         scene_settingsC.bloom = look.bloom ? 1u : 0u
         scene_settingsC.bloom_intensity = look.bloom_intensity
         scene_settingsC.bloom_threshold = look.bloom_threshold
+        scene_settingsC.afterimage = look.afterimage
+        scene_settingsC.lens_flare = look.lens_flare
+        scene_settingsC.volumetric_light = look.volumetric_light
     }
 
     return unsafe(addr(scene_settingsC))
 }
 
-//! Mirrors `SkySettings` in RenderSettings.hpp: atmosphere, weather, night sky and aurora.
-//! Thirteen floats in the same order; the shaders read the block through a BDA pointer, so
-//! the order and the types are the whole contract.
+//! Mirrors `SkySettings` in RenderSettings.hpp: atmosphere, weather, night sky, aurora, cloud
+//! deck and ice halo. Sixteen floats in the same order; the shaders read the block through a
+//! BDA pointer, so the order and the types are the whole contract.
 [cpp_layout]
 struct SkyC {
     rayleigh       : float
@@ -117,6 +124,9 @@ struct SkyC {
     aurora_speed   : float
     aurora_height  : float
     aurora_scale   : float
+    clouds         : float
+    cloud_speed    : float
+    halo           : float
     time           : float
 }
 
@@ -134,7 +144,8 @@ def GetSkySettings() : SkyC? {
     }
     skyC = SkyC(rayleigh = 1.6f, mie = 0.5f, mie_anisotropy = 0.76f, overcast = 0.0f, haze = 0.0f,
                 stars = 1.0f, moon = 1.0f, moon_phase = 0.5f, aurora = 0.0f, aurora_speed = 0.5f,
-                aurora_height = 180.0f, aurora_scale = 1.0f, time = clock)
+                aurora_height = 180.0f, aurora_scale = 1.0f, clouds = 0.55f, cloud_speed = 0.25f,
+                halo = 0.85f, time = clock)
 
     var found = false
     query() $(eid : EntityId; sky : Sky) {
@@ -154,6 +165,9 @@ def GetSkySettings() : SkyC? {
         skyC.aurora_speed = sky.aurora_speed
         skyC.aurora_height = sky.aurora_height
         skyC.aurora_scale = sky.aurora_scale
+        skyC.clouds = sky.clouds
+        skyC.cloud_speed = sky.cloud_speed
+        skyC.halo = sky.halo
     }
 
     return unsafe(addr(skyC))

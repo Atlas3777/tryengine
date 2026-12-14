@@ -46,9 +46,14 @@ struct public BenchConfig {
     aurora     : float = 0.0
     //! Weather of the same component: an overcast lid dims the sun and hides the night sky.
     overcast   : float = 0.0
+    //! Coverage of the volumetric cloud deck; zero is the clear sky.
+    clouds     : float = 0.55
     shadows    : bool = true
     //! `orbit` moves the camera along the spline, `fixed` keeps it still.
     camera     : string = "orbit"
+    //! Vertical offset of the camera and of its look target, in metres. 0 is the ground
+    //! camera; 2000 puts it inside the low cloud deck, 8000 above every deck.
+    camera_height : float = 0.0
     //! Physics steps per rendered frame in the fixed mode. Real time takes it from the clock.
     steps      : int = 1
     //! Capture budget in megabytes; the frame log is capped by it.
@@ -123,6 +128,10 @@ def public Parse() : BenchConfig {
     if (!empty(overcast)) {
         cfg.overcast = clamp(to_float(overcast), 0.0f, 1.0f)
     }
+    let clouds = EnvText("TRY_BENCH_CLOUDS")
+    if (!empty(clouds)) {
+        cfg.clouds = clamp(to_float(clouds), 0.0f, 1.0f)
+    }
     cfg.shadows = EnvFlag("TRY_BENCH_SHADOWS", cfg.shadows)
     cfg.steps = max(1, EnvInt("TRY_BENCH_STEPS", cfg.steps))
     cfg.capture_mb = max(1, EnvInt("TRY_BENCH_CAPTURE_MB", cfg.capture_mb))
@@ -147,6 +156,10 @@ def public Parse() : BenchConfig {
     if (!empty(camera)) {
         cfg.camera = camera
     }
+    let camera_height = EnvText("TRY_BENCH_CAMERA_HEIGHT")
+    if (!empty(camera_height)) {
+        cfg.camera_height = clamp(to_float(camera_height), -100.0f, 20000.0f)
+    }
 
     return cfg
 }
@@ -154,7 +167,7 @@ def public Parse() : BenchConfig {
 //! One line for the log: the report is compared across runs, so the settings a run used must
 //! be recoverable from its own log.
 def public Describe(cfg : BenchConfig) : string {
-    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} sun_time={cfg.sun_time} aurora={cfg.aurora} overcast={cfg.overcast} shadows={cfg.shadows} camera={cfg.camera} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao} csm={cfg.csm} bloom={cfg.bloom} bloom_intensity={cfg.bloom_intensity} bloom_threshold={cfg.bloom_threshold}"
+    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} sun_time={cfg.sun_time} aurora={cfg.aurora} overcast={cfg.overcast} clouds={cfg.clouds} shadows={cfg.shadows} camera={cfg.camera} camera_height={cfg.camera_height} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao} csm={cfg.csm} bloom={cfg.bloom} bloom_intensity={cfg.bloom_intensity} bloom_threshold={cfg.bloom_threshold}"
 }
 
 //! What was actually built, in one line: defaults fill in what the command line did not say, and

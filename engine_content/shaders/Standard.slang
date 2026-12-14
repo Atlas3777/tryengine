@@ -265,7 +265,7 @@ PBRFragOutput fsMain(PBRVSOutput input)
         float shadow = dot(N, L) > 0.0 ? sunShadow(input.outFragPos, N, L) : 0.0;
         // Weather dims the direct sun; the sky block is where the weather lives, so the
         // raster path, the traced path and the background all agree on it.
-        color += EvaluateDirect(terms, L, sunRadiance * SunWeather(sky), shadow);
+        color += EvaluateDirect(terms, L, SkySunLight(sky, L, sunRadiance), shadow);
     }
 
     PBRFragOutput output;

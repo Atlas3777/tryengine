@@ -88,7 +88,7 @@ FSOutput fsMain(float4 position : SV_Position)
     float3 toLight = hasSun ? normalize(pc.sun->direction.xyz) : NO_SUN_DIRECTION;
     float3 sunRadiance = UnpackColorRgb(pc.sun->color) * pc.sun->intensity;
 
-    float3 color = SkyRadiance(sky, direction, toLight, sunRadiance, 12);
+    float3 color = SkyRadianceClear(sky, direction, toLight, sunRadiance, 12);
     if (hasSun)
         color += SkyDisc(sky, direction, toLight, sunRadiance);
 

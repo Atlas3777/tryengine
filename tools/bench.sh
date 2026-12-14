@@ -14,6 +14,8 @@
 #   tools/bench.sh --sun true --sun-time 18.2     # the sun on its evening path
 #   tools/bench.sh --sun-time 0 --aurora 1 --camera north   # night preset in the aurora camera
 #   tools/bench.sh --overcast 1                  # the weather lid: grey sky, dim sun
+#   tools/bench.sh --clouds 0.3                  # volumetric cloud coverage (0 clear, 1 solid)
+#   tools/bench.sh --camera-height 2000          # camera at cloud altitude (inside the low deck)
 #   tools/bench.sh --ray-trace                   # the reference tracer instead of the raster path
 #   tools/bench.sh --camera north                 # stand still and look at the northern sky
 #   tools/bench.sh --sweep shadows=false,true
@@ -91,6 +93,7 @@ video=""
 shot=""
 size="${TRY_BENCH_SIZE:-1280x720}"
 camera="${TRY_BENCH_CAMERA:-orbit}"
+camera_height=""
 steps="${TRY_BENCH_STEPS:-1}"
 spawn=""
 bodies=""
@@ -100,6 +103,7 @@ sun=""
 sun_time=""
 aurora=""
 overcast=""
+clouds=""
 shadows=""
 sweep=""
 present_note=""
@@ -137,10 +141,12 @@ while [[ $# -gt 0 ]]; do
         --steps) steps="${2:?}"; shift ;;
         --size) size="${2:?}"; shift ;;
         --camera) camera="${2:?}"; shift ;;
+        --camera-height) camera_height="${2:?}"; shift ;;
         --sun) sun="${2:?}"; shift ;;
         --sun-time) sun_time="${2:?}"; shift ;;
         --aurora) aurora="${2:?}"; shift ;;
         --overcast) overcast="${2:?}"; shift ;;
+        --clouds) clouds="${2:?}"; shift ;;
         --shadows) shadows="${2:?}"; shift ;;
         --upscaler) upscaler="${2:?}"; shift ;;
         --dlss-preset) preset="${2:?}"; shift ;;
@@ -328,6 +334,8 @@ run_once() {
     [[ -n "$sun_time" ]] && env_args+=("TRY_BENCH_SUN_TIME=$sun_time")
     [[ -n "$aurora" ]] && env_args+=("TRY_BENCH_AURORA=$aurora")
     [[ -n "$overcast" ]] && env_args+=("TRY_BENCH_OVERCAST=$overcast")
+    [[ -n "$clouds" ]] && env_args+=("TRY_BENCH_CLOUDS=$clouds")
+    [[ -n "$camera_height" ]] && env_args+=("TRY_BENCH_CAMERA_HEIGHT=$camera_height")
     [[ -n "$shadows" ]] && env_args+=("TRY_BENCH_SHADOWS=$shadows")
     [[ -n "$ssao" ]] && env_args+=("TRY_SSAO=$ssao")
     [[ -n "$csm" ]] && env_args+=("TRY_CSM=$csm")
@@ -444,7 +452,7 @@ if [[ -n "$frames" ]]; then
 else
     printf 'settings    %s s of wall clock + %s s warmup, %s%s, camera %s%s' \
         "$seconds" "$warmup_s" "$size" "$( (( fullscreen )) && printf ', fullscreen' )" "$camera" \
-        "$( [[ -n "$upscaler" ]] && printf ', upscaler %s' "$upscaler" )$( [[ -n "$preset" ]] && printf ', dlss preset %s' "$preset" )$( [[ -n "$exposure" ]] && printf ', exposure %s' "$exposure" )$( [[ -n "$bloom" ]] && printf ', bloom %s' "$bloom" )$( [[ -n "$bloom_intensity" ]] && printf ', bloom intensity %s' "$bloom_intensity" )"
+        "$( [[ -n "$upscaler" ]] && printf ', upscaler %s' "$upscaler" )$( [[ -n "$preset" ]] && printf ', dlss preset %s' "$preset" )$( [[ -n "$exposure" ]] && printf ', exposure %s' "$exposure" )$( [[ -n "$bloom" ]] && printf ', bloom %s' "$bloom" )$( [[ -n "$bloom_intensity" ]] && printf ', bloom intensity %s' "$bloom_intensity" )$( [[ -n "$clouds" ]] && printf ', clouds %s' "$clouds" )$( [[ -n "$camera_height" ]] && printf ', camera height %s' "$camera_height" )"
 fi
 printf '\n'
 if (( offscreen )); then

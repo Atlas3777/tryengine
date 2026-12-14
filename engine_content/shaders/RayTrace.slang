@@ -281,7 +281,7 @@ float3 TracePath(float3 origin, float3 direction, inout uint state)
         if (dot(normal, L) > 0.0 && pc.scene->sunShadows != 0u &&
             Occluded(hit.position + normal * SHADOW_BIAS, L))
             shadow = 0.0;
-        radiance += throughput * EvaluateDirect(surface, normal, V, L, sunRadiance * SunWeather(sky), shadow);
+        radiance += throughput * EvaluateDirect(surface, normal, V, L, SkySunLight(sky, L, sunRadiance), shadow);
 
         // Diffuse sky light. The specular half is the traced reflection below, not a separate
         // term, so it is not added twice.

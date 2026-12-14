@@ -33,6 +33,10 @@ public struct SkySettings
     public float auroraSpeed;
     public float auroraHeight;
     public float auroraScale;
+    //! Cloud deck: coverage (0 = clear, 1 = solid lid), wind speed and the ice-crystal layer.
+    public float clouds;
+    public float cloudSpeed;
+    public float halo;
     //! Seconds. The only runtime field of the block: it drives the aurora's movement, and the
     //! script fills it from the root clock, so a paused host does not freeze a sky effect.
     public float time;
@@ -55,6 +59,24 @@ public static const float SKY_EXPOSURE = 2.0;
 public static const float SUN_DISC_CORE = 0.0045;
 public static const float SUN_DISC_EDGE = 0.0100;
 public static const float MOON_DISC_RADIUS = 0.011;
+
+// The cloud deck is a plane high above the camera. The intersection is one divide; the soft
+// volume comes from the lighting, not from slicing the slab: sunlight crosses a displaced copy
+// of the same noise toward the sun, which is what shades the lit rim and the blue-grey body.
+public static const float CLOUD_HEIGHT = 1700.0;
+public static const float CLOUD_FEATURE_SCALE = 0.00115;
+public static const float CLOUD_SUN_OFFSET = 320.0;
+
+// The volumetric deck: a slab the ray marches through, shaded with a displaced sample toward
+// the sun instead of a per-layer self-shadow copy. The base sits low enough that a ray at a
+// shallow sunset angle crosses a long, believable stretch of cloud; the wind offset is in
+// meters so the speed knob stays in world units.
+public static const float CLOUD_BASE = 1150.0;
+public static const float CLOUD_TOP = 2850.0;
+public static const float CLOUD_VOLUME_SCALE = 0.00120;
+public static const float CLOUD_VOLUME_EXTINCTION = 0.0055;
+public static const float CLOUD_SHADOW_DISTANCE = 260.0;
+public static const float CLOUD_MAX_DISTANCE = 18000.0;
 
 // A directional light without the component would still be a night sky, not a black hole.
 public static const float3 NO_SUN_DIRECTION = float3(0.0, 0.0, -1.0);
@@ -80,6 +102,17 @@ public float3 SkySunTransmittance(SkySettings s, float3 toLight)
     float3 tauRayleigh = RAYLEIGH_BETA * (RAYLEIGH_SCALE_HEIGHT / sunZ) * max(s.rayleigh, 0.0);
     float tauMie = MIE_BETA * (MIE_SCALE_HEIGHT / sunZ) * max(s.mie, 0.0);
     return exp(-(tauRayleigh + tauMie));
+}
+
+//! The sun that reaches the shading of a surface: the weather lid, the atmosphere's sunset
+//! reddening and the fraction a cloud deck lets through in one direction. The first two were
+//! a scalar `SunWeather` before; a snow field lit by a low sun stayed white while the sky above
+//! was orange, and that mismatch is what this removes.
+public float3 SkySunLight(SkySettings s, float3 toLight, float3 sunRadiance)
+{
+    float3 transmittance = SkySunTransmittance(s, toLight);
+    float cloud = 1.0 - 0.55 * saturate(s.clouds);
+    return sunRadiance * SunWeather(s) * transmittance * cloud;
 }
 
 //! Night comes with the sun under the horizon. The twilight band is a soft ramp, not a switch:
@@ -187,6 +220,22 @@ public float3 SkyAtmosphere(SkySettings s, float3 direction, float3 toLight, flo
     return sky;
 }
 
+//! Diffuse light a cloud deck throws back on the ground. It follows the same tinted sun as the
+//! clouds themselves, so at sunset the snow receives the pink/red underlight even where the
+//! cloud deck hides the disc. The march in the sky pass does the detailed self-shadowing; this
+//! is the low-frequency term ambient needs and costs no noise lookup.
+public float3 SkyCloudAmbient(SkySettings s, float3 normal, float3 toLight, float3 sunRadiance)
+{
+    float cover = saturate(s.clouds);
+    if (cover <= 0.001)
+        return float3(0.0, 0.0, 0.0);
+    float day = saturate(toLight.z * 3.0 + 0.05);
+    float3 tint = sunRadiance * SunWeather(s) * SkySunTransmittance(s, toLight);
+    float up = saturate(normal.z * 0.5 + 0.80);
+    float3 ambient = (float3(0.30, 0.38, 0.52) * day + tint * 0.90) * (0.25 + 0.75 * day);
+    return ambient * cover * up * 1.0;
+}
+
 //! Diffuse sky irradiance for a surface with `normal`: what a hemisphere of this sky sends at
 //! it. Four samples of the same model keep the ambient in step with the background: a sunset
 //! warms both, and an overcast greys both.
@@ -210,6 +259,7 @@ public float3 SkyAmbient(SkySettings s, float3 normal, float3 toLight, float3 su
     // Stars and moon are too sparse to integrate, but a moonlit night is not pitch black:
     // one dim blue term stands in for the moonlight the materials still need.
     sky += float3(0.010, 0.014, 0.024) * night * saturate(s.moon) * (1.0 - saturate(s.overcast));
+    sky += SkyCloudAmbient(s, normal, toLight, sunRadiance);
     return sky;
 }
 
@@ -234,6 +284,478 @@ float ValueNoise(float2 p)
     float c = Hash21(cell + float2(0.0, 1.0));
     float d = Hash21(cell + float2(1.0, 1.0));
     return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+// ============================================================================
+// CLOUDS
+// ============================================================================
+
+//! 2D gradient noise in roughly [-0.7, 0.7]. Value noise has a zero derivative on every grid
+//! line, which the contrast of a cloud threshold turns into visible straight shards; a random
+//! gradient per cell has no preferred axis.
+float CloudNoise(float2 p)
+{
+    float2 cell = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+
+    float angleA = Hash21(cell) * 6.28318530718;
+    float angleB = Hash21(cell + float2(1.0, 0.0)) * 6.28318530718;
+    float angleC = Hash21(cell + float2(0.0, 1.0)) * 6.28318530718;
+    float angleD = Hash21(cell + float2(1.0, 1.0)) * 6.28318530718;
+    float a = dot(float2(cos(angleA), sin(angleA)), f);
+    float b = dot(float2(cos(angleB), sin(angleB)), f - float2(1.0, 0.0));
+    float c = dot(float2(cos(angleC), sin(angleC)), f - float2(0.0, 1.0));
+    float d = dot(float2(cos(angleD), sin(angleD)), f - float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+//! Normalised fbm (0..1, mean 0.5). Six octaves are enough to keep the outline crisp at the
+//! 1080p sky; the last two are the small torn wisps that make a cloud edge read as vapour.
+float CloudFbm(float2 p)
+{
+    float value = 0.0;
+    float amplitude = 0.5;
+    float total = 0.0;
+    for (int i = 0; i < 6; ++i)
+    {
+        value += amplitude * (CloudNoise(p) * 1.25 + 0.5);
+        total += amplitude;
+        p = float2(p.x * 0.80 - p.y * 0.60, p.x * 0.60 + p.y * 0.80) * 2.07 + float2(17.3, 9.7);
+        amplitude *= 0.5;
+    }
+    return value / total;
+}
+
+//! Domain warp shared by the density and its sun shadow. The wind offset is in meters so the
+//! speed knob stays in the same units as the cloud scale; the warp breaks the fbm into the
+//! rounded billows that a plain threshold of value noise never gets.
+float2 CloudCoord(SkySettings s, float2 world)
+{
+    float2 wind = float2(1.0, 0.35) * (s.time * s.cloudSpeed * 80.0);
+    float2 q = (world - wind) * CLOUD_FEATURE_SCALE;
+    float2 warp = float2(ValueNoise(q * 1.6 + float2(3.1, 7.7)),
+                         ValueNoise(q * 1.6 + float2(11.0, 2.0))) - 0.5;
+    return q + warp * 0.22;
+}
+
+float CloudDensityFromCoord(SkySettings s, float2 q)
+{
+    float cover = saturate(s.clouds);
+    float threshold = lerp(0.72, 0.47, cover);
+    float shape = smoothstep(threshold, threshold + 0.38, CloudFbm(q));
+    if (shape <= 0.0)
+        return 0.0;
+    float detail = CloudFbm(q * 3.1 + float2(7.0, 3.0));
+    shape *= lerp(0.82, 1.0, saturate(detail * 1.25));
+    return saturate(shape);
+}
+
+float CloudDensity(SkySettings s, float2 world)
+{
+    return CloudDensityFromCoord(s, CloudCoord(s, world));
+}
+
+public struct SkyCloudSample
+{
+    public float3 color;
+    public float  transmittance;
+    // Linear view depth of the first visible cloud for the composite pass; the cheap 2D proxy
+    // is only used by reflections and never composited, so it keeps the far sentinel.
+    public float  depth;
+};
+
+public SkyCloudSample SkyClouds(SkySettings s, float3 direction, float3 toLight, float3 sunRadiance, int steps)
+{
+    SkyCloudSample result;
+    result.color = float3(0.0, 0.0, 0.0);
+    result.transmittance = 1.0;
+    result.depth = 1.0e9;
+
+    float cover = saturate(s.clouds);
+    if (cover <= 0.001 || direction.z <= 0.005)
+        return result;
+
+    float height = CLOUD_HEIGHT / max(direction.z, 0.02);
+    float2 world = direction.xy * height;
+    float2 q = CloudCoord(s, world);
+    float density = CloudDensityFromCoord(s, q);
+    if (density <= 0.001)
+        return result;
+
+    // A displaced copy of the same cloud field toward the sun is the self-shadow: it darkens
+    // the side away from the light and leaves the sun-facing rim bright. At sunset the same
+    // transmission folds the warm sun colour through the cloud instead of lighting it white.
+    float2 qSun = CloudCoord(s, world + toLight.xy * CLOUD_SUN_OFFSET);
+    float sunDensity = CloudDensityFromCoord(s, qSun);
+    float sunTransmittance = exp(-sunDensity * 2.6);
+
+    float mu = dot(direction, toLight);
+    float phase = MiePhase(mu, 0.78) * 0.95 + 0.05;
+    float3 direct = sunRadiance * SunWeather(s) * SkySunTransmittance(s, toLight) *
+                    smoothstep(-0.10, 0.06, toLight.z);
+    float day = saturate(toLight.z * 2.0 + 0.12);
+    float3 ambient = float3(0.28, 0.36, 0.52) * (0.08 + 0.92 * day) * (0.35 + 0.65 * SunWeather(s));
+    ambient += direct * 0.15;
+
+    float3 lighting = direct * (sunTransmittance * phase + 0.07) + ambient;
+    float alpha = saturate(density * 0.90);
+    float horizon = smoothstep(0.025, 0.20, direction.z);
+    alpha *= horizon;
+
+    result.color = lighting * alpha * 0.80;
+    result.transmittance = 1.0 - alpha;
+    return result;
+}
+
+//! Transmittance of the sun disc behind the deck. The disc is at infinity, so sample the same
+//! cloud layer in the sun's own direction; that keeps the disc and the body of the cloud in
+//! agreement without marching the slab a second time.
+public float SkyCloudTransmittance(SkySettings s, float3 direction, float3 toLight)
+{
+    if (s.clouds <= 0.001 || direction.z <= 0.005)
+        return 1.0;
+    float height = CLOUD_HEIGHT / max(direction.z, 0.02);
+    float density = CloudDensity(s, direction.xy * height);
+    return 1.0 - saturate(density * 0.90) * smoothstep(0.025, 0.20, direction.z);
+}
+
+// ============================================================================
+// VOLUMETRIC CLOUDS
+// ============================================================================
+
+//! One deck of the atmosphere. Cumulus is the dense low deck, altocumulus the broken middle
+//! one and cirrus the thin, stretched ice veil. Each layer has its own altitude, scale,
+//! extinction and step count, so the sky has depth instead of one flat popcorn ceiling.
+struct CloudLayer
+{
+    float base;
+    float top;
+    float scale;
+    float cover;
+    float extinction;
+    float detailScale;
+    float detailErosion;
+    float speed;
+    float verticalScale;
+    float maxDistance;
+    float selfShadow;
+    int   octaves;
+    float thresholdLow;
+    float thresholdHigh;
+    float thresholdWidth;
+};
+
+CloudLayer CloudLayerAt(SkySettings s, int layer)
+{
+    CloudLayer l;
+    if (layer == 0)
+    {
+        l.base = CLOUD_BASE;
+        l.top = CLOUD_TOP;
+        l.scale = CLOUD_VOLUME_SCALE;
+        l.cover = saturate(s.clouds + s.overcast * 0.35);
+        l.extinction = CLOUD_VOLUME_EXTINCTION;
+        l.detailScale = 3.1;
+        l.detailErosion = 0.46;
+        l.speed = 1.0;
+        l.verticalScale = 1.35;
+        l.maxDistance = 18000.0;
+        l.selfShadow = CLOUD_SHADOW_DISTANCE;
+        l.octaves = 5;
+        l.thresholdLow = 0.70;
+        l.thresholdHigh = 0.43;
+        l.thresholdWidth = 0.22;
+    }
+    else if (layer == 1)
+    {
+        l.base = 3500.0;
+        l.top = 4700.0;
+        l.scale = 0.0024;
+        l.cover = saturate(s.clouds * 0.85 + s.overcast * 0.10);
+        l.extinction = 0.0038;
+        l.detailScale = 2.6;
+        l.detailErosion = 0.50;
+        l.speed = 1.6;
+        l.verticalScale = 1.25;
+        l.maxDistance = 30000.0;
+        l.selfShadow = 220.0;
+        l.octaves = 4;
+        l.thresholdLow = 0.68;
+        l.thresholdHigh = 0.48;
+        l.thresholdWidth = 0.18;
+    }
+    else
+    {
+        l.base = 6500.0;
+        l.top = 7800.0;
+        l.scale = 0.00062;
+        l.cover = saturate(s.clouds * 0.95);
+        l.extinction = 0.0014;
+        l.detailScale = 1.8;
+        l.detailErosion = 0.60;
+        l.speed = 2.4;
+        l.verticalScale = 0.75;
+        l.maxDistance = 60000.0;
+        l.selfShadow = 0.0;
+        l.octaves = 4;
+        l.thresholdLow = 0.66;
+        l.thresholdHigh = 0.50;
+        l.thresholdWidth = 0.16;
+    }
+    return l;
+}
+
+//! One 3D hash per lattice corner. The integer mix is cheaper than three trigonometric hashes
+//! and, unlike value noise, the gradients do not vanish on every grid line, so a hard coverage
+//! threshold does not leave straight shards across the cloud.
+uint CloudHashU(uint3 cell)
+{
+    uint h = cell.x * 374761393u + cell.y * 668265263u + cell.z * 2147483647u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return h ^ (h >> 16u);
+}
+
+float3 CloudGradient(uint3 cell)
+{
+    uint h = CloudHashU(cell);
+    float3 bits = float3(float(h & 1023u), float((h >> 10u) & 1023u), float((h >> 20u) & 1023u));
+    return bits * (2.0 / 1023.0) - 1.0;
+}
+
+//! 3D gradient noise, roughly [-0.7, 0.7].
+float CloudNoise3(float3 p)
+{
+    int3 ic = int3(floor(p));
+    uint3 cell = uint3(uint(ic.x), uint(ic.y), uint(ic.z));
+    float3 f = frac(p);
+    float3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+
+    float n000 = dot(CloudGradient(cell + uint3(0u, 0u, 0u)), f - float3(0.0, 0.0, 0.0));
+    float n100 = dot(CloudGradient(cell + uint3(1u, 0u, 0u)), f - float3(1.0, 0.0, 0.0));
+    float n010 = dot(CloudGradient(cell + uint3(0u, 1u, 0u)), f - float3(0.0, 1.0, 0.0));
+    float n110 = dot(CloudGradient(cell + uint3(1u, 1u, 0u)), f - float3(1.0, 1.0, 0.0));
+    float n001 = dot(CloudGradient(cell + uint3(0u, 0u, 1u)), f - float3(0.0, 0.0, 1.0));
+    float n101 = dot(CloudGradient(cell + uint3(1u, 0u, 1u)), f - float3(1.0, 0.0, 1.0));
+    float n011 = dot(CloudGradient(cell + uint3(0u, 1u, 1u)), f - float3(0.0, 1.0, 1.0));
+    float n111 = dot(CloudGradient(cell + uint3(1u, 1u, 1u)), f - float3(1.0, 1.0, 1.0));
+
+    float nx00 = lerp(n000, n100, u.x);
+    float nx10 = lerp(n010, n110, u.x);
+    float nx01 = lerp(n001, n101, u.x);
+    float nx11 = lerp(n011, n111, u.x);
+    return lerp(lerp(nx00, nx10, u.y), lerp(nx01, nx11, u.y), u.z);
+}
+
+float CloudFbm3(float3 p, int octaves)
+{
+    float value = 0.0;
+    float amplitude = 0.5;
+    float total = 0.0;
+    for (int i = 0; i < octaves; ++i)
+    {
+        value += amplitude * CloudNoise3(p);
+        total += amplitude;
+        p = float3(p.x * 0.80 - p.y * 0.60, p.x * 0.60 + p.y * 0.80, p.z) * 2.03 +
+            float3(13.1, 7.7, 4.3);
+        amplitude *= 0.5;
+    }
+    return value / total;
+}
+
+//! Density of one layer at one world point. The height profile gives the slab a soft base and
+//! top, the low-frequency fbm opens gaps at the coverage knob, and the high octaves supply the
+//! eroded edges that make a cloud read as vapour instead of a painted blob.
+float CloudLayerDensity(SkySettings s, float3 p, CloudLayer l, int layer)
+{
+    float h = saturate((p.z - l.base) / (l.top - l.base));
+    float profile;
+    if (layer == 0)
+        profile = smoothstep(0.0, 0.14, h) * (1.0 - smoothstep(0.76, 1.0, h));
+    else if (layer == 1)
+        profile = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.62, 1.0, h));
+    else
+        profile = smoothstep(0.0, 0.18, h) * (1.0 - smoothstep(0.55, 1.0, h));
+    if (profile <= 0.0)
+        return 0.0;
+
+    float2 wind = float2(1.0, 0.35) * (s.time * s.cloudSpeed * 80.0 * l.speed);
+    float3 q = float3(p.xy - wind, p.z - l.base) * l.scale;
+    q.z *= l.verticalScale;
+    if (layer == 2)
+    {
+        // High ice is sheared into long fibres along the prevailing wind instead of the round
+        // billows of the low deck.
+        q.xy = float2(q.x * 0.55 - q.y * 0.15, q.y * 1.15 + q.x * 0.10);
+    }
+    q += float3(float(layer) * 19.7, float(layer) * 7.3, float(layer) * 3.1);
+
+    float shape = CloudFbm3(q, l.octaves) * 0.5 + 0.5;
+    float threshold = lerp(l.thresholdLow, l.thresholdHigh, l.cover);
+    float density = smoothstep(threshold, threshold + l.thresholdWidth, shape);
+
+    // The erosion only removes body; the edge already carries the fine octaves, and this
+    // detail term is the torn greyness inside a thick cloud.
+    float detail = CloudFbm3(q * l.detailScale + float3(7.0, 3.0, 1.5), 2) * 0.5 + 0.5;
+    density *= lerp(l.detailErosion, 1.0, smoothstep(0.30, 0.64, detail));
+    return saturate(density * profile);
+}
+
+//! Ray through one deck. The slab intersection works for any camera altitude: a camera below
+//! the deck marches up, one inside marches from zero, and one above looking down marches from
+//! the top. `seed` is the per-pixel [0,1) step offset; without it a low step count draws the
+//! slab as obvious slices.
+SkyCloudSample SkyCloudSlab(SkySettings s, float3 origin, float3 direction, float3 toLight,
+                            float3 sunRadiance, float4x4 view, CloudLayer l, int layer, int steps, float seed)
+{
+    SkyCloudSample result;
+    result.color = float3(0.0, 0.0, 0.0);
+    result.transmittance = 1.0;
+    result.depth = 1.0e9;
+    if (l.cover <= 0.001)
+        return result;
+
+    float dz = direction.z;
+    float t0;
+    float t1;
+    if (abs(dz) > 1.0e-5)
+    {
+        float ta = (l.base - origin.z) / dz;
+        float tb = (l.top - origin.z) / dz;
+        t0 = min(ta, tb);
+        t1 = max(ta, tb);
+        if (t1 <= 0.0)
+            return result;
+        t0 = max(t0, 0.0);
+    }
+    else
+    {
+        if (origin.z < l.base || origin.z > l.top)
+            return result;
+        t0 = 0.0;
+        t1 = l.maxDistance;
+    }
+    if (t0 >= l.maxDistance)
+        return result;
+    t1 = min(t1, l.maxDistance);
+    if (t1 <= t0)
+        return result;
+
+    // A deck seen from below dissolves into the horizon haze instead of ending in a hard line.
+    // The fade depends on the distance to the deck, not on the elevation alone, so a camera
+    // inside or above the clouds keeps them at full strength.
+    float fade = 1.0 - smoothstep(0.72 * l.maxDistance, l.maxDistance, t0);
+    if (fade <= 0.0)
+        return result;
+
+    int count = clamp(steps, 3, 64);
+    float dt = (t1 - t0) / float(count);
+
+    float3 direct = sunRadiance * SunWeather(s) * SkySunTransmittance(s, toLight) *
+                    smoothstep(-0.04, 0.06, toLight.z);
+    float day = saturate(toLight.z * 2.0 + 0.12);
+    // A fraction of the direct light is folded into the fill: a thick cloud scatters light
+    // between its lobes, and at sunset that keeps the shadowed body warm instead of letting a
+    // saturated blue ambient turn it green-teal.
+    float3 ambient = float3(0.24, 0.30, 0.40) * (0.08 + 0.92 * day) * (0.40 + 0.60 * SunWeather(s));
+    ambient += direct * 0.20;
+
+    float mu = dot(direction, toLight);
+    float phase = MiePhase(mu, 0.78) * 1.15 + 0.05;
+    float stepSeed = frac(seed + 0.37 * float(layer));
+
+    for (int i = 0; i < count; ++i)
+    {
+        float t = t0 + dt * (float(i) + stepSeed);
+        float3 p = origin + direction * t;
+        float density = CloudLayerDensity(s, p, l, layer);
+        if (density <= 0.0001)
+            continue;
+
+        if (result.depth > 1.0e8)
+        {
+            float4 viewPosition = mul(float4(p, 1.0), view);
+            result.depth = max(-viewPosition.z, 0.0);
+        }
+
+        float sunTransmittance = 1.0;
+        if (l.selfShadow > 0.0)
+        {
+            float3 sunPoint = p + toLight * l.selfShadow;
+            float shadowDensity = CloudLayerDensity(s, sunPoint, l, layer);
+            sunTransmittance = exp(-shadowDensity * 2.8);
+        }
+
+        float stepTransmittance = exp(-density * l.extinction * dt);
+        float scattered = 1.0 - stepTransmittance;
+        float3 lighting = direct * (sunTransmittance * phase * 0.92 + 0.055) + ambient;
+
+        result.color += result.transmittance * scattered * lighting;
+        result.transmittance *= stepTransmittance;
+        if (result.transmittance < 0.01)
+        {
+            result.transmittance = 0.0;
+            break;
+        }
+    }
+
+    result.color *= fade;
+    result.transmittance = lerp(1.0, result.transmittance, fade);
+    return result;
+}
+
+SkyCloudSample CloudCompositeSample(SkyCloudSample front, SkyCloudSample back)
+{
+    SkyCloudSample result;
+    result.color = front.color + front.transmittance * back.color;
+    result.transmittance = front.transmittance * back.transmittance;
+    result.depth = front.depth < 1.0e8 ? front.depth : back.depth;
+    return result;
+}
+
+//! Everything the cloud pass needs: the three decks composited front to back. Looking up the
+//! order is low to high, looking down high to low; a camera inside a deck is handled by that
+//! deck's own slab intersection. `steps` is the total budget; the low deck gets most of it.
+public SkyCloudSample SkyCloudVolume(SkySettings s, float3 origin, float3 direction, float3 toLight,
+                                    float3 sunRadiance, float4x4 view, int steps, float seed)
+{
+    SkyCloudSample result;
+    result.color = float3(0.0, 0.0, 0.0);
+    result.transmittance = 1.0;
+    result.depth = 1.0e9;
+    if (saturate(s.clouds + s.overcast * 0.35) <= 0.001)
+        return result;
+
+    int lowSteps = max(6, steps * 20 / 28);
+    int middleSteps = max(4, steps * 8 / 28);
+    int highSteps = max(3, steps * 5 / 28);
+    CloudLayer low = CloudLayerAt(s, 0);
+    CloudLayer middle = CloudLayerAt(s, 1);
+    CloudLayer high = CloudLayerAt(s, 2);
+
+    if (direction.z >= 0.0)
+    {
+        result = CloudCompositeSample(
+            result, SkyCloudSlab(s, origin, direction, toLight, sunRadiance, view, low, 0, lowSteps, seed));
+        if (result.transmittance > 0.003)
+            result = CloudCompositeSample(
+                result, SkyCloudSlab(s, origin, direction, toLight, sunRadiance, view, middle, 1, middleSteps, seed));
+        if (result.transmittance > 0.003)
+            result = CloudCompositeSample(
+                result, SkyCloudSlab(s, origin, direction, toLight, sunRadiance, view, high, 2, highSteps, seed));
+    }
+    else
+    {
+        result = CloudCompositeSample(
+            result, SkyCloudSlab(s, origin, direction, toLight, sunRadiance, view, high, 2, highSteps, seed));
+        if (result.transmittance > 0.003)
+            result = CloudCompositeSample(
+                result, SkyCloudSlab(s, origin, direction, toLight, sunRadiance, view, middle, 1, middleSteps, seed));
+        if (result.transmittance > 0.003)
+            result = CloudCompositeSample(
+                result, SkyCloudSlab(s, origin, direction, toLight, sunRadiance, view, low, 0, lowSteps, seed));
+    }
+    return result;
 }
 
 //! Star field on the direction sphere: one spherical cell per degree, a fixed fraction of the
@@ -355,10 +877,53 @@ public float3 SkyAurora(SkySettings s, float3 direction, float3 toLight)
 //! the traced image; it is not the disc.
 public float3 SkyGlow(SkySettings s, float3 direction, float3 toLight, float3 sunRadiance)
 {
-    float halo = pow(saturate(dot(direction, toLight)), 96.0) * 0.3;
+    float mu = saturate(dot(direction, toLight));
+    float halo = pow(mu, 96.0) * 0.3 + pow(mu, 12.0) * 0.035;
     // Overcast leaves a lid, not a hole: the aureole fades out with the disc.
     float visible = 1.0 - 0.9 * saturate(s.overcast);
     return sunRadiance * SunWeather(s) * visible * SkySunTransmittance(s, toLight) * halo;
+}
+
+//! Ice-crystal halo and parhelia (sundogs). The 22-degree ring is the angular distance from the
+//! sun; the two dogs are bright patches on the same horizontal circle, 22 degrees to either
+//! side, with a short tail on the ring. Both follow the same low-sun weight, because these are
+//! phenomena of a low sun through ice.
+public float3 SkyIceHalo(SkySettings s, float3 direction, float3 toLight, float3 sunRadiance)
+{
+    float strength = saturate(s.halo);
+    if (strength <= 0.0 || toLight.z < -0.01)
+        return float3(0.0, 0.0, 0.0);
+
+    float angle = acos(clamp(dot(direction, toLight), -1.0, 1.0));
+    float ring = smoothstep(radians(20.2), radians(22.8), angle) *
+                 (1.0 - smoothstep(radians(22.8), radians(28.0), angle));
+
+    float lowSun = 1.0 - smoothstep(0.0, 0.55, toLight.z);
+    float azimuth = atan2(direction.x, direction.y);
+    float sunAzimuth = atan2(toLight.x, toLight.y);
+    float elevation = asin(clamp(direction.z, -1.0, 1.0));
+    float sunElevation = asin(clamp(toLight.z, -1.0, 1.0));
+    float elevationDelta = elevation - sunElevation;
+    float left = atan2(sin(azimuth - (sunAzimuth - radians(22.0))),
+                       cos(azimuth - (sunAzimuth - radians(22.0))));
+    float right = atan2(sin(azimuth - (sunAzimuth + radians(22.0))),
+                        cos(azimuth - (sunAzimuth + radians(22.0))));
+    float vertical = exp(-pow(elevationDelta / radians(4.2), 2.0));
+    float dogLeft = exp(-pow(left / radians(1.7), 2.0)) * vertical;
+    float dogRight = exp(-pow(right / radians(1.7), 2.0)) * vertical;
+    float tailLeft = exp(-pow(left / radians(6.0), 2.0)) *
+                     exp(-pow(elevationDelta / radians(1.0), 2.0));
+    float tailRight = exp(-pow(right / radians(6.0), 2.0)) *
+                      exp(-pow(elevationDelta / radians(1.0), 2.0));
+
+    float above = smoothstep(-0.01, 0.05, direction.z);
+    float halo = ring * (0.012 + 0.010 * lowSun) + (dogLeft + dogRight) * lowSun * 0.035 +
+                 (tailLeft + tailRight) * lowSun * 0.010;
+    // The ice is mostly white, with the red end of the sunset hidden behind its blue-grey
+    // scatter; mixing only half the atmospheric tint keeps it from turning into a red circle.
+    float3 tint = sunRadiance * SunWeather(s) * lerp(float3(1.0, 1.0, 1.0),
+                                                     SkySunTransmittance(s, toLight), 0.5);
+    return tint * halo * strength * above * (1.0 - 0.7 * saturate(s.overcast));
 }
 
 //! The visible disc. Only the sky pass draws it — a reflection does not need the geometry.
@@ -370,12 +935,17 @@ public float3 SkyDisc(SkySettings s, float3 direction, float3 toLight, float3 su
     // edge0 and the soft core stays at the centre.
     float disc = smoothstep(cos(SUN_DISC_EDGE), cos(SUN_DISC_CORE), dot(direction, toLight));
     float visible = 1.0 - 0.9 * saturate(s.overcast);
-    return sunRadiance * SunWeather(s) * visible * SkySunTransmittance(s, toLight) * disc * 2.0;
+    // The real disc is orders of magnitude brighter than the sky. Without that headroom the
+    // low sun sits below the bloom threshold: it is visible to the eye but never lights the
+    // glare or spills into the frame. The bloom pass and the lens flare both key off this.
+    return sunRadiance * SunWeather(s) * visible * SkySunTransmittance(s, toLight) * disc * 24.0;
 }
 
-//! Everything a ray that left the scene sees: atmosphere, the night sky and the sun's halo.
-//! The disc is the caller's choice: the sky pass draws it, a reflection does not need it.
-public float3 SkyRadiance(SkySettings s, float3 direction, float3 toLight, float3 sunRadiance, int steps)
+//! Everything a ray that left the scene sees except the cloud deck: atmosphere, the night sky,
+//! the sun's glow and ice halo. The sky pass composites the volumetric deck from its own map on
+//! top of this; the cheap single-layer path and reflections add `SkyClouds` themselves. The disc
+//! is the caller's choice: the sky pass draws it, a reflection does not need it.
+public float3 SkyRadianceClear(SkySettings s, float3 direction, float3 toLight, float3 sunRadiance, int steps)
 {
     float night = SkyNight(toLight);
     // At deep night the daylight term is exactly zero (see `SkyAtmosphere`): spending twelve
@@ -393,5 +963,27 @@ public float3 SkyRadiance(SkySettings s, float3 direction, float3 toLight, float
                clear;
     }
     sky += SkyGlow(s, direction, toLight, sunRadiance);
+    sky += SkyIceHalo(s, direction, toLight, sunRadiance);
+    // Below the horizon the sky model is only a fallback for geometry; the ground-level views
+    // cover it. A high mountain or a camera above a cloud deck does not, and the old bright
+    // horizon-coloured lower hemisphere made cloud gaps look like a yellow sky. Fade to a dark
+    // ground bounce instead: clouds seen from above then read against a plausible dark base.
+    if (direction.z < 0.0)
+    {
+        float day = saturate(toLight.z * 2.0 + 0.12);
+        float3 lower = float3(0.032, 0.036, 0.044) * (0.15 + 0.85 * day) * (0.6 + 0.4 * SunWeather(s));
+        sky = lerp(sky, lower, smoothstep(0.0, 0.22, -direction.z));
+    }
     return sky;
+}
+
+//! The shared model used by materials and the ray tracer: clear sky plus the cheap single-layer
+//! cloud proxy. The volumetric deck is drawn by `Cloud.slang` for the background; keeping the
+//! proxy here means a glossy surface still reflects the same sunset clouds without a march per
+//! pixel, and the tracer still has a well-defined sky when a ray escapes.
+public float3 SkyRadiance(SkySettings s, float3 direction, float3 toLight, float3 sunRadiance, int steps)
+{
+    float3 sky = SkyRadianceClear(s, direction, toLight, sunRadiance, steps);
+    SkyCloudSample clouds = SkyClouds(s, direction, toLight, sunRadiance, steps);
+    return sky * clouds.transmittance + clouds.color;
 }

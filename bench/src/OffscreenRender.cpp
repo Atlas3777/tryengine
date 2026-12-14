@@ -10,6 +10,8 @@
 #include "engine/core/Profiler.hpp"
 #include "engine/core/ScriptSystem.hpp"
 #include "engine/graphics/BlitPass.hpp"
+#include "engine/graphics/CloudCompositePass.hpp"
+#include "engine/graphics/CloudPass.hpp"
 #include "engine/graphics/BloomPass.hpp"
 #include "engine/graphics/CsmPass.hpp"
 #include "engine/graphics/DeferredGpuDelete.hpp"
@@ -54,7 +56,9 @@ OffscreenRender::OffscreenRender(RenderGraph& render_graph, FrameSync& frame_syn
     rg_.AddNode<SsaoPass>(kMainScope);
     rg_.AddNode<SsaoBlurPass>(kMainScope);
     rg_.AddNode<OpaquePass>(kMainScope);
+    rg_.AddNode<CloudPass>(kMainScope);
     rg_.AddNode<SkyPass>(kMainScope);
+    rg_.AddNode<CloudCompositePass>(kMainScope);
     rg_.AddNode<TaaPass>(kMainScope);
     rg_.AddNode<BloomDownsamplePass>(kMainScope);
     rg_.AddNode<BloomPass>(kMainScope);
@@ -131,6 +135,9 @@ void OffscreenRender::Render(Engine& engine, VulkanDevice& device) {
         render_settings.bloom = (*look_res)->bloom != 0;
         render_settings.bloom_intensity = (*look_res)->bloom_intensity;
         render_settings.bloom_threshold = (*look_res)->bloom_threshold;
+        render_settings.afterimage = (*look_res)->afterimage;
+        render_settings.lens_flare = (*look_res)->lens_flare;
+        render_settings.volumetric_light = (*look_res)->volumetric_light;
     }
     // Sky, weather and aurora of the scene. `time` comes from the script's root clock, so the
     // benchmark's aurora moves exactly as it does in the game.
