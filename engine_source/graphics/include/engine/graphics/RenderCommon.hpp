@@ -88,8 +88,9 @@ struct SceneSettingsData {
     float bloom_intensity = 0.10f;
     float bloom_threshold = 1.2f;
     //! Пост-эффекты кадра: послеобраз, линзовые блики и световые столбы. Ноль выключает
-    //! эффект, не меняя форму графа.
-    float afterimage = 0.72f;
+    //! эффект, не меняя форму графа. Послеобраз по умолчанию выключен: включённый, он
+    //! оставляет шлейф за движущимися объектами и близкой к камере геометрией.
+    float afterimage = 0.0f;
     float lens_flare = 1.0f;
     float volumetric_light = 1.0f;
 };

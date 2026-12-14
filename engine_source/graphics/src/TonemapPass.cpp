@@ -74,7 +74,7 @@ void TonemapPass::Collect(CollectContext& ctx) {
     const float authored = settings != nullptr ? settings->exposure : 1.0f;
     exposure_ = ClampSetting(authored, 0.05f, 16.0f, 1.0f);
     bloom_enabled_ = settings == nullptr || settings->bloom;
-    afterimage_ = settings != nullptr ? ClampSetting(settings->afterimage, 0.0f, 0.95f, 0.85f) : 0.85f;
+    afterimage_ = settings != nullptr ? ClampSetting(settings->afterimage, 0.0f, 0.95f, 0.0f) : 0.0f;
     lens_flare_ = settings != nullptr ? ClampSetting(settings->lens_flare, 0.0f, 3.0f, 1.0f) : 1.0f;
     volumetric_light_ = settings != nullptr ? ClampSetting(settings->volumetric_light, 0.0f, 3.0f, 1.0f) : 1.0f;
 

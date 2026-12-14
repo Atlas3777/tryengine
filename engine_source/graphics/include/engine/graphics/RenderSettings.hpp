@@ -185,7 +185,8 @@ struct RenderSettings {
 
     //! Пост-эффекты, читаемые `TonemapPass`: след яркого кадра, линзовые блики и световые
     //! столбы. Это тот же транспорт, что у bloom: авторские значения живут в `SceneSettings`.
-    float afterimage = 0.85f;
+    //! Послеобраз выключен, пока сцена не попросит его сама.
+    float afterimage = 0.0f;
     float lens_flare = 1.0f;
     float volumetric_light = 1.0f;
 

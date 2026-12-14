@@ -84,7 +84,7 @@ private:
 
     float exposure_ = 1.0f;
     bool bloom_enabled_ = true;
-    float afterimage_ = 0.85f;
+    float afterimage_ = 0.0f;
     float lens_flare_ = 1.0f;
     float volumetric_light_ = 1.0f;
     DirectionalLightGPU sun_{};

@@ -198,10 +198,11 @@ struct SceneSettings {
     @max = 8.0
     bloom_threshold : float = 1.2f
     //! Afterimage: the share of the previous exposed frame that stays behind the new one.
-    //! Zero is off; high values make bright lights leave long cinematic trails.
+    //! Zero is off and is the default: high values make bright lights leave long cinematic
+    //! trails, so the effect is opted into by a scene rather than inherited by every scene.
     @min = 0.0
     @max = 0.95
-    afterimage : float = 0.85f
+    afterimage : float = 0.0f
     //! Lens flare strength: the ghost discs, the anamorphic streak and the warm veil around the
     //! visible sun. Zero removes the effect without touching bloom.
     @min = 0.0
