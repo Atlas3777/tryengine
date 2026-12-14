@@ -205,7 +205,17 @@ int main(int argc, char** argv) {
         // texture when the kind is missing, which would create the wrong descriptor and the
         // wrong layout, so the binding must come through as an acceleration structure in the
         // pass scope and survive the artifact round-trip.
-        const bool uses_ray_query = source.find("RaytracingAccelerationStructure") != std::string::npos;
+        //
+        // The resource may live in an imported module (`engine/frame` owns the pass bindings),
+        // so the question is asked of the shader and every source it pulls in, not of the
+        // entry file alone.
+        std::string ray_query_source = source;
+        for (const auto& dependency : result->dependencies) {
+            std::string text;
+            if (ReadFile(dependency.path.c_str(), text))
+                ray_query_source += text;
+        }
+        const bool uses_ray_query = ray_query_source.find("RaytracingAccelerationStructure") != std::string::npos;
         bool has_acceleration_structure = false;
         for (const auto& binding : result->shader.reflection.bindings) {
             if (binding.kind != tryengine::graphics::ShaderResourceKind::AccelerationStructure)

@@ -37,6 +37,7 @@ require tryengine/physics/Physics
 require tryengine/render/Render
 require tryengine/ui/Ui
 require bench/BenchConfig
+require bench/BenchSnow
 require bench/BenchSpline
 require bench/BenchWorld
 
@@ -72,7 +73,14 @@ var private g_look_target : float3 = kTarget
 def GameStart() {
     g_config = BenchConfig::Parse()
     LogInfo(LogCategory.Script, "benchmark {BenchConfig::Describe(g_config)}")
-    g_path <- BenchSpline::Ring(float3(0.0, 0.0, 0.0), 22.0, 10.0, 6)
+    if (g_config.snow) {
+        // The snow look-dev camera follows the valley at a few metres of clearance; the basin
+        // path would cut through the heights. The start is in the south-west, so the low sun
+        // lights the snow from behind the viewer instead of flaring straight into the lens.
+        g_path <- BenchSnow::CameraPath(3.927f)
+    } else {
+        g_path <- BenchSpline::Ring(float3(0.0, 0.0, 0.0), 22.0, 10.0, 6)
+    }
 }
 
 def private BuildScene() {
@@ -94,6 +102,28 @@ def private BuildScene() {
     let look_at = start + SkyLookOffset(g_config.camera)
     let height_offset = float3(0.0, 0.0, g_config.camera_height)
     g_look_target = length(look_at - start) > 0.0 ? look_at + height_offset : kTarget + height_offset
+    let camera_position = start + height_offset
+    g_camera = BenchWorld::BuildCamera(camera_position, BenchSpline::LookRotation(camera_position, g_look_target))
+    g_built = true
+    LogInfo(LogCategory.Script, "benchmark scene: {BenchConfig::DescribeScene(g_config)}")
+}
+
+//! The snow look-dev scene: the generated valley plus the same sky/sun/settings the basin uses.
+//! There is no ground plane, no basin and no point lights, so the frame is the snow, the sun
+//! and the atmosphere.
+def private BuildSnowScene() {
+    if (g_config.sun) {
+        BenchWorld::BuildSun(g_config.shadows, g_config.sun_time)
+    }
+    BenchWorld::BuildSky(g_config.aurora, g_config.overcast, g_config.clouds)
+    BenchWorld::BuildSettings(g_config.exposure, g_config.ssao, g_config.csm, g_config.bloom,
+                              g_config.bloom_intensity, g_config.bloom_threshold)
+
+    let start = BenchSpline::Sample(g_path, 0.0)
+    let look_at = start + SkyLookOffset(g_config.camera)
+    let height_offset = float3(0.0, 0.0, g_config.camera_height)
+    let snow_target = float3(0.0, 0.0, BenchSnow::HeightAt(0.0f, 0.0f) + 0.4f)
+    g_look_target = length(look_at - start) > 0.0 ? look_at + height_offset : snow_target + height_offset
     let camera_position = start + height_offset
     g_camera = BenchWorld::BuildCamera(camera_position, BenchSpline::LookRotation(camera_position, g_look_target))
     g_built = true
@@ -149,7 +179,7 @@ def private SkyLookOffset(camera : string) : float3 {
 //! One simulation step: spawn what is due at this scene time, then advance the world. The spawn
 //! ordinal is the body count, so step N drops exactly the same bodies everywhere.
 def private DoStep() {
-    let remaining = max(0, g_config.bodies - BenchWorld::PoolCount())
+    let remaining = g_config.snow ? 0 : max(0, g_config.bodies - BenchWorld::PoolCount())
     for (i in range(min(g_config.spawn, remaining))) {
         BenchWorld::SpawnPoolBody(BenchWorld::PoolCount(), g_config.basin, kDropHeight)
     }
@@ -161,10 +191,17 @@ def private DoStep() {
 def GameUpdate() {
     // Assets stream in on the frames before the scene exists; the run clock starts after them.
     if (!g_built) {
-        if (!BenchWorld::Prepare()) {
-            return
+        if (g_config.snow) {
+            if (!BenchSnow::Build()) {
+                return
+            }
+            BuildSnowScene()
+        } else {
+            if (!BenchWorld::Prepare()) {
+                return
+            }
+            BuildScene()
         }
-        BuildScene()
         g_ready_at = TimeTotal(root_clock)
         return
     }
@@ -199,6 +236,10 @@ def GameUpdate() {
         }
     }
 
+    // The frame starts from the composed pose: `UpdateRenderTransforms` left last frame's blend
+    // in `WorldTransform`, and the snapshot inside the fixed loop must capture the logical pose
+    // of the previous tick, not that blend.
+    UpdateWorldTransforms()
     // Every tick remembers the pose it is about to replace, then composes the new one: the two
     // endpoints of the render interpolation are a logical step apart whatever the frame rate.
     if (IsFixedFrames()) {
@@ -225,7 +266,6 @@ def GameUpdate() {
     // camera stands at the first point of the path, so nothing jumps when it starts.
     let alpha = Physics::FixedAlpha()
     let cam_step = g_capturing ? max(0.0f, float(g_step - g_capture_step) - 1.0f + alpha) : 0.0f
-    UpdateWorldTransforms()
     UpdateRenderTransforms(alpha)
     // The camera is placed after the blend and is not part of it: its position already follows
     // the interpolated time `step - 1 + alpha`, so blending it again would move it by the frame

@@ -22,6 +22,9 @@ require math
 require daslib/env_registry
 
 struct public BenchConfig {
+    //! The snow look-dev scene instead of the body basin: one generated valley with the Snow
+    //! material, no bodies and no point lights. The sky, sun and exposure knobs still apply.
+    snow       : bool = false
     //! Wall-clock seconds of the measured window. The scene runs at 1x, so this is the real
     //! duration of the run and the frame count falls out of the machine's speed.
     seconds    : float = 20.0
@@ -115,6 +118,7 @@ def public Parse() : BenchConfig {
         cfg.basin = to_float(basin)
     }
     cfg.lights = max(0, EnvInt("TRY_BENCH_LIGHTS", cfg.lights))
+    cfg.snow = EnvFlag("TRY_BENCH_SNOW", cfg.snow)
     cfg.sun = EnvFlag("TRY_BENCH_SUN", cfg.sun)
     let sun_time = EnvText("TRY_BENCH_SUN_TIME")
     if (!empty(sun_time)) {
@@ -167,12 +171,30 @@ def public Parse() : BenchConfig {
 //! One line for the log: the report is compared across runs, so the settings a run used must
 //! be recoverable from its own log.
 def public Describe(cfg : BenchConfig) : string {
-    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} sun_time={cfg.sun_time} aurora={cfg.aurora} overcast={cfg.overcast} clouds={cfg.clouds} shadows={cfg.shadows} camera={cfg.camera} camera_height={cfg.camera_height} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao} csm={cfg.csm} bloom={cfg.bloom} bloom_intensity={cfg.bloom_intensity} bloom_threshold={cfg.bloom_threshold}"
+    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} snow={cfg.snow} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} sun_time={cfg.sun_time} aurora={cfg.aurora} overcast={cfg.overcast} clouds={cfg.clouds} shadows={cfg.shadows} camera={cfg.camera} camera_height={cfg.camera_height} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao} csm={cfg.csm} bloom={cfg.bloom} bloom_intensity={cfg.bloom_intensity} bloom_threshold={cfg.bloom_threshold}"
 }
 
 //! What was actually built, in one line: defaults fill in what the command line did not say, and
 //! "is the sun on here?" is the first question a number raises.
 def public DescribeScene(cfg : BenchConfig) : string {
+    if (cfg.snow) {
+        var snow_text = "snow valley, generated height field, Snow material"
+        if (cfg.sun) {
+            snow_text += cfg.shadows ? ", sun with shadows" : ", sun without shadows"
+            if (cfg.sun_time >= 0.0) {
+                snow_text += ", sun at {cfg.sun_time} h"
+            }
+        } else {
+            snow_text += ", no sun"
+        }
+        if (cfg.aurora > 0.0) {
+            snow_text += ", aurora {cfg.aurora}"
+        }
+        if (cfg.overcast > 0.0) {
+            snow_text += ", overcast {cfg.overcast}"
+        }
+        return snow_text
+    }
     var text : string
     if (cfg.spawn > 0) {
         text = "basin {cfg.basin * 2.0} m wide, {cfg.spawn} body per step up to {cfg.bodies}, balls and cubes"

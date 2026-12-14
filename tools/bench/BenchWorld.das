@@ -160,7 +160,7 @@ def public BuildSettings(exposure : float; ssao : bool; csm : bool; bloom : bool
     let eid = Spawn()
     EcsSet(eid, Name(value = "Scene Settings"))
     EcsSet(eid, SceneSettings(exposure = exposure, ssao = ssao, csm = csm, bloom = bloom,
-                              bloom_intensity = bloom_intensity, bloom_threshold = bloom_threshold))
+                              bloom_intensity = bloom_intensity, bloom_threshold = bloom_threshold, afterimage = 0.0f))
 }
 
 //! The sun. Shadows are a ray query built against the same TLAS the meshes feed, so this is

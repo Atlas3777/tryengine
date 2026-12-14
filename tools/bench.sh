@@ -15,6 +15,7 @@
 #   tools/bench.sh --sun-time 0 --aurora 1 --camera north   # night preset in the aurora camera
 #   tools/bench.sh --overcast 1                  # the weather lid: grey sky, dim sun
 #   tools/bench.sh --clouds 0.3                  # volumetric cloud coverage (0 clear, 1 solid)
+#   tools/bench.sh --snow                        # snow valley look-dev scene instead of the body basin
 #   tools/bench.sh --camera-height 2000          # camera at cloud altitude (inside the low deck)
 #   tools/bench.sh --ray-trace                   # the reference tracer instead of the raster path
 #   tools/bench.sh --camera north                 # stand still and look at the northern sky
@@ -94,6 +95,7 @@ shot=""
 size="${TRY_BENCH_SIZE:-1280x720}"
 camera="${TRY_BENCH_CAMERA:-orbit}"
 camera_height=""
+snow=""
 steps="${TRY_BENCH_STEPS:-1}"
 spawn=""
 bodies=""
@@ -147,6 +149,7 @@ while [[ $# -gt 0 ]]; do
         --aurora) aurora="${2:?}"; shift ;;
         --overcast) overcast="${2:?}"; shift ;;
         --clouds) clouds="${2:?}"; shift ;;
+        --snow) snow=1 ;;
         --shadows) shadows="${2:?}"; shift ;;
         --upscaler) upscaler="${2:?}"; shift ;;
         --dlss-preset) preset="${2:?}"; shift ;;
@@ -335,6 +338,7 @@ run_once() {
     [[ -n "$aurora" ]] && env_args+=("TRY_BENCH_AURORA=$aurora")
     [[ -n "$overcast" ]] && env_args+=("TRY_BENCH_OVERCAST=$overcast")
     [[ -n "$clouds" ]] && env_args+=("TRY_BENCH_CLOUDS=$clouds")
+    [[ -n "$snow" ]] && env_args+=("TRY_BENCH_SNOW=$snow")
     [[ -n "$camera_height" ]] && env_args+=("TRY_BENCH_CAMERA_HEIGHT=$camera_height")
     [[ -n "$shadows" ]] && env_args+=("TRY_BENCH_SHADOWS=$shadows")
     [[ -n "$ssao" ]] && env_args+=("TRY_SSAO=$ssao")
