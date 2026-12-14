@@ -60,6 +60,9 @@ cbuffer SnowUBO
     //! Height amplitude of the displacement map in metres, used as the broad shape now.
     [range(0.0, 2.0)]
     float displacement_scale;
+    //! Strength of the parallax occlusion layer; 0 keeps the old normal-only detail.
+    [range(0.0, 1.0)]
+    float parallax;
     //! Maps the mid-grey Snow005 albedo scan to fresh-snow reflectance.
     [range(0.0, 8.0)]
     float color_gain;
@@ -185,16 +188,118 @@ void SnowTangentFrame(float3 worldPos, float2 uv, float3 normal, out float3 tang
 
 //! The Snow005 detail normal in world space. The map is NormalGL, matching the tangent frame
 //! above. An unbound sampler returns white, which is not a normal and contributes nothing.
-float3 SnowNormalMap(float3 worldPos, float2 uv, float3 normal, float strength, float mipBias)
+float3 SnowNormalMap(float3 worldPos, float2 frameUv, float2 sampleUv, float3 normal, float strength, float mipBias)
 {
-    float3 texel = normal_map.SampleBias(uv, mipBias).xyz;
+    float3 texel = normal_map.SampleBias(sampleUv, mipBias).xyz;
     if (texel.x > 0.999 && texel.y > 0.999 && texel.z > 0.999)
         return normal;
     float3 local = texel * 2.0 - 1.0;
     float3 tangent;
     float3 bitangent;
-    SnowTangentFrame(worldPos, uv, normal, tangent, bitangent);
+    SnowTangentFrame(worldPos, frameUv, normal, tangent, bitangent);
     return normalize(tangent * local.x * strength + bitangent * local.y * strength + normal * local.z);
+}
+
+//! Parallax occlusion mapping through the displacement height field. The mesh itself stays
+//! flat; this makes the detail appear to have depth by finding where the view ray actually
+//! meets the height field. The search walks from the top of the height range to the base and
+//! interpolates the crossing, so the apparent relief moves smoothly instead of snapping between
+//! layers. The height is sampled with explicit gradients because the UVs change inside the
+//! loop, where implicit derivatives would be undefined.
+float2 SnowParallaxUV(float2 uv, float3 worldPos, float3 normal, float3 view, float heightUV, float strength,
+                      float mipBias)
+{
+    if (strength <= 0.0 || heightUV <= 0.0)
+        return uv;
+
+    float3 tangent;
+    float3 imageUp;
+    SnowTangentFrame(worldPos, uv, normal, tangent, imageUp);
+    // `imageUp` is the OpenGL normal-map bitangent; image V grows the other way.
+    float3 viewTS = float3(dot(view, tangent), -dot(view, imageUp), dot(view, normal));
+    float denom = max(viewTS.z, 0.1);
+    float2 fullStep = viewTS.xy / denom * heightUV;
+
+    float2 duvdx = ddx(uv);
+    float2 duvdy = ddy(uv);
+    float2 gradDx = duvdx * exp2(mipBias);
+    float2 gradDy = duvdy * exp2(mipBias);
+
+    const int kLayers = 12;
+    float layerStep = 1.0 / float(kLayers);
+    float z = 1.0;
+    float2 rayUV = uv + fullStep;
+    float height = displacement_map.SampleGrad(rayUV, gradDx, gradDy).r;
+    float2 prevUV = rayUV;
+    float prevHeight = height;
+    float prevZ = z;
+    for (int i = 0; i < kLayers && z > height; ++i)
+    {
+        prevUV = rayUV;
+        prevHeight = height;
+        prevZ = z;
+        z -= layerStep;
+        rayUV -= fullStep * layerStep;
+        height = displacement_map.SampleGrad(rayUV, gradDx, gradDy).r;
+    }
+    float above = prevZ - prevHeight;
+    float below = z - height;
+    float crossing = saturate(above / max(above - below, 1.0e-5));
+    float2 hitUV = lerp(prevUV, rayUV, crossing);
+
+    // Once the relief is smaller than a pixel, the offset can only add noise: fade it out.
+    float footprint = max(length(duvdx), length(duvdy));
+    float fade = saturate(1.0 - footprint / max(heightUV, 1.0e-5));
+    return lerp(uv, hitUV, strength * fade);
+}
+
+//! Height-field self-shadowing for the sun. The displaced surface is not in the TLAS, so the
+//! ray-query shadow sees the flat mesh; this short march through the same displacement map
+//! restores the dark crevices that make the relief read as volume. It only darkens the sun,
+//! which is the light these shadows belong to; ambient occlusion stays a frame effect.
+float SnowMicroShadow(float2 uv, float2 frameUv, float3 worldPos, float3 normal, float3 toLight,
+                       float heightUV, float mipBias)
+{
+    if (heightUV <= 0.0)
+        return 1.0;
+
+    float3 tangent;
+    float3 imageUp;
+    SnowTangentFrame(worldPos, frameUv, normal, tangent, imageUp);
+    float3 lightTS = float3(dot(toLight, tangent), -dot(toLight, imageUp), dot(toLight, normal));
+    if (lightTS.z <= 0.02)
+        return 1.0;
+
+    float2 duvdx = ddx(frameUv);
+    float2 duvdy = ddy(frameUv);
+    float2 gradDx = duvdx * exp2(mipBias);
+    float2 gradDy = duvdy * exp2(mipBias);
+
+    float height = displacement_map.SampleGrad(uv, gradDx, gradDy).r;
+    const int kSteps = 8;
+    float stepHeight = (1.0 - height) / float(kSteps);
+    if (stepHeight <= 1.0e-4)
+        return 1.0;
+    float2 stepUV = lightTS.xy / max(lightTS.z, 0.05) * heightUV * stepHeight;
+
+    float2 rayUV = uv;
+    float rayHeight = height;
+    float visibility = 1.0;
+    for (int i = 1; i <= kSteps; ++i)
+    {
+        rayHeight += stepHeight;
+        rayUV += stepUV;
+        float sampleHeight = displacement_map.SampleGrad(rayUV, gradDx, gradDy).r;
+        if (sampleHeight > rayHeight + 0.004)
+        {
+            visibility = 0.0;
+            break;
+        }
+    }
+
+    float footprint = max(length(duvdx), length(duvdy));
+    float fade = saturate(1.0 - footprint / max(heightUV, 1.0e-5));
+    return lerp(1.0, visibility, fade);
 }
 
 //! Height of the Snow005 displacement map in metres. A coarse mip keeps the broad shape and
@@ -205,7 +310,7 @@ float SnowDisplacement(float2 uv, float mipBias, float scale)
     float height = displacement_map.SampleBias(uv, mipBias + 3.0).r;
     if (height > 0.999)
         return 0.0;
-    return (height - 0.5) * scale;
+    return height * scale;
 }
 
 //! One layer of ice-grain glints: a world-space cell holds one micro-facet with a random tilt,
@@ -254,7 +359,11 @@ SnowFragOutput fsMain(PBRVSOutput input)
     // stores UVs as half floats, and a tiled coordinate (80 tiles across the valley) would lose
     // most of its precision before the sampler sees it. World coordinates are full float and
     // make neighbouring terrain chunks meet without a UV seam.
-    float2 uv = input.outFragPos.xy * uv_scale;
+    float2 uvBase = input.outFragPos.xy * uv_scale;
+    float3 N = normalize(input.outNormal);
+    float3 V = normalize(pc.fragment->viewPos.xyz - input.outFragPos);
+    float2 uv = SnowParallaxUV(uvBase, input.outFragPos, N, V, displacement_scale * uv_scale, parallax,
+                               pc.fragment->mipBias);
     float3 tint = UnpackColor(albedo_color).rgb;
     float3 color_sample = color_map.SampleBias(uv, pc.fragment->mipBias).rgb;
     // White is the engine's unbound sampler default, not a colour the scan can contain, so an
@@ -264,11 +373,9 @@ SnowFragOutput fsMain(PBRVSOutput input)
     float surfaceRoughness = roughness * roughness_map.SampleBias(uv, pc.fragment->mipBias).r;
     Surface surface = MakeSurface(albedo, surfaceRoughness, 0.0, 0.0, 1.0);
 
-    float3 N = normalize(input.outNormal);
-    float3 V = normalize(pc.fragment->viewPos.xyz - input.outFragPos);
     float3 Nrelief = SnowNormal(input.outFragPos, N, wind, detail_scale, detail,
                                 SnowDisplacement(uv, pc.fragment->mipBias, displacement_scale));
-    float3 Nmap = SnowNormalMap(input.outFragPos, uv, N, normal_strength, pc.fragment->mipBias);
+    float3 Nmap = SnowNormalMap(input.outFragPos, uvBase, uv, N, normal_strength, pc.fragment->mipBias);
     float3 Ndetail = normalize(Nrelief + (Nmap - N));
 
     // ---- 2. Sky light ----
@@ -318,6 +425,9 @@ SnowFragOutput fsMain(PBRVSOutput input)
         const float wrap = 0.45;
         bool needsShadow = ndl > 0.0 || (scatter > 0.0 && ndl > -wrap);
         float visibility = needsShadow ? sunShadow(input.outFragPos, N, L) : 0.0;
+        if (visibility > 0.0)
+            visibility *= SnowMicroShadow(uv, uvBase, input.outFragPos, N, L, displacement_scale * uv_scale,
+                                          pc.fragment->mipBias);
 
         color += EvaluateDirect(terms, L, sun, ndl > 0.0 ? visibility : 0.0);
 
