@@ -3,7 +3,6 @@
 #include "engine/core/Log.hpp"
 #include "engine/graphics/DeferredGpuDelete.hpp"
 #include "engine/graphics/RasterState.hpp"
-#include "engine/graphics/RenderCommon.hpp"
 #include "engine/graphics/RuntimeTypes.hpp"
 #include "engine/graphics/VulkanDevice.hpp"
 #include "engine/resources/ResourceManager.hpp"
@@ -17,28 +16,20 @@ namespace {
 struct TaaPushConstants {
     float render_width;
     float render_height;
-    float jitter_x;
-    float jitter_y;
-    float prev_jitter_x;
-    float prev_jitter_y;
-    float depth_m22;
-    float depth_m32;
     float alpha;
     uint32_t history_valid;
-    uint32_t _pad0 = 0;
-    uint32_t _pad1 = 0;
 };
 
-static_assert(sizeof(TaaPushConstants) == 48, "TaaPushConstants must match Taa.slang");
+static_assert(sizeof(TaaPushConstants) == 16, "TaaPushConstants must match Taa.slang");
 
-//! Доля нового кадра в истории. 0.1 — окно примерно в десять кадров: джиттер успевает
-//! покрыть пиксель, а движущийся объект не тянет за собой длинный хвост.
-constexpr float kBlend = 0.1f;
+//! Share of the new frame in the history. 0.05 is the reference TAA's default: a long enough
+//! window that the Halton samples resolve the pixel, while a moving edge still follows its
+//! motion vector within a few frames. The clamp keeps a stale history from surviving longer.
+constexpr float kBlend = 0.05f;
 
-//! Форматы истории. Цвет — HDR: resolve идёт до тонмаппинга, и пересветы должны пережить
-//! блендинг. Глубина — линейная, чтобы тест на дисокклюзию не зависел от нелинейности NDC.
+//! Формат истории: HDR-цвет, resolve идёт до тонмаппинга, и пересветы должны пережить
+//! блендинг.
 constexpr VkFormat kColorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-constexpr VkFormat kDepthFormat = VK_FORMAT_R32_SFLOAT;
 
 }  // namespace
 
@@ -95,7 +86,6 @@ void TaaPass::Setup(RenderGraphBuilder& builder) {
         return;
 
     scene_color_ = builder.Read(RGTag_v<"SceneColor">, RGUsageHint::ShaderRead);
-    scene_depth_ = builder.Read(RGTag_v<"SceneDepth">, RGUsageHint::ShaderRead);
     scene_motion_ = builder.Read(RGTag_v<"SceneMotion">, RGUsageHint::ShaderRead);
 
     RGTextureDesc desc{.width = extent->width,
@@ -123,93 +113,63 @@ void TaaPass::Execute(RGExecuteContext& ctx) {
 
     Target& source_color = history_color_[history_index_];
     Target& target_color = history_color_[history_index_ ^ 1u];
-    Target& source_depth = history_depth_[history_index_];
-    Target& target_depth = history_depth_[history_index_ ^ 1u];
 
     TransitionTarget(ctx.cmd_buffer, source_color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    TransitionTarget(ctx.cmd_buffer, source_depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     TransitionTarget(ctx.cmd_buffer, target_color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    TransitionTarget(ctx.cmd_buffer, target_depth, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
 
     // Входы читает граф, историю — сам пасс. Пуш-дескриптор set 0 не требует выделения и
     // поэтому пинг-понг истории не оставляет за собой мусора в пулах.
-    VkDescriptorImageInfo image_infos[5]{};
+    VkDescriptorImageInfo image_infos[3]{};
     image_infos[0].sampler = linear_sampler_;
     image_infos[0].imageView = ctx.GetImageView(scene_color_);
     image_infos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     image_infos[1].sampler = point_sampler_;
-    image_infos[1].imageView = ctx.GetImageView(scene_depth_);
+    image_infos[1].imageView = ctx.GetImageView(scene_motion_);
     image_infos[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    image_infos[2].sampler = point_sampler_;
-    image_infos[2].imageView = ctx.GetImageView(scene_motion_);
+    image_infos[2].sampler = linear_sampler_;
+    image_infos[2].imageView = source_color.view;
     image_infos[2].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    image_infos[3].sampler = linear_sampler_;
-    image_infos[3].imageView = source_color.view;
-    image_infos[3].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    image_infos[4].sampler = point_sampler_;
-    image_infos[4].imageView = source_depth.view;
-    image_infos[4].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-    VkRenderingAttachmentInfo attachments[2]{};
-    attachments[0].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    attachments[0].imageView = target_color.view;
-    attachments[0].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    attachments[1].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    attachments[1].imageView = target_depth.view;
-    attachments[1].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingAttachmentInfo attachment{};
+    attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    attachment.imageView = target_color.view;
+    attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 
     VkRenderingInfo rendering_info{VK_STRUCTURE_TYPE_RENDERING_INFO};
     rendering_info.renderArea = {{0, 0}, history_extent_};
     rendering_info.layerCount = 1;
-    rendering_info.colorAttachmentCount = 2;
-    rendering_info.pColorAttachments = attachments;
+    rendering_info.colorAttachmentCount = 1;
+    rendering_info.pColorAttachments = &attachment;
     vkCmdBeginRendering(ctx.cmd_buffer, &rendering_info);
 
     SetViewportScissor(ctx.cmd_buffer, history_extent_);
     ApplyRasterState(
         ctx.cmd_buffer,
-        {.cull_mode = VK_CULL_MODE_NONE, .depth_test = false, .depth_write = false, .color_attachments = 2});
+        {.cull_mode = VK_CULL_MODE_NONE, .depth_test = false, .depth_write = false, .color_attachments = 1});
 
     VkShaderStageFlagBits stages[] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
     VkShaderEXT shaders[] = {shader->vertex_shader, shader->fragment_shader};
     vkCmdBindShadersEXT(ctx.cmd_buffer, 2, stages, shaders);
 
-    VkWriteDescriptorSet writes[5]{};
-    for (uint32_t i = 0; i < 5; ++i) {
+    VkWriteDescriptorSet writes[3]{};
+    for (uint32_t i = 0; i < 3; ++i) {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstBinding = i;
         writes[i].descriptorCount = 1;
         writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         writes[i].pImageInfo = &image_infos[i];
     }
-    vkCmdPushDescriptorSet(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader->layout, 0, 5, writes);
+    vkCmdPushDescriptorSet(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader->layout, 0, 3, writes);
 
     TaaPushConstants pc{};
     pc.render_width = static_cast<float>(history_extent_.width);
     pc.render_height = static_cast<float>(history_extent_.height);
     pc.alpha = kBlend;
     pc.history_valid = history_valid_ ? 1u : 0u;
-    const auto* camera_motion = ctx.cpu_bb->GetAs<CameraMotion>(RGTag_v<"CameraMotion">);
-    if (camera_motion != nullptr) {
-        pc.jitter_x = camera_motion->jitter_x;
-        pc.jitter_y = camera_motion->jitter_y;
-        pc.prev_jitter_x = camera_motion->prev_jitter_x;
-        pc.prev_jitter_y = camera_motion->prev_jitter_y;
-        pc.depth_m22 = camera_motion->jittered_proj.m[2].z;
-        pc.depth_m32 = camera_motion->jittered_proj.m[3].z;
-    } else {
-        // Без истории камеры перепроецировать нечем: кадр рисуется как есть, и следующий
-        // кадр начнёт историю заново.
-        pc.history_valid = 0;
-    }
 
     vkCmdPushConstants(ctx.cmd_buffer, shader->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof(TaaPushConstants), &pc);
@@ -305,7 +265,7 @@ bool TaaPass::CreateTarget(VulkanDevice& device, VkExtent2D extent, VkFormat for
 
 bool TaaPass::EnsureTargets(VulkanDevice& device, VkExtent2D extent) {
     if (history_extent_.width == extent.width && history_extent_.height == extent.height &&
-        history_color_[0].image != VK_NULL_HANDLE && history_depth_[0].image != VK_NULL_HANDLE) {
+        history_color_[0].image != VK_NULL_HANDLE) {
         return true;
     }
 
@@ -343,11 +303,9 @@ bool TaaPass::EnsureTargets(VulkanDevice& device, VkExtent2D extent) {
     bool ok = true;
     for (uint32_t i = 0; i < 2 && ok; ++i) {
         ok = CreateTarget(
-                 device, extent, kColorFormat,
-                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                 history_color_[i]) &&
-             CreateTarget(device, extent, kDepthFormat,
-                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, history_depth_[i]);
+            device, extent, kColorFormat,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            history_color_[i]);
     }
     if (!ok) {
         DestroyTargets();
@@ -362,7 +320,7 @@ bool TaaPass::EnsureTargets(VulkanDevice& device, VkExtent2D extent) {
 
 void TaaPass::RetireTargets() {
     if (device_ != nullptr) {
-        for (Target* target : {&history_color_[0], &history_color_[1], &history_depth_[0], &history_depth_[1]}) {
+        for (Target* target : {&history_color_[0], &history_color_[1]}) {
             DeferredGpuDelete::Instance().RetireTexture(device_->GetDevice(), device_->GetAllocator(), target->image,
                                                         target->view, target->allocation);
             *target = {};
@@ -376,7 +334,7 @@ void TaaPass::RetireTargets() {
 void TaaPass::DestroyTargets() {
     if (device_ != nullptr) {
         const VkDevice device = device_->GetDevice();
-        for (Target* target : {&history_color_[0], &history_color_[1], &history_depth_[0], &history_depth_[1]}) {
+        for (Target* target : {&history_color_[0], &history_color_[1]}) {
             if (target->view != VK_NULL_HANDLE)
                 vkDestroyImageView(device, target->view, nullptr);
             if (target->image != VK_NULL_HANDLE)

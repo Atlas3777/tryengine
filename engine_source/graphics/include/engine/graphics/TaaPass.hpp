@@ -43,7 +43,7 @@ public:
     void Execute(RGExecuteContext& ctx) override;
 
 private:
-    //! Одна картинка истории: HDR-цвет или линейная глубина прошлого кадра.
+    //! Одна картинка истории: HDR-цвет прошлого кадра.
     struct Target {
         VkImage image = VK_NULL_HANDLE;
         VmaAllocation allocation = VK_NULL_HANDLE;
@@ -74,7 +74,6 @@ private:
     bool shader_ready_ = false;
 
     Target history_color_[2];
-    Target history_depth_[2];
     uint32_t history_index_ = 0;
     bool history_valid_ = false;
     VkExtent2D history_extent_{};
@@ -82,7 +81,6 @@ private:
     VkSampler point_sampler_ = VK_NULL_HANDLE;
 
     RGResourceHandle scene_color_;
-    RGResourceHandle scene_depth_;
     RGResourceHandle scene_motion_;
     RGResourceHandle taa_color_;
 };

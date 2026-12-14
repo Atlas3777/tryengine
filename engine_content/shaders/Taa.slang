@@ -6,6 +6,18 @@
 // model and no upscale: it reads linear radiance, reprojects its history through the motion
 // field and writes `TaaColor`, which `TonemapPass` reads instead of `SceneColor`.
 //
+// The jitter is what this pass integrates, so the history lookup must not undo it: the
+// previous colour is fetched with the unjittered motion vector only, at the same pixel grid
+// the jittered samples are accumulating into. Correcting that fetch by the difference of sub-
+// pixel shifts moves the history to another pixel every frame and turns the resolve into a
+// blurred, tracking filter.
+//
+// The history colour and the current colour are compared in the current 3x3 neighbourhood and
+// the history is clamped into that box. The clamp is the only rejection: a previous depth
+// sample is a different sub-pixel point of the same surface, so a depth test rejected half of
+// a moving camera's frame and left the raw jitter visible. Depth from the reprojected surface
+// is not what this pass consumes.
+//
 // Resolving before ACES is what keeps the highlights: the display-referred path had already
 // clipped a sunlit snow edge to 255 before an upscaler ever saw it, and a clipped edge cannot
 // be antialiased. Here the history carries radiance above 1.0, so the edge survives the blend
@@ -18,13 +30,9 @@ public static const uint MESH_ATTRIBUTES = 0xFFFFFFFEu;
 [[vk::binding(0, 0)]]
 Sampler2D scene_color;
 [[vk::binding(1, 0)]]
-Sampler2D scene_depth;
-[[vk::binding(2, 0)]]
 Sampler2D scene_motion;
-[[vk::binding(3, 0)]]
+[[vk::binding(2, 0)]]
 Sampler2D history_color;
-[[vk::binding(4, 0)]]
-Sampler2D history_depth;
 
 // Mirrors TaaPushConstants in TaaPass.cpp. All members are 4-byte scalars so std430 offsets
 // are the same numbers on both sides.
@@ -32,18 +40,9 @@ struct TaaPushConstants
 {
     float renderWidth;
     float renderHeight;
-    float jitterX;
-    float jitterY;
-    float prevJitterX;
-    float prevJitterY;
-    // Linear-depth reconstruction from the projection: z_linear = m32 / (ndc_z + m22).
-    float depthM22;
-    float depthM32;
-    // Share of the new frame in the blend; 0.1 is a ten-frame window.
+    // Share of the new frame in the blend; the C++ side derives it from the frame time.
     float alpha;
     uint  historyValid;
-    uint  _pad0;
-    uint  _pad1;
 };
 
 [vk::push_constant] TaaPushConstants pc;
@@ -56,8 +55,6 @@ struct VSOutput
 struct FSOutput
 {
     float4 color : SV_Target0;
-    // Linear depth of this frame, kept for the next frame's disocclusion test.
-    float  depth : SV_Target1;
 };
 
 // Neighborhood statistics live in a compressed luma: linear radiance has no useful scale,
@@ -87,11 +84,6 @@ float3 YCoCgToRgb(float3 c)
     return float3(t + c.y, c.x + c.z, t - c.y);
 }
 
-float LinearDepth(float raw)
-{
-    return pc.depthM32 / (raw + pc.depthM22);
-}
-
 [shader("vertex")]
 VSOutput vsMain(uint vertexID : SV_VertexID)
 {
@@ -112,13 +104,11 @@ FSOutput fsMain(VSOutput input)
     float2 texel = 1.0 / size;
 
     float3 current = scene_color.Sample(uv).rgb;
-    float rawDepth = scene_depth.Sample(uv).r;
-    float currentLinearDepth = LinearDepth(rawDepth);
 
-    // Neighborhood statistics in YCoCg of the compressed colour: clamping in a perceptual
-    // luma / chroma space keeps moving edges from being dragged along by the history.
-    float3 mean = 0.0;
-    float3 meanSq = 0.0;
+    // Neighborhood box in YCoCg of the compressed colour: the clamp belongs in a perceptual
+    // luma / chroma space so a moving edge cannot drag the history along. The box is the
+    // plain 3x3 min/max; a variance box was tighter than the edge itself and made the
+    // converged history follow every jitter phase.
     float3 lo = RgbToYCoCg(EncodeStat(current));
     float3 hi = lo;
     [unroll]
@@ -126,52 +116,32 @@ FSOutput fsMain(VSOutput input)
         [unroll]
         for (int x = -1; x <= 1; ++x) {
             float3 tap = RgbToYCoCg(EncodeStat(scene_color.Sample(uv + float2(x, y) * texel).rgb));
-            mean += tap;
-            meanSq += tap * tap;
             lo = min(lo, tap);
             hi = max(hi, tap);
         }
     }
-    mean /= 9.0;
-    meanSq /= 9.0;
-    float3 sigma = sqrt(max(meanSq - mean * mean, float3(0.0)));
 
-    float2 motion = scene_motion.Sample(uv).xy;
-    // The scene is drawn with the projection shifted by `jitter` pixels (OpaquePass reports the
-    // shift NGX expects), so a pixel centre here shows the point that sat at `uv - jitter` in an
-    // unjittered frame. The history was rendered at `uv + motion + prev_jitter`, hence the sign:
-    // undoing this frame's shift and applying the previous one is `prev - cur`. The opposite
-    // sign doubles the error and makes every edge crawl.
-    float2 jitterDelta = float2(pc.prevJitterX - pc.jitterX, pc.prevJitterY - pc.jitterY) * texel;
-    float2 historyUv = uv + motion * 0.5 + jitterDelta;
+    // The history is the resolved image of the previous frame on the same pixel grid. The
+    // unjittered motion vector is the only reprojection: the jitter itself is the sub-pixel
+    // sample this resolve accumulates, so subtracting a jitter delta would drag the history
+    // across the grid and blur the picture.
+    float2 motionUv = scene_motion.Sample(uv).xy * 0.5;
+    float2 historyUv = uv + motionUv;
 
     bool valid = pc.historyValid != 0;
     valid = valid && all(historyUv >= 0.0) && all(historyUv <= 1.0);
     // A cut, a teleport or a very fast pan produces a vector that no clamp should trust.
-    valid = valid && length(motion * 0.5) < 0.1;
-
-    float historyLinearDepth = currentLinearDepth;
-    if (valid) {
-        historyLinearDepth = history_depth.Sample(historyUv).r;
-        // Relative tolerance: a quarter of the surface distance is a different surface, while
-        // the same sloped plane stays within it under sub-pixel reprojection.
-        valid = abs(historyLinearDepth - currentLinearDepth) <= 0.05 * max(currentLinearDepth, 0.001);
-    }
+    valid = valid && length(motionUv) < 0.1;
 
     float3 history = current;
     if (valid) {
         float3 h = RgbToYCoCg(EncodeStat(history_color.Sample(historyUv).rgb));
-        // Variance clipping rather than a hard min/max: a hard box kills anti-aliasing on
-        // geometry edges, because there the neighborhood itself is the edge.
-        float3 clipLo = max(lo, mean - 1.25 * sigma);
-        float3 clipHi = min(hi, mean + 1.25 * sigma);
-        history = DecodeStat(YCoCgToRgb(clamp(h, clipLo, clipHi)));
+        history = DecodeStat(YCoCgToRgb(clamp(h, lo, hi)));
     }
 
     float alpha = valid ? pc.alpha : 1.0;
     float3 blended = lerp(history, current, alpha);
 
     output.color = float4(blended, 1.0);
-    output.depth = currentLinearDepth;
     return output;
 }
