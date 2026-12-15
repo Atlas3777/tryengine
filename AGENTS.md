@@ -81,13 +81,14 @@ cmake --build build-debug --target editor -j "$(nproc)"
   `engine_source/resources/src/Module_AsyncFileManager.cpp`,
   `engine_source/graphics/src/Module_Renderer.cpp` и `Module_Resources.cpp`,
   `engine_source/physics/src/Module_Physics.cpp`, `editor/src/Module_TryEditor.cpp`,
+  `editor/terrain/src/Module_TryTerrainEditor.cpp` (редакторский слой террейна),
   `engine_source/core/src/Module_Log.cpp` (журнал — тип ядра).
 - Рядом с библиотекой лежит дескриптор `modules/<имя>/.das_module`: daslang читает его для
   `-load_module` и при скане `modules/`, поэтому дескриптор **хранится в git**.
 - Цели CMake заводит `tryengine_add_das_module()` (`cmake/DasModule.cmake`):
   `tryRenderer_shared`, `tryResources_shared`, `tryInput_shared`, `tryAsyncFile_shared`,
-  `tryeditor_shared`, `tryPhysics_shared`, `tryUi_shared`, `tryLog_shared`; агрегат для
-  всех — `das_modules` (`tools/agent/build.sh modules`).
+  `tryeditor_shared`, `tryPhysics_shared`, `tryUi_shared`, `tryLog_shared`,
+  `tryTerrainEditor_shared`; агрегат для всех — `das_modules` (`tools/agent/build.sh modules`).
 - Live-хост — не наш модуль, а `liblibDasModuleLiveHost.a` из SDK: target `DAS::LiveHost`.
   Его линкуют и регистрируют статически только редактор и пробники; игра — нет (см. §6).
   Динамическую копию из `<dasroot>/modules` ScriptSystem запрещает (`disabled_modules`),
@@ -166,6 +167,7 @@ daslang -dry-run \
   -load_module "$PWD/modules/tryPhysics" \
   -load_module "$PWD/modules/tryUi" \
   -load_module "$PWD/modules/tryLog" \
+  -load_module "$PWD/modules/tryTerrainEditor" \
   -load_module /opt/daslang/modules/dasLLVM \
   -load_module /opt/daslang/modules/dasLiveHost \
   <файл.das>

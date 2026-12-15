@@ -3,16 +3,35 @@
 #include <cstring>
 
 #include "engine/core/Log.hpp"
+#include "engine/graphics/MeshPacking.hpp"
 
 namespace tryengine::graphics {
 
 using resources::IndexFormat;
-using resources::MeshAttributeFlags;
 using resources::MeshHeader;
 
-Result<Mesh> CreateMeshOnGpu(VulkanDevice& device, const MeshHeader& header, eastl::span<const uint8_t> position_data,
-                             eastl::span<const uint8_t> attribute_data, eastl::span<const uint8_t> index_data) {
-    Mesh mesh{};
+namespace {
+
+void DestroyMeshBuffers(VmaAllocator allocator, Mesh& mesh) {
+    if (mesh.position_buffer)
+        vmaDestroyBuffer(allocator, mesh.position_buffer, mesh.position_allocation);
+    if (mesh.attribute_buffer)
+        vmaDestroyBuffer(allocator, mesh.attribute_buffer, mesh.attribute_allocation);
+    if (mesh.index_buffer)
+        vmaDestroyBuffer(allocator, mesh.index_buffer, mesh.index_allocation);
+    mesh.position_buffer = VK_NULL_HANDLE;
+    mesh.attribute_buffer = VK_NULL_HANDLE;
+    mesh.index_buffer = VK_NULL_HANDLE;
+}
+
+}  // namespace
+
+Result<StagedMeshUpload> CreateMeshStaged(VulkanDevice& device, const MeshHeader& header,
+                                          eastl::span<const uint8_t> position_data,
+                                          eastl::span<const uint8_t> attribute_data,
+                                          eastl::span<const uint8_t> index_data) {
+    StagedMeshUpload out;
+    Mesh& mesh = out.mesh;
     mesh.allocator_cache = device.GetAllocator();
     mesh.device_cache = device.GetDevice();
     mesh.vertex_count = header.vertex_count;
@@ -26,8 +45,8 @@ Result<Mesh> CreateMeshOnGpu(VulkanDevice& device, const MeshHeader& header, eas
     }
     mesh.default_material = header.default_material;
 
-    VkDevice vk_device = device.GetDevice();
-    VmaAllocator allocator = device.GetAllocator();
+    const VkDevice vk_device = device.GetDevice();
+    const VmaAllocator allocator = device.GetAllocator();
 
     auto get_buffer_address = [vk_device](VkBuffer buffer) -> VkDeviceAddress {
         VkBufferDeviceAddressInfo info{
@@ -70,7 +89,7 @@ Result<Mesh> CreateMeshOnGpu(VulkanDevice& device, const MeshHeader& header, eas
 
     if (vmaCreateBuffer(allocator, &attr_buffer_info, &gpu_alloc_info, &mesh.attribute_buffer,
                         &mesh.attribute_allocation, nullptr) != VK_SUCCESS) {
-        vmaDestroyBuffer(allocator, mesh.position_buffer, mesh.position_allocation);
+        DestroyMeshBuffers(allocator, mesh);
         return LogAndMakeError("Failed to create attribute buffer");
     }
     mesh.attribute_buffer_addr = get_buffer_address(mesh.attribute_buffer);
@@ -88,8 +107,7 @@ Result<Mesh> CreateMeshOnGpu(VulkanDevice& device, const MeshHeader& header, eas
 
     if (vmaCreateBuffer(allocator, &index_buffer_info, &gpu_alloc_info, &mesh.index_buffer, &mesh.index_allocation,
                         nullptr) != VK_SUCCESS) {
-        vmaDestroyBuffer(allocator, mesh.position_buffer, mesh.position_allocation);
-        vmaDestroyBuffer(allocator, mesh.attribute_buffer, mesh.attribute_allocation);
+        DestroyMeshBuffers(allocator, mesh);
         return LogAndMakeError("Failed to create index buffer");
     }
     mesh.index_buffer_addr = get_buffer_address(mesh.index_buffer);
@@ -112,15 +130,10 @@ Result<Mesh> CreateMeshOnGpu(VulkanDevice& device, const MeshHeader& header, eas
         .usage = VMA_MEMORY_USAGE_AUTO,
     };
 
-    VkBuffer staging_buffer = VK_NULL_HANDLE;
-    VmaAllocation staging_allocation = VK_NULL_HANDLE;
     VmaAllocationInfo staging_alloc_result{};
-
-    if (vmaCreateBuffer(allocator, &staging_buffer_info, &staging_alloc_info, &staging_buffer, &staging_allocation,
-                        &staging_alloc_result) != VK_SUCCESS) {
-        vmaDestroyBuffer(allocator, mesh.position_buffer, mesh.position_allocation);
-        vmaDestroyBuffer(allocator, mesh.attribute_buffer, mesh.attribute_allocation);
-        vmaDestroyBuffer(allocator, mesh.index_buffer, mesh.index_allocation);
+    if (vmaCreateBuffer(allocator, &staging_buffer_info, &staging_alloc_info, &out.staging_buffer,
+                        &out.staging_allocation, &staging_alloc_result) != VK_SUCCESS) {
+        DestroyMeshBuffers(allocator, mesh);
         return LogAndMakeError("Failed to create staging buffer");
     }
 
@@ -129,31 +142,21 @@ Result<Mesh> CreateMeshOnGpu(VulkanDevice& device, const MeshHeader& header, eas
     std::memcpy(mapped_data + pos_size, attribute_data.data(), attr_size);
     std::memcpy(mapped_data + pos_size + attr_size, index_data.data(), idx_size);
 
-    // 5. Запись и отправка команд копирования
-    VkCommandPoolCreateInfo pool_info{
-        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
-        .queueFamilyIndex = device.GetGraphicsQueueFamily(),
-    };
+    out.index_bytes.assign(index_data.data(), index_data.data() + index_data.size());
+    return out;
+}
 
-    VkCommandPool cmd_pool = VK_NULL_HANDLE;
-    vkCreateCommandPool(vk_device, &pool_info, nullptr, &cmd_pool);
+Result<void> RecordMeshUpload(VulkanDevice& device, VkCommandBuffer cmd, Mesh& mesh, VkBuffer staging_buffer,
+                              eastl::span<const uint8_t> index_bytes, MeshBlasBuildResources& out_resources) {
+    const VkDevice vk_device = device.GetDevice();
+    const VmaAllocator allocator = device.GetAllocator();
 
-    VkCommandBufferAllocateInfo alloc_info{
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        .commandPool = cmd_pool,
-        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-        .commandBufferCount = 1,
-    };
-
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    vkAllocateCommandBuffers(vk_device, &alloc_info, &cmd);
-
-    VkCommandBufferBeginInfo begin_info{
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-    };
-    vkBeginCommandBuffer(cmd, &begin_info);
+    const VkDeviceSize pos_size = static_cast<VkDeviceSize>(mesh.vertex_count) * resources::GetPositionStride();
+    const VkDeviceSize attr_size = static_cast<VkDeviceSize>(mesh.vertex_count) * mesh.attribute_stride;
+    const VkDeviceSize idx_size =
+        static_cast<VkDeviceSize>(mesh.num_indices) * (mesh.index_type == VK_INDEX_TYPE_UINT16  ? 2u
+                                                       : mesh.index_type == VK_INDEX_TYPE_UINT8 ? 1u
+                                                                                                : 4u);
 
     VkBufferCopy2 copy_pos{
         .sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2,
@@ -200,20 +203,86 @@ Result<Mesh> CreateMeshOnGpu(VulkanDevice& device, const MeshHeader& header, eas
     };
     vkCmdCopyBuffer2(cmd, &copy_index_info);
 
-    // 6. Ускоренная структура для ray-query теней: строится тем же submit, что и загрузка,
+    // 5. Ускоренная структура для ray-query теней: строится тем же submit, что и загрузка,
     // поэтому меш либо резидентен вместе со своим BLAS, либо не резидентен вовсе. На
     // устройстве без VK_KHR_ray_query команд создания AS нет — меш грузится без BLAS, и
     // TLAS его просто не увидит.
-    MeshBlasBuildResources blas_resources{};
     if (device.SupportsRayTracing()) {
-        if (auto blas_result = RecordMeshBlasBuild(
-                device, cmd, mesh, eastl::span<const uint8_t>(index_data.data(), index_data.size()), blas_resources);
+        if (auto blas_result = RecordMeshBlasBuild(device, cmd, mesh, index_bytes, out_resources);
             !blas_result.has_value()) {
             LogError(LogCategory::Graphics, "{}", blas_result.error().Message());
+            return LogAndMakeError("Failed to record the mesh BLAS build");
         }
     }
 
+    // Запись в этом же командном буфере читают и TLAS, и вершинный/индексный вход
+    // следующей отрисовки. BLAS-барьер внутри RecordMeshBlasBuild покрывает только пару
+    // copy → AS-build, поэтому здесь закрываются обе межстадийные зависимости.
+    VkMemoryBarrier2 barriers[2]{};
+    barriers[0].sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    barriers[0].srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    barriers[0].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    barriers[0].dstStageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT;
+    barriers[0].dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
+    barriers[1].sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    barriers[1].srcStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+    barriers[1].srcAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    barriers[1].dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+    barriers[1].dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.memoryBarrierCount = 2;
+    dependency.pMemoryBarriers = barriers;
+    vkCmdPipelineBarrier2(cmd, &dependency);
+    return {};
+}
+
+Result<Mesh> CreateMeshOnGpu(VulkanDevice& device, const MeshHeader& header, eastl::span<const uint8_t> position_data,
+                             eastl::span<const uint8_t> attribute_data, eastl::span<const uint8_t> index_data) {
+    auto staged_result = CreateMeshStaged(device, header, position_data, attribute_data, index_data);
+    if (!staged_result.has_value())
+        return LogAndMakeError("Failed to create mesh: {}", staged_result.error().Message());
+    StagedMeshUpload staged = eastl::move(*staged_result);
+
+    const VkDevice vk_device = device.GetDevice();
+    const VmaAllocator allocator = device.GetAllocator();
+
+    VkCommandPoolCreateInfo pool_info{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+        .queueFamilyIndex = device.GetGraphicsQueueFamily(),
+    };
+
+    VkCommandPool cmd_pool = VK_NULL_HANDLE;
+    vkCreateCommandPool(vk_device, &pool_info, nullptr, &cmd_pool);
+
+    VkCommandBufferAllocateInfo alloc_info{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool = cmd_pool,
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        .commandBufferCount = 1,
+    };
+
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    vkAllocateCommandBuffers(vk_device, &alloc_info, &cmd);
+
+    VkCommandBufferBeginInfo begin_info{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    vkBeginCommandBuffer(cmd, &begin_info);
+
+    MeshBlasBuildResources blas_resources{};
+    auto recorded = RecordMeshUpload(device, cmd, staged.mesh, staged.staging_buffer,
+                                     eastl::span<const uint8_t>(staged.index_bytes.data(), staged.index_bytes.size()),
+                                     blas_resources);
     vkEndCommandBuffer(cmd);
+
+    if (!recorded.has_value()) {
+        FreeMeshBlasBuildResources(allocator, blas_resources);
+        vmaDestroyBuffer(allocator, staged.staging_buffer, staged.staging_allocation);
+        vkDestroyCommandPool(vk_device, cmd_pool, nullptr);
+        return std::unexpected(eastl::move(recorded.error()));
+    }
 
     VkCommandBufferSubmitInfo cmd_submit_info{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
@@ -239,9 +308,9 @@ Result<Mesh> CreateMeshOnGpu(VulkanDevice& device, const MeshHeader& header, eas
     // Cleanup
     vkDestroyFence(vk_device, fence, nullptr);
     vkDestroyCommandPool(vk_device, cmd_pool, nullptr);
-    vmaDestroyBuffer(allocator, staging_buffer, staging_allocation);
+    vmaDestroyBuffer(allocator, staged.staging_buffer, staged.staging_allocation);
 
-    return eastl::move(mesh);
+    return eastl::move(staged.mesh);
 }
 
 }  // namespace tryengine::graphics

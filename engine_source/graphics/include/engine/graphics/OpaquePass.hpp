@@ -37,6 +37,9 @@ private:
     //! Целевое разрешение кадра: из него и `viewport_` считается mip bias материалов.
     VkExtent2D target_{};
     eastl::vector<MeshDrawCall> draw_queue_;
+    //! Camera-visible subset of `draw_queue_`: what the raster passes draw. The full queue is
+    //! what the TLAS instances, so an off-screen caster still shadows the visible frame.
+    eastl::vector<MeshDrawCall> raster_queue_;
     eastl::vector<PointLightGPU> point_lights_;
     DirectionalLightGPU sun_{};
     //! Atmosphere, weather and night sky of this frame, from `RenderSettings::sky`. It travels

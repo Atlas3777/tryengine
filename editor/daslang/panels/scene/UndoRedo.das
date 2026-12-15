@@ -40,12 +40,17 @@ struct public UndoEntityState {
 //! that owns the format registers this hook and performs the actual restore.
 typedef public AssetRestoreHook = function<(guid : uint64; path : string; text : string) : bool>
 
+//! Applies a recorded heightmap edit: `redo` picks the "after" half of the record, undo its
+//! "before" half. Terrain owns the binary patch format, so the history only carries the text.
+typedef public HeightmapRestoreHook = function<(guid : uint64; path : string; record : string; redo : bool) : bool>
+
 enum private UndoKind {
     KindEdit
     KindCreate
     KindDelete
     KindReparent
     KindAsset
+    KindHeightmap
 }
 
 struct private UndoOperation {
@@ -71,6 +76,11 @@ struct private UndoOperation {
     asset_guid  : uint64 = 0ul
     asset_before : string
     asset_after  : string
+    // KindHeightmap: the changed heightmap samples before/after, as the editor terrain
+    // layer's own record text. The record is opaque here: only that layer can apply it.
+    heightmap_guid   : uint64 = 0ul
+    heightmap_path   : string
+    heightmap_record : string
 }
 
 //! Entries kept before the oldest is dropped.
@@ -94,6 +104,11 @@ def private AssetRestoreNoop(guid : uint64; path : string; text : string) : bool
     return false
 }
 var private g_asset_restore_hook : AssetRestoreHook = @@AssetRestoreNoop
+
+def private HeightmapRestoreNoop(guid : uint64; path : string; record : string; redo : bool) : bool {
+    return false
+}
+var private g_heightmap_restore_hook : HeightmapRestoreHook = @@HeightmapRestoreNoop
 
 // Scene dirtiness: every operation that changes the authored world bumps the revision, and
 // saving records the revision it wrote. A coalesced frame edit (a dragged widget) is a change
@@ -357,6 +372,9 @@ def private PushOperation(var op : UndoOperation; touch : bool = true) {
     g_history[idx].asset_guid = op.asset_guid
     g_history[idx].asset_before = op.asset_before
     g_history[idx].asset_after = op.asset_after
+    g_history[idx].heightmap_guid = op.heightmap_guid
+    g_history[idx].heightmap_path = op.heightmap_path
+    g_history[idx].heightmap_record = op.heightmap_record
     g_cursor = length(g_history)
     if (length(g_history) > MAX_HISTORY) {
         while (length(g_history) > MAX_HISTORY) {
@@ -466,6 +484,27 @@ def public SetAssetRestoreHook(hook : AssetRestoreHook) {
     g_asset_restore_hook = hook
 }
 
+//! Registers the terrain layer that can apply a stored heightmap record.
+def public SetHeightmapRestoreHook(hook : HeightmapRestoreHook) {
+    g_heightmap_restore_hook = hook
+}
+
+//! Records one terrain stroke. Like an asset edit it changes a document, not the scene, so
+//! the scene's dirty marker is left alone; the terrain owns its own unsaved-heightmap flag.
+def public PushHeightmapEdit(guid : uint64; path : string; record : string; title : string) : bool {
+    if (!CanRecord() || empty(record)) {
+        return false
+    }
+    var op <- UndoOperation()
+    op.kind = UndoKind.KindHeightmap
+    op.title = title
+    op.heightmap_guid = guid
+    op.heightmap_path = path
+    op.heightmap_record = record
+    PushOperation(op, touch = false)
+    return true
+}
+
 //! Records one edit of a text asset. `coalesce` merges it with the previous edit of the same
 //! document, the way a dragged Inspector field is one step; an asset edit does not touch the
 //! scene's dirty marker because it changes a file, not the world.
@@ -496,6 +535,14 @@ def private RestoreAsset(var op : UndoOperation; text : string) : bool {
         return false
     }
     return invoke(g_asset_restore_hook, op.asset_guid, op.asset_path, text)
+}
+
+def private RestoreHeightmap(var op : UndoOperation; redo : bool) : bool {
+    if (g_heightmap_restore_hook == @@HeightmapRestoreNoop) {
+        LogError("undo: no restore hook is registered for heightmap '{op.heightmap_path}'")
+        return false
+    }
+    return invoke(g_heightmap_restore_hook, op.heightmap_guid, op.heightmap_path, op.heightmap_record, redo)
 }
 
 // ---------------------------------------------------------------------------
@@ -680,6 +727,10 @@ def public Undo() : EntityId {
             RestoreAsset(op, op.asset_before)
             return INVALID_ENTITY_ID
         }
+        if (op.kind == UndoKind.KindHeightmap) {
+            RestoreHeightmap(op, false)
+            return INVALID_ENTITY_ID
+        }
         Touch()
         if (op.kind == UndoKind.KindEdit) {
             return RestoreEntityState(op.before)
@@ -706,6 +757,11 @@ def public Redo() : EntityId {
         var op & = g_history[g_cursor]
         if (op.kind == UndoKind.KindAsset) {
             RestoreAsset(op, op.asset_after)
+            g_cursor++
+            return INVALID_ENTITY_ID
+        }
+        if (op.kind == UndoKind.KindHeightmap) {
+            RestoreHeightmap(op, true)
             g_cursor++
             return INVALID_ENTITY_ID
         }

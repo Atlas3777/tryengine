@@ -23,6 +23,7 @@ require tryeditor/panels/scene/SceneViewPort
 require tryeditor/panels/scene/SceneOverlay
 require tryeditor/panels/assets/AssetSettings
 require tryeditor/core/EditorContent
+require tryeditor/core/AssetAuthoring
 require tryeditor/panels/debug/QuadTreeDebugWindow
 require tryeditor/panels/build/BuildManager
 require tryeditor/panels/build/BundleWindow
@@ -33,6 +34,7 @@ require tryeditor/panels/debug/LogWindow
 require tryeditor/panels/scene/Gizmo
 require tryeditor/panels/scene/ProBuilder
 require tryeditor/panels/scene/Primitives
+require tryeditor/panels/scene/TerrainTool
 require tryeditor/panels/scene/Shapes
 require tryengine/render/Procedural
 require tryResources
@@ -122,6 +124,9 @@ def private SaveSceneThenContinue(path : string) : void {
     await(Scene::SaveSceneAsync(path))
     if (Scene::LastSaveSucceeded()) {
         UndoRedo::MarkSaved()
+        // Save writes the file from the engine layer; the editor puts the new scene in the
+        // Asset Browser at once instead of waiting for the next tree rescan.
+        AssetAuthoring::RegisterCreatedAsset(Scene::GetScenePath())
         ContinueIntent()
     }
 }
@@ -133,6 +138,7 @@ def private SaveCurrentSceneAndMark() : void {
     await(Scene::SaveCurrentScene())
     if (Scene::LastSaveSucceeded()) {
         UndoRedo::MarkSaved()
+        AssetAuthoring::RegisterCreatedAsset(Scene::GetScenePath())
     }
 }
 
@@ -648,8 +654,10 @@ def DrawEditor() {
     }
     SceneOverlay::DrawOverlayLines(game_aspect)
     DrawProBuilder()
+    DrawTerrainTool()
     DrawSceneViewPort()
     UpdateProBuilderPlacement()
+    UpdateTerrainTool()
     DrawGameSceneViewPort()
     DrawAssetSettings()
     DrawBuildManager()

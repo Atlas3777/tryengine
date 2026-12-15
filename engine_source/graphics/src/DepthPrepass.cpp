@@ -73,7 +73,7 @@ void DepthPrepass::Setup(RenderGraphBuilder& builder) {
 void DepthPrepass::Execute(RGExecuteContext& ctx) {
     Shader* shader = shader_.Get();
 
-    const auto* request = ctx.cpu_bb->GetAs<TlasBuildRequest>(RGTag_v<"TlasBuild">);
+    const auto* request = ctx.cpu_bb->GetAs<RasterDrawRequest>(RGTag_v<"RasterDraws">);
     const auto* camera_cpu = ctx.cpu_bb->GetAs<CameraData>(RGTag_v<"Camera">);
     const auto* motion = ctx.cpu_bb->GetAs<CameraMotion>(RGTag_v<"CameraMotion">);
     const bool has_work = enabled_ && shader != nullptr && request != nullptr && camera_cpu != nullptr &&

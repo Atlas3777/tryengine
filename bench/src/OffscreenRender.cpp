@@ -10,13 +10,14 @@
 #include "engine/core/Profiler.hpp"
 #include "engine/core/ScriptSystem.hpp"
 #include "engine/graphics/BlitPass.hpp"
+#include "engine/graphics/BloomPass.hpp"
 #include "engine/graphics/CloudCompositePass.hpp"
 #include "engine/graphics/CloudPass.hpp"
-#include "engine/graphics/BloomPass.hpp"
 #include "engine/graphics/CsmPass.hpp"
 #include "engine/graphics/DeferredGpuDelete.hpp"
 #include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
+#include "engine/graphics/ProceduralMesh.hpp"
 #include "engine/graphics/RayTracePass.hpp"
 #include "engine/graphics/RenderCommon.hpp"
 #include "engine/graphics/RenderSettings.hpp"
@@ -107,6 +108,8 @@ void OffscreenRender::Render(Engine& engine, VulkanDevice& device) {
 
     VkCommandBuffer cmd = frame.command_buffer;
     rg_.BeginFrame(frame_index);
+    if (auto* procedural = engine.TryGet<ProceduralMeshCache>())
+        procedural->RecordPendingUploads(cmd);
     ImportTarget(slot);
 
     auto& script = engine.Get<ScriptSystem>();

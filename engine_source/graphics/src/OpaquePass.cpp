@@ -46,6 +46,92 @@ float MipBias(VkExtent2D render, VkExtent2D target) {
     return std::max(bias, -3.0f);
 }
 
+struct FrustumPlane {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float w = 0.0f;
+};
+
+//! Six clip-space planes of a row-vector view-projection matrix. Vulkan's depth range is 0..1,
+//! so the near plane is `z >= 0` and the far plane is `z <= w`; the y flip of the projection
+//! does not change the extraction (the planes are just columns of the matrix).
+void ExtractFrustum(const das::float4x4& m, FrustumPlane out[6]) {
+    auto cell = [&m](int row, int col) -> float {
+        const das::float4& r = m.m[row];
+        switch (col) {
+            case 0:
+                return r.x;
+            case 1:
+                return r.y;
+            case 2:
+                return r.z;
+            default:
+                return r.w;
+        }
+    };
+    auto column = [&cell](int col) -> FrustumPlane {
+        return FrustumPlane{cell(0, col), cell(1, col), cell(2, col), cell(3, col)};
+    };
+    auto add = [](const FrustumPlane& a, const FrustumPlane& b) -> FrustumPlane {
+        return FrustumPlane{a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w};
+    };
+    auto sub = [](const FrustumPlane& a, const FrustumPlane& b) -> FrustumPlane {
+        return FrustumPlane{a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w};
+    };
+    const FrustumPlane c0 = column(0);
+    const FrustumPlane c1 = column(1);
+    const FrustumPlane c2 = column(2);
+    const FrustumPlane c3 = column(3);
+    out[0] = add(c0, c3);
+    out[1] = sub(c3, c0);
+    out[2] = add(c1, c3);
+    out[3] = sub(c3, c1);
+    out[4] = c2;
+    out[5] = sub(c3, c2);
+}
+
+//! AABB of the draw in world space. Skinned draws carry a palette and an identity model
+//! matrix, so their mesh bounds say nothing about where the skin lands; they are never culled.
+//! A draw whose mesh has no real bounds is kept as well: culling must not be able to create a
+//! hole, only remove work that is provably off screen.
+bool VisibleInFrustum(const MeshDrawCall& draw, const FrustumPlane planes[6]) {
+    if (draw.mesh == nullptr || draw.joint_count > 0)
+        return true;
+    const Mesh& mesh = *draw.mesh;
+    if (mesh.bbox_min[0] > mesh.bbox_max[0] || mesh.bbox_min[1] > mesh.bbox_max[1] ||
+        mesh.bbox_min[2] > mesh.bbox_max[2])
+        return true;
+
+    float box_min[3] = {1.0e30f, 1.0e30f, 1.0e30f};
+    float box_max[3] = {-1.0e30f, -1.0e30f, -1.0e30f};
+    for (int mask = 0; mask < 8; ++mask) {
+        const float lx = (mask & 1) != 0 ? mesh.bbox_max[0] : mesh.bbox_min[0];
+        const float ly = (mask & 2) != 0 ? mesh.bbox_max[1] : mesh.bbox_min[1];
+        const float lz = (mask & 4) != 0 ? mesh.bbox_max[2] : mesh.bbox_min[2];
+        const das::float4x4& m = draw.model_matrix;
+        const float wx = lx * m.m[0].x + ly * m.m[1].x + lz * m.m[2].x + m.m[3].x;
+        const float wy = lx * m.m[0].y + ly * m.m[1].y + lz * m.m[2].y + m.m[3].y;
+        const float wz = lx * m.m[0].z + ly * m.m[1].z + lz * m.m[2].z + m.m[3].z;
+        box_min[0] = std::min(box_min[0], wx);
+        box_min[1] = std::min(box_min[1], wy);
+        box_min[2] = std::min(box_min[2], wz);
+        box_max[0] = std::max(box_max[0], wx);
+        box_max[1] = std::max(box_max[1], wy);
+        box_max[2] = std::max(box_max[2], wz);
+    }
+
+    for (int i = 0; i < 6; ++i) {
+        const FrustumPlane& plane = planes[i];
+        const float px = plane.x >= 0.0f ? box_max[0] : box_min[0];
+        const float py = plane.y >= 0.0f ? box_max[1] : box_min[1];
+        const float pz = plane.z >= 0.0f ? box_max[2] : box_min[2];
+        if (plane.x * px + plane.y * py + plane.z * pz + plane.w < 0.0f)
+            return false;
+    }
+    return true;
+}
+
 eastl::vector<MeshDrawCall> CollectDrawable(core::Engine& engine, ProceduralMeshCache* procedural, uint64_t frame) {
     eastl::vector<MeshDrawCall> draw_calls;
 
@@ -227,6 +313,18 @@ void OpaquePass::Collect(CollectContext& ctx) {
         std::sort(draw_queue_.begin(), draw_queue_.end(),
                   [](const MeshDrawCall& a, const MeshDrawCall& b) { return a.sorting_key < b.sorting_key; });
     }
+    {
+        TRY_PROFILE_SCOPE("Opaque.Cull");
+        FrustumPlane planes[6];
+        ExtractFrustum(das::float4x4_mul(motion.jittered_proj, camera->view), planes);
+        raster_queue_.clear();
+        raster_queue_.reserve(draw_queue_.size());
+        for (const MeshDrawCall& draw : draw_queue_)
+            if (VisibleInFrustum(draw, planes))
+                raster_queue_.push_back(draw);
+        ctx.cpu_bb.Put(RGTag_v<"RasterDraws">,
+                       RasterDrawRequest{eastl::span<const MeshDrawCall>(raster_queue_.data(), raster_queue_.size())});
+    }
 
     // The TLAS pass instantiates exactly this list. The span stays valid until the next
     // Collect, and every Collect of the frame runs before any Execute, so the pass that builds
@@ -387,7 +485,7 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
     TransientAllocation frag_alloc =
         ctx.AllocateTransient(&frag_data, sizeof(FragmentDataGPU), alignof(FragmentDataGPU));
 
-    const auto& draw_queue = draw_queue_;
+    const auto& draw_queue = raster_queue_;
 
     TransientAllocation objects_alloc =
         ctx.AllocateTransient(nullptr, sizeof(GPUObjectData) * draw_queue.size(), alignof(GPUObjectData));

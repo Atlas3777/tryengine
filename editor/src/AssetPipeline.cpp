@@ -1,20 +1,25 @@
 #include "editor/AssetPipeline.hpp"
 
+#include <fstream>
+
 #include "../../engine_source/resources/include/engine/resources/Json.hpp"
 #include "editor/UiTree.hpp"
 #include "editor/import/IAssetImporter.hpp"
 #include "editor/import/ImportStamp.hpp"
 #include "editor/import/ImportSystem.hpp"
+#include "editor/import/TextureBaker.hpp"
 #include "editor/meta/AssetMetaHeader.hpp"
 #include "engine/async/GlobalExecutors.hpp"
 #include "engine/async/RunAndForget.hpp"
 #include "engine/async/WhenAll.hpp"
 #include "engine/core/FormatUtils.h"
 #include "engine/core/MakeError.hpp"
+#include "engine/core/Random.hpp"
 #include "engine/core/strings/Hash.hpp"
 #include "engine/platform/Directory.hpp"
 #include "engine/resources/AssetRegistry.hpp"
 #include "engine/resources/ReadFullFile.hpp"
+#include "lodepng.h"
 
 namespace tryeditor {
 
@@ -39,6 +44,52 @@ void EnsureStorageRoots() {
         if (root.artifacts_dir)
             tryengine::filesystem::CreateDirectories(root.artifacts_dir);
     }
+}
+
+bool EndsWith(eastl::string_view text, eastl::string_view suffix) {
+    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
+}
+
+eastl::string ToString(eastl::string_view text) {
+    return eastl::string(text.data(), text.size());
+}
+
+bool ReadFileBytes(eastl::string_view path, eastl::vector<uint8_t>& out) {
+    std::ifstream file(ToString(path).c_str(), std::ios::binary);
+    if (!file.is_open())
+        return false;
+    file.seekg(0, std::ios::end);
+    const std::streamoff size = file.tellg();
+    if (size <= 0)
+        return false;
+    file.seekg(0, std::ios::beg);
+    out.resize(static_cast<size_t>(size));
+    file.read(reinterpret_cast<char*>(out.data()), size);
+    return file.good();
+}
+
+bool WriteFileBytes(eastl::string_view path, const void* data, size_t size) {
+    std::ofstream file(ToString(path).c_str(), std::ios::binary | std::ios::trunc);
+    if (!file.is_open())
+        return false;
+    file.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+    return file.good();
+}
+
+bool FileExistsOnDisk(eastl::string_view path) {
+    std::ifstream file(ToString(path).c_str(), std::ios::binary);
+    return file.good();
+}
+
+bool FindStorageDomain(eastl::string_view path, StorageDomain& domain) {
+    for (const StorageRoot& root : kStorageRoots) {
+        const eastl::string_view dir(root.dir);
+        if (path.size() > dir.size() && path.substr(0, dir.size()) == dir && path[dir.size()] == '/') {
+            domain = root.domain;
+            return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace
@@ -119,6 +170,170 @@ void AssetPipeline::BuildAuthoritativeTrees() {
 void AssetPipeline::RebuildTrees() {
     for (const StorageRoot& root : kStorageRoots)
         BuildTreeFromDisk(root.domain);
+}
+
+uint64_t AssetPipeline::RegisterCreatedAsset(eastl::string_view path) {
+    if (path.empty())
+        return 0;
+
+    StorageDomain domain;
+    if (!FindStorageDomain(path, domain)) {
+        LogError(LogCategory::Importer, "created asset is outside the storage roots: '{}'", ToString(path).c_str());
+        return 0;
+    }
+
+    uint64_t id = 0;
+    if (IsAssetDomain(domain)) {
+        eastl::string meta_path = ToString(path);
+        meta_path.append(meta_ext);
+        eastl::vector<uint8_t> meta_bytes;
+        if (!ReadFileBytes(meta_path, meta_bytes)) {
+            LogError(LogCategory::Importer, "created asset '{}' has no readable .meta", ToString(path).c_str());
+            return 0;
+        }
+
+        const auto header =
+            ParseMetaHeader(eastl::string_view(reinterpret_cast<const char*>(meta_bytes.data()), meta_bytes.size()));
+        if (!header.has_value()) {
+            LogError(LogCategory::Importer, "created asset '{}' has an unreadable .meta header",
+                     ToString(path).c_str());
+            return 0;
+        }
+        id = header->guid;
+        registry_.RegisterLooseSource(id, path);
+    } else {
+        if (!FileExistsOnDisk(path)) {
+            LogError(LogCategory::Importer, "created asset '{}' does not exist", ToString(path).c_str());
+            return 0;
+        }
+        id = registry_.RegisterAuthoritative(path);
+        if (id == 0) {
+            LogError(LogCategory::Importer, "created asset '{}' got no uid", ToString(path).c_str());
+            return 0;
+        }
+    }
+
+    {
+        std::lock_guard lock(db_mutex_);
+        path_to_guid_[PathId(path)] = id;
+        guid_to_path_[id] = ToString(path);
+    }
+
+    bool tree_missing = false;
+    {
+        std::lock_guard lock(db_mutex_);
+        tree_missing = Tree(domain).FindFolder(RootOf(domain).dir) == kNoFolder;
+    }
+    if (tree_missing) {
+        // Первичный асинхронный импорт мог ещё не закончиться. Собираем дерево из диска:
+        // новая пара путь -> id уже в таблице, поэтому узел получит правильный guid.
+        BuildTreeFromDisk(domain);
+    }
+
+    const size_t slash = path.find_last_of('/');
+    if (slash == eastl::string_view::npos) {
+        LogError(LogCategory::Importer, "created asset path has no folder: '{}'", ToString(path).c_str());
+        return 0;
+    }
+
+    bool inserted = false;
+    {
+        // The background import also rebuilds the tree under this mutex; direct insertion must
+        // take the same lock so the two never mutate one UiTree at once.
+        std::lock_guard lock(db_mutex_);
+        UiTree& tree = Tree(domain);
+        const uint32_t folder = tree.EnsureFolder(path.substr(0, slash));
+        if (folder != kNoFolder) {
+            tree.AddFile(folder, path.substr(slash + 1), id);
+            inserted = true;
+        }
+    }
+    if (!inserted) {
+        LogError(LogCategory::Importer, "created asset '{}' has no tree folder", ToString(path).c_str());
+        return 0;
+    }
+    return id;
+}
+
+uint64_t AssetPipeline::CreateHeightmapAsset(eastl::string_view path, uint32_t width, uint32_t height,
+                                             AsyncFileManager& file_manager) {
+    if (path.empty() || width == 0 || height == 0 || width > 4096 || height > 4096) {
+        LogError(LogCategory::Importer, "heightmap size is invalid: {}x{}", width, height);
+        return 0;
+    }
+
+    StorageDomain domain;
+    if (!FindStorageDomain(path, domain) || !IsAssetDomain(domain)) {
+        LogError(LogCategory::Importer, "heightmap must be created under an asset root: '{}'", ToString(path).c_str());
+        return 0;
+    }
+    if (!EndsWith(path, ".png")) {
+        LogError(LogCategory::Importer, "heightmap source must be a .png: '{}'", ToString(path).c_str());
+        return 0;
+    }
+
+    const eastl::string asset_path = ToString(path);
+    eastl::string meta_path = asset_path;
+    meta_path.append(meta_ext);
+    if (FileExistsOnDisk(path) || FileExistsOnDisk(meta_path)) {
+        LogError(LogCategory::Importer, "heightmap '{}' already exists", asset_path.c_str());
+        return 0;
+    }
+
+    const size_t slash = path.find_last_of('/');
+    if (slash == eastl::string_view::npos || !tryengine::filesystem::CreateDirectories(path.substr(0, slash))) {
+        LogError(LogCategory::Importer, "heightmap folder cannot be created for '{}'", asset_path.c_str());
+        return 0;
+    }
+
+    AssetMeta<TextureImportSettings> meta;
+    meta.header.importer_type = "TextureImporter";
+    meta.settings.format = "r16";
+    meta.settings.generate_mips = false;
+    meta.settings.filter = "linear";
+    meta.settings.wrap = "clamp";
+    for (int attempt = 0; attempt < 8 && meta.header.guid == 0; ++attempt) {
+        const uint64_t candidate = tryengine::core::random::GenerateInt64();
+        if (candidate != 0 && !registry_.GetAssetLocation(candidate).has_value())
+            meta.header.guid = candidate;
+    }
+    if (meta.header.guid == 0) {
+        LogError(LogCategory::Importer, "heightmap '{}' got no guid", asset_path.c_str());
+        return 0;
+    }
+
+    const eastl::vector<uint8_t> meta_bytes = WriteAssetMeta(meta);
+    if (!WriteFileBytes(meta_path, meta_bytes.data(), meta_bytes.size())) {
+        LogError(LogCategory::Importer, "cannot write heightmap meta '{}'", meta_path.c_str());
+        return 0;
+    }
+
+    // Ровная середина диапазона: до первого сохранения кисть может и поднимать, и опускать.
+    // 16-битный отсчёт хранится big-endian — именно так его кодирует lodepng.
+    eastl::vector<uint8_t> image(static_cast<size_t>(width) * height * 2);
+    for (size_t i = 0; i < image.size(); i += 2) {
+        image[i] = 0x80u;
+        image[i + 1] = 0x00u;
+    }
+    unsigned char* encoded = nullptr;
+    size_t encoded_size = 0;
+    const unsigned error = lodepng_encode_memory(&encoded, &encoded_size, image.data(), width, height, LCT_GREY, 16);
+    if (error != 0) {
+        LogError(LogCategory::Importer, "heightmap PNG encode failed: {}", lodepng_error_text(error));
+        return 0;
+    }
+    const bool png_written = WriteFileBytes(path, encoded, encoded_size);
+    free(encoded);
+    if (!png_written) {
+        LogError(LogCategory::Importer, "cannot write heightmap source '{}'", asset_path.c_str());
+        return 0;
+    }
+
+    const uint64_t id = RegisterCreatedAsset(path);
+    if (id == 0)
+        return 0;
+    RequestReimport(path, file_manager);
+    return id;
 }
 
 AssetPipeline::AssetPipeline(AssetRegistry& registry) : registry_(registry) {}

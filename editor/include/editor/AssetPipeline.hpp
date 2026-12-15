@@ -95,6 +95,19 @@ public:
     // единственный способ увидеть новые файлы. main thread, до отрисовки дерева.
     void RebuildTrees();
 
+    //! Файл только что создан редактором: идентичность и узел дерева нужны сразу, а не после
+    //! следующего скана. Авторитетному файлу заводится `.uid`, импортируемому — guid из уже
+    //! написанной `.meta`. main thread, файл обязан существовать. 0 — путь вне доменов или
+    //! у импортируемого файла нет валидной меты.
+    uint64_t RegisterCreatedAsset(eastl::string_view path);
+
+    //! Создаёт новый heightmap: 16-битный серый PNG с ровной высотой и текстовую мету
+    //! `TextureImporter` (r16, без мипов, clamp). Guid известен сразу, узел дерева вставлен,
+    //! импорт артефакта поставлен в очередь. 0 — файл уже есть, путь не из asset-домена или
+    //! размеры вне допустимых границ.
+    uint64_t CreateHeightmapAsset(eastl::string_view path, uint32_t width, uint32_t height,
+                                  tryengine::resources::AsyncFileManager& file_manager);
+
     tryengine::async::Task<void> ImportEngineContent(tryengine::resources::AsyncFileManager& file_manager);
     tryengine::async::Task<void> ImportGameContent(tryengine::resources::AsyncFileManager& file_manager);
 

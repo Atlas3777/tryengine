@@ -39,6 +39,18 @@ void DeferredGpuDelete::RetireBuffer(VkDevice device, VkBuffer buffer, VkDeviceM
     buckets_[slot_].push_back(RetiredGpuObjects{.device = device, .buffer = buffer, .memory = memory});
 }
 
+void DeferredGpuDelete::RetireMeshBuffer(VmaAllocator allocator, VkBuffer buffer, VmaAllocation allocation) {
+    if (buffer == VK_NULL_HANDLE)
+        return;
+
+    std::lock_guard lock(mutex_);
+    RetiredGpuObjects objects{};
+    objects.allocator = allocator;
+    objects.buffer = buffer;
+    objects.allocation = allocation;
+    buckets_[slot_].push_back(objects);
+}
+
 void DeferredGpuDelete::RetireTexture(VkDevice device, VmaAllocator allocator, VkImage image, VkImageView view,
                                       VmaAllocation allocation) {
     if (image == VK_NULL_HANDLE && view == VK_NULL_HANDLE)
@@ -60,8 +72,12 @@ void DeferredGpuDelete::Release(const RetiredGpuObjects& objects) {
         vkDestroyImageView(objects.device, objects.image_view, nullptr);
     if (objects.image != VK_NULL_HANDLE && objects.allocator != VK_NULL_HANDLE)
         vmaDestroyImage(objects.allocator, objects.image, objects.allocation);
-    if (objects.buffer != VK_NULL_HANDLE)
-        vkDestroyBuffer(objects.device, objects.buffer, nullptr);
+    if (objects.buffer != VK_NULL_HANDLE) {
+        if (objects.allocator != VK_NULL_HANDLE && objects.allocation != VK_NULL_HANDLE)
+            vmaDestroyBuffer(objects.allocator, objects.buffer, objects.allocation);
+        else
+            vkDestroyBuffer(objects.device, objects.buffer, nullptr);
+    }
     if (objects.memory != VK_NULL_HANDLE)
         vkFreeMemory(objects.device, objects.memory, nullptr);
 }
@@ -84,8 +100,12 @@ void DeferredGpuDelete::Abandon() {
             vkDestroyImageView(objects.device, objects.image_view, nullptr);
         if (objects.image != VK_NULL_HANDLE && objects.allocator != VK_NULL_HANDLE)
             vmaDestroyImage(objects.allocator, objects.image, objects.allocation);
-        if (objects.buffer != VK_NULL_HANDLE)
-            vkDestroyBuffer(objects.device, objects.buffer, nullptr);
+        if (objects.buffer != VK_NULL_HANDLE) {
+            if (objects.allocator != VK_NULL_HANDLE && objects.allocation != VK_NULL_HANDLE)
+                vmaDestroyBuffer(objects.allocator, objects.buffer, objects.allocation);
+            else
+                vkDestroyBuffer(objects.device, objects.buffer, nullptr);
+        }
         if (objects.memory != VK_NULL_HANDLE)
             vkFreeMemory(objects.device, objects.memory, nullptr);
     }

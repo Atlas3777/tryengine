@@ -13,10 +13,13 @@ require imgui/imgui_layout_builtin
 require imgui/imgui_id_builtin
 require imgui/imgui_boost_runtime
 require imgui/imgui_boost_v2
+require imgui/imgui_scope_builtin
 require imgui/imgui_style_builtin
 require tryeditor/core/FileSystemUtils
 require strings
 require math
+require daslib/fio
+require tryeditor/core/AssetAuthoring
 require tryeditor/core/EditorWindows
 
 // Настройки темы Asset Browser
@@ -56,6 +59,178 @@ var selected_file_idx : int = -1
 // Каждый клик по файлу/папке увеличивает счётчик. Панели, которые реагируют на выбор
 // (например Material), сравнивают serial: повторный клик по тому же файлу — тоже событие.
 var private selection_serial : uint64 = 0ul
+
+// Create-asset dialog. The kind list and resolution list are filled once at init; one modal
+// serves every kind, which keeps the file written and the tree node inserted in one action.
+var private g_create_popup = PopupState(open = false)
+var private g_create_name <- InputTextState()
+var private g_create_name_text = ""
+var private g_create_kind : AssetKind = AssetKind.Scene
+var private g_create_kind_combo <- ComboState()
+var private g_create_kind_names : array<string>
+var private g_create_size_combo <- ComboState()
+var private g_create_size_names : array<string>
+var private g_create_status = ""
+
+[init]
+def private InitCreateAssetDialog() {
+    g_create_kind_names |> push("Scene")
+    g_create_kind_names |> push("Prefab")
+    g_create_kind_names |> push("Heightmap")
+    g_create_size_names |> push("256 x 256")
+    g_create_size_names |> push("512 x 512")
+    g_create_size_names |> push("1024 x 1024")
+    g_create_size_names |> push("2048 x 2048")
+    g_create_size_combo.value = 2
+}
+
+def private InitInputTextValue(var state : InputTextState; value : string) {
+    state.value = value
+    let len = length(value)
+    state.capacity = max(256, len + 1)
+    resize(state.buffer, state.capacity)
+    for (j in range(len)) {
+        state.buffer[j] = uint8(character_at(value, j))
+    }
+    state.buffer[len] = 0u8
+}
+
+def private CreateKindFromIndex(index : int) : AssetKind {
+    if (index == 1) {
+        return AssetKind.Prefab
+    } elif (index == 2) {
+        return AssetKind.Heightmap
+    }
+    return AssetKind.Scene
+}
+
+def private CreateKindIndex(kind : AssetKind) : int {
+    if (kind == AssetKind.Prefab) {
+        return 1
+    } elif (kind == AssetKind.Heightmap) {
+        return 2
+    }
+    return 0
+}
+
+def private CreateKindDefault() : AssetKind {
+    if (current_domain == StorageDomain.Content) {
+        return AssetKind.Scene
+    }
+    if (current_domain == StorageDomain.Game) {
+        return AssetKind.Heightmap
+    }
+    return AssetKind.Scene
+}
+
+def private CreateAssetFolder(kind : AssetKind) : string {
+    if (kind == AssetKind.Scene || kind == AssetKind.Prefab) {
+        if (current_domain == StorageDomain.Content) {
+            assume folders = get_folders(current_domain)
+            if (current_folder_idx >= 0 && current_folder_idx < length(folders)) {
+                return folders[current_folder_idx].path
+            }
+        }
+    } else {
+        if (current_domain == StorageDomain.Game) {
+            assume folders = get_folders(current_domain)
+            if (current_folder_idx >= 0 && current_folder_idx < length(folders)) {
+                return folders[current_folder_idx].path
+            }
+        }
+    }
+    return AssetAuthoring::AssetKindRoot(kind)
+}
+
+def private CreateHeightmapSize(index : int) : uint {
+    if (index <= 0) {
+        return 256u
+    } elif (index == 1) {
+        return 512u
+    } elif (index == 2) {
+        return 1024u
+    }
+    return 2048u
+}
+
+def private OpenCreateAssetDialog() {
+    g_create_kind = CreateKindDefault()
+    g_create_kind_combo.value = CreateKindIndex(g_create_kind)
+    g_create_name_text = ""
+    InitInputTextValue(g_create_name, "")
+    g_create_status = ""
+    open_popup(g_create_popup)
+}
+
+def private CreateAssetFromDialog() {
+    let kind = CreateKindFromIndex(g_create_kind_combo.value)
+    let name = AssetAuthoring::CleanAssetName(g_create_name_text, kind)
+    let problem = AssetAuthoring::AssetNameProblem(name)
+    if (!empty(problem)) {
+        g_create_status = problem
+        return
+    }
+
+    let folder = CreateAssetFolder(kind)
+    let path = AssetAuthoring::NewAssetPath(kind, folder, name)
+    if (fio::stat(path).is_valid) {
+        g_create_status = "file '{path}' already exists"
+        return
+    }
+
+    var id = 0ul
+    if (kind == AssetKind.Scene) {
+        id = AssetAuthoring::CreateScene(path, name)
+    } elif (kind == AssetKind.Prefab) {
+        id = AssetAuthoring::CreatePrefab(path, name)
+    } else {
+        let size = CreateHeightmapSize(g_create_size_combo.value)
+        id = AssetAuthoring::CreateHeightmap(path, size, size)
+    }
+    if (id == 0ul) {
+        g_create_status = "creation failed: see the Log"
+        return
+    }
+
+    close_current_popup(g_create_popup)
+    // The creation already inserted the node; the rescan is only a fallback for an exotic
+    // failure of the direct insert (for example a not-yet-built tree).
+    if (!SelectAssetPath(path)) {
+        RefreshAssetTrees()
+        SelectAssetPath(path)
+    }
+}
+
+def private DrawCreateAssetDialog() {
+    popup_modal(g_create_popup, (text = "Create Asset", closable = true, flags = ImGuiWindowFlags.None)) {
+        combo(g_create_kind_combo, (text = "Type", items = g_create_kind_names))
+        g_create_kind = CreateKindFromIndex(g_create_kind_combo.value)
+        input_text(g_create_name, (text = "Name", flags = ImGuiInputTextFlags.None))
+        g_create_name_text = g_create_name.value
+        let name = AssetAuthoring::CleanAssetName(g_create_name_text, g_create_kind)
+        let folder = CreateAssetFolder(g_create_kind)
+        if (g_create_kind == AssetKind.Heightmap) {
+            combo(g_create_size_combo, (text = "Resolution", items = g_create_size_names))
+            text("file: {folder}/{name}.png")
+            text("Created flat at mid-height; sculpt it with the Terrain tool.")
+        } else {
+            text("file: {folder}/{name}{AssetAuthoring::AssetKindExtension(g_create_kind)}")
+        }
+        separator()
+        with_disabled(empty(name)) {
+            if (button(NEW_ASSET_OK, (text = "Create"))) {
+                CreateAssetFromDialog()
+            }
+        }
+        same_line()
+        if (button(NEW_ASSET_CANCEL, (text = "Cancel"))) {
+            close_current_popup(g_create_popup)
+        }
+        if (!empty(g_create_status)) {
+            text("{g_create_status}")
+        }
+    }
+}
 
 // Payload перетаскивания. Поля и порядок совпадают с AssetItem: на принимающей стороне
 // (SceneViewPort) буфер читается как AssetItem, поэтому layout менять нельзя.
@@ -195,6 +370,7 @@ def public DrawAssetBrowser() {
                 columns_close()
             }
             }
+            DrawCreateAssetDialog()
         }
     }
 }
@@ -241,6 +417,10 @@ def private DrawRootSelector() {
     DrawDomainButton(StorageDomain.EngineShaders, "Engine Shaders")
     same_line()
     DrawDomainButton(StorageDomain.Editor, "Editor")
+    same_line()
+    if (button(BT_CREATE_ASSET, (text = "Create"))) {
+        OpenCreateAssetDialog()
+    }
 
     // Полная пересборка деревьев: пока нет файлового вотчера, новые файлы видны только так.
     if (button(BT_REFRESH_TREE, (text = "Refresh"))) {

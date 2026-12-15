@@ -14,12 +14,13 @@ require daslib/async_boost
 require tryengine/core/AsyncTaskManager
 require tryengine/ecs/Ecs
 require tryengine/core/Log
+require tryengine/content/Content
 require tryengine/world/Prefab
 require tryengine/core/Profiling
 require tryengine/ecs/Types
 
 require tryeditor/core/EditorActions
-require tryeditor/core/FileSystemUtils
+require tryeditor/core/AssetAuthoring
 require tryeditor/panels/scene/Hierarchy
 
 var private g_save_selection_eid : EntityId = INVALID_ENTITY_ID
@@ -47,8 +48,10 @@ def private SanitizePrefabName(name : string) : string {
 def private SaveSelectionAsync(eid : EntityId; path : string) : void {
     let saved : bool <- await(Prefab::SavePrefabFromEntity(eid, path))
     if (saved) {
-        // A new file becomes visible in the Asset Browser only after the trees rescan.
-        RefreshAssetTrees()
+        // The prefab already registered its path; the editor inserts its tree node now, so a
+        // new file is visible without a full rescan.
+        let canonical = Content::ResolvePath(DocumentKind.Prefab, path)
+        AssetAuthoring::RegisterCreatedAsset(canonical)
         LogInfo("prefab saved to '{path}'")
     } else {
         LogError("failed to save prefab to '{path}'")

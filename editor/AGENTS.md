@@ -110,7 +110,8 @@
   `GameShaders` и `EngineShaders`, `GetShaderRequiredAttributes` отсекает шейдеры не для
   меша (`0xFFFFFFFE`), а подпись строки показывает требования к мешу. Материал пишется в
   `game/data/materials/<имя>.mat` со всеми полями схемы шейдера (значения по умолчанию),
-  после чего `RefreshAssetTrees`/`SelectAssetPath` показывают его в браузере.
+  после чего `AssetAuthoring::RegisterCreatedAsset` сразу даёт ему uid и узел дерева, а
+  `SelectAssetPath` показывает его в браузере.
 - `IsImportedAsset(id)` отличает артефакт импортёра от авторитетного файла:
   импортированный показывается read-only, не пишется и не назначается другой сущности
   (для переиспользования его сохраняют копией в `data/`).
@@ -356,9 +357,17 @@
   в кеше держит только индексы узлов, поэтому кеш не может пережить свои строки.
 - Файлового вотчера ещё нет (`FileWatcher` — заглушка): новые файлы появляются в деревьях
   только после `rebuild_asset_trees()` (кнопка Refresh в Asset Browser, обёртка
-  `RefreshAssetTrees()`), которая заново сканирует все семь доменов. `int(StorageDomain)`
-  используется как индекс в скриптовых таблицах, поэтому новые домены добавляются только в
-  конец перечисления.
+  `RefreshAssetTrees()`), которая заново сканирует все семь доменов. Исключение — то, что
+  создаёт сам редактор: `AssetPipeline::RegisterCreatedAsset` сразу заводит `.uid` (или
+  берёт guid из `.meta`), регистрирует путь и вставляет узел в дерево под тем же мьютексом,
+  что и фоновый импорт. `AssetAuthoring.das` — сценарная обёртка над этим механизмом:
+  **Create** в Asset Browser создаёт пустые `.scene`/`.prefab`, а heightmap — как PNG с
+  `.meta` `TextureImporter` (r16, без мипов, clamp) и ставит импорт в очередь; guid виден
+  сразу, артефакт — когда фоновая задача его доварит. Тем же путём после Save регистрируются
+  сцена, префаб и материал (`New...` в панели Material), поэтому ждать Refresh им не нужно.
+  Текст шаблонов сцены/префаба держит `tools/tests/asset_authoring.das`.
+  `int(StorageDomain)` используется как индекс в скриптовых таблицах, поэтому новые домены
+  добавляются только в конец перечисления.
 
 ## Панели ImGui (daslang)
 
@@ -1038,3 +1047,27 @@
   `GltfImporter.cpp`. Меняешь шаблон — поднимай обе константы и `GltfImporter::GetVersion()`
   (сейчас 14), иначе drag&drop модели в вьюпорт читает пустой план; `tools/tests/prefab_version.das`
   держит версию, `tools/agent/gltf-probe.sh` — импорт без GUI.
+
+## Редакторский слой террейна
+
+- Рантайм (`tryengine/world/Terrain`, `Terrain.das`) знает только heightmap-ресурс, чанки и
+  LOD. Редакторские операции живут отдельным слоем: `editor/terrain/` (target
+  `editor_terrain`, native-модуль `TryTerrainEditor` в `modules/tryTerrainEditor/`), а
+  панель и вьюпорт-инструмент — `editor/daslang/panels/scene/TerrainTool.das`. Модуль
+  зарегистрирован только в `EditorScriptSetup`, система `TerrainEditing` — только в
+  `EditorApp`; `game_client` слой не линкует.
+- Heightmap остаётся обычным ресурсом `Heightmap` (R16/R32): слой меняет `heights` на месте
+  и поднимает `revision`, поэтому построитель чанков получает новый ключ процедурного меша.
+  Кисть (`TerrainBrush`: Raise/Lower/Smooth/Flatten), запись штриха, 16-битный PNG и CPU
+  raycast — C++; UI зовёт биндинги `TerrainEdit*`. После касания
+  `Terrain::InvalidateArea` помечает только пересечённые чанки.
+- Штрих — одна операция истории `UndoRedo` (`KindHeightmap`): слой хранит только
+  затронутые тексели и их значения до/после, а `UndoRedo` носит текстовую запись и зовёт
+  хук, который регистрирует `TerrainToolStart`. Восстановление помечает все чанки этого
+  heightmap через `Terrain::InvalidateHeightmap`.
+- Save кодирует исходник 16-битным PNG (`lodepng`) и только потом зовёт
+  `RequestReimport`; `TerrainEditMarkSaved` снимает dirty по смене
+  `AssetReimportGeneration`. Не-`.png` исходник, ошибка записи или незапрошенный реимпорт
+  оставляют dirty. Пока реимпорт идёт, кисть не принимает новые касания.
+- Проверки: `tools/tests/terrain_undo.das` (история и хук),
+  `tools/agent/terrain-edit-probe.sh` (кисть, запись штриха, PNG, raycast).

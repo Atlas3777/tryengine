@@ -593,6 +593,10 @@ def private SetToolActive(value : bool) {
     }
 }
 
+//! True while the placement tool owns the viewport click. The terrain tool stops itself when
+//! ProBuilder is armed, because both drive `SetPlacementActive` and only one tool may win.
+def public IsProBuilderActive() : bool => pb_tool_active
+
 //! Disarms the tool without touching anything else. `EditorUpdate` calls it as Play starts:
 //! level authoring belongs to Edit mode, and a placement inside Play would be undone by the
 //! Play snapshot restore anyway.

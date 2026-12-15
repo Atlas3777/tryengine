@@ -15,6 +15,7 @@
 #include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/PresentPass.hpp"
+#include "engine/graphics/ProceduralMesh.hpp"
 #include "engine/graphics/RayTracePass.hpp"
 #include "engine/graphics/RenderFeatures.hpp"
 #include "engine/graphics/RenderSettings.hpp"
@@ -177,6 +178,10 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
     VkCommandBuffer cmd = frame_sync_.GetCurrentFrame().command_buffer;
 
     rg_.BeginFrame(frame_index);
+    // Generated geometry staged during this update joins the frame command buffer before the
+    // graph, so its copies and BLAS builds do not each submit and wait on their own.
+    if (auto* procedural = engine.TryGet<tryengine::graphics::ProceduralMeshCache>())
+        procedural->RecordPendingUploads(cmd);
 
     ImportSwapchain(image_index);
 

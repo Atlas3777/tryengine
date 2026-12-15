@@ -39,7 +39,9 @@ require tryengine/ui/Ui
 require bench/BenchConfig
 require bench/BenchSnow
 require bench/BenchSpline
+require bench/BenchTerrain
 require bench/BenchWorld
+require tryengine/world/Terrain
 
 let private kGroundHalf : float = 60.0
 //! The pool: walls high enough to hold a first layer or two, so the pile spills over the rim
@@ -73,7 +75,10 @@ var private g_look_target : float3 = kTarget
 def GameStart() {
     g_config = BenchConfig::Parse()
     LogInfo(LogCategory.Script, "benchmark {BenchConfig::Describe(g_config)}")
-    if (g_config.snow) {
+    if (g_config.terrain) {
+        // The terrain camera ring is high above the 200 m square so the whole surface is in view.
+        g_path <- BenchTerrain::CameraPath(g_config.terrain_height_scale)
+    } elif (g_config.snow) {
         // The snow look-dev camera follows the valley at a few metres of clearance; the basin
         // path would cut through the heights. The start is in the south-west, so the low sun
         // lights the snow from behind the viewer instead of flaring straight into the lens.
@@ -84,15 +89,21 @@ def GameStart() {
 }
 
 def private BuildScene() {
-    BenchWorld::BuildGround(kGroundHalf)
-    // The basin fills itself while the run goes; lights and the sun are knobs on top of it, so a
-    // run differs from another only by what the command line asked for.
-    BenchWorld::BuildBasin(float3(0.0, 0.0, 0.0), g_config.basin, kBasinHeight)
+    if (g_config.terrain) {
+        BenchTerrain::Build(float2(g_config.terrain_size, g_config.terrain_size), g_config.terrain_height_scale,
+                            g_config.terrain_height_offset, g_config.terrain_chunk, uint(g_config.terrain_cells),
+                            uint(g_config.terrain_lods), g_config.terrain_near, g_config.terrain_skirt)
+    } else {
+        BenchWorld::BuildGround(kGroundHalf)
+        // The basin fills itself while the run goes; lights and the sun are knobs on top of it, so a
+        // run differs from another only by what the command line asked for.
+        BenchWorld::BuildBasin(float3(0.0, 0.0, 0.0), g_config.basin, kBasinHeight)
+        BenchWorld::BuildPointLights(float3(0.0, 0.0, 0.0), g_config.lights)
+    }
     if (g_config.sun) {
         BenchWorld::BuildSun(g_config.shadows, g_config.sun_time)
     }
     BenchWorld::BuildSky(g_config.aurora, g_config.overcast, g_config.clouds)
-    BenchWorld::BuildPointLights(float3(0.0, 0.0, 0.0), g_config.lights)
     BenchWorld::BuildSettings(g_config.exposure, g_config.ssao, g_config.csm, g_config.bloom,
                               g_config.bloom_intensity, g_config.bloom_threshold)
 
@@ -179,7 +190,7 @@ def private SkyLookOffset(camera : string) : float3 {
 //! One simulation step: spawn what is due at this scene time, then advance the world. The spawn
 //! ordinal is the body count, so step N drops exactly the same bodies everywhere.
 def private DoStep() {
-    let remaining = g_config.snow ? 0 : max(0, g_config.bodies - BenchWorld::PoolCount())
+    let remaining = (g_config.snow || g_config.terrain) ? 0 : max(0, g_config.bodies - BenchWorld::PoolCount())
     for (i in range(min(g_config.spawn, remaining))) {
         BenchWorld::SpawnPoolBody(BenchWorld::PoolCount(), g_config.basin, kDropHeight)
     }
@@ -213,6 +224,11 @@ def GameUpdate() {
             warmed = g_frame >= g_config.warmup
         } else {
             warmed = float(now - g_ready_at) >= g_config.warmup_s
+        }
+        if (g_config.terrain && !Terrain::IsSettled()) {
+            // Wait for the complete chunk set: the per-frame build budget would otherwise let
+            // the capture start while distant chunks are still being generated.
+            warmed = false
         }
         if (warmed) {
             ProfileStartCapture(uint64(g_config.capture_mb) * 1024ul * 1024ul)
@@ -275,6 +291,9 @@ def GameUpdate() {
     let position = CameraAt(cam_step)
     BenchWorld::MoveCamera(g_camera, position, BenchSpline::LookRotation(position, g_look_target))
     UpdateWorldTransformsFor(g_camera)
+    if (g_config.terrain) {
+        Terrain::Update(false)
+    }
     g_frame += 1
     if (g_capturing) {
         g_measured += 1

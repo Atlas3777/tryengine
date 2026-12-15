@@ -13,19 +13,20 @@ module Terrain shared public
 //! halve the grid each step. Nothing is streamed from disk: the whole heightmap stays resident
 //! and only the chunk meshes are regenerated when the LOD changes.
 //!
-//! The editor's terrain brushes are deliberately not here yet. Their format (chunk grid, LOD
-//! steps, heightmap scale) is what this module freezes first.
+//! The editor's terrain brushes live in a separate editor-only layer (the `tryTerrainEditor`
+//! module and `TerrainTool.das`): this module stays runtime and only offers
+//! `InvalidateArea`/`InvalidateHeightmap` so the editor can ask for the touched chunks.
 
 require math
 require daslib/math_boost
 require daslib/linq
 require tryengine/core/Log
+require tryengine/core/Profiling
 require tryengine/ecs/Ecs
 require tryengine/ecs/EcsMacros
 require tryengine/ecs/EcsIO
 require tryengine/ecs/Types
 require tryengine/render/Model
-require tryengine/render/Procedural
 require tryResources
 
 [Component]
@@ -72,20 +73,29 @@ struct private TerrainChunk {
     cx : int
     cy : int
     lod : int
+    //! LOD the camera asked for at the last focus update; kept per chunk so a frame without
+    //! camera movement does not recompute the whole grid.
+    desired : int = -1
     mesh : TryMesh?
     failed : bool = false
+    //! The heightmap samples under this chunk changed. The old mesh stays drawable until the
+    //! rebuilt one replaces it, so a brush dab never punches a hole in the terrain.
+    dirty : bool = false
 }
 
 struct private TerrainState {
     eid : EntityId
     origin : float2 = float2(0.0f, 0.0f)
+    size : float2 = float2(200.0f, 200.0f)
+    chunk_size : float = 10.0f
     heightmap_guid : uint64 = 0ul
     material_guid : uint64 = 0ul
     heightmap : TryHeightmap?
     material : TryMat?
     config_key : uint64 = 0ul
-    focus : float2 = float2(0.0f, 0.0f)
+    focus : float3 = float3(0.0f, 0.0f, 0.0f)
     focus_valid : bool = false
+    desired_valid : bool = false
     ready : bool = false
     requested_heightmap : bool = false
     requested_material : bool = false
@@ -144,140 +154,25 @@ def private HeightAt(heightmap : TryHeightmap?; t : Terrain; x, y : float) : flo
     return HeightmapSample(heightmap, u, v) * t.height_scale + t.height_offset
 }
 
-def private HeightSample(heightmap : TryHeightmap?; t : Terrain; x, y : float) : float3 {
-    // x=height, y=dh/du, z=dh/dv in normalized height units; the caller turns the slope into
-    // metres. One call per vertex keeps the chunk builder cheap enough for detailed near LODs.
-    let u = (x + t.size.x * 0.5f) / max(t.size.x, 0.0001f)
-    let v = (y + t.size.y * 0.5f) / max(t.size.y, 0.0001f)
-    return HeightmapHeightSlope(heightmap, u, v)
-}
-
-def private Cross(a, b : float3) : float3 {
-    return float3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
-}
-
-def private Dot(a, b : float3) : float {
-    return a.x * b.x + a.y * b.y + a.z * b.z
-}
-
-def private PushVertex(var m : MeshData; position, normal : float3; uv : float2) : uint {
-    let index = uint(length(m.positions))
-    m.positions |> push(position)
-    m.normals |> push(normal)
-    m.uvs |> push(uv)
-    return index
-}
-
-def private AddTriangle(var m : MeshData; a, b, c : uint) {
-    m.indices |> push(a)
-    m.indices |> push(b)
-    m.indices |> push(c)
-}
-
-//! A vertical wall hanging from one edge of the chunk. `a`/`b` are the upper vertices, `la`/`lb`
-//! their copies `skirt` metres lower; the winding is chosen by the requested outward normal so
-//! all four edges face out of the chunk.
-def private AddSkirtQuad(var m : MeshData; a, b, la, lb : uint; outward : float3) {
-    let pa = m.positions[a]
-    let pb = m.positions[b]
-    let normal = Cross(pb - pa, m.positions[lb] - pa)
-    if (Dot(normal, outward) >= 0.0f) {
-        AddTriangle(m, a, b, lb)
-        AddTriangle(m, a, lb, la)
-    } else {
-        AddTriangle(m, a, lb, b)
-        AddTriangle(m, a, la, lb)
-    }
-}
-
-def private AddSkirt(var m : MeshData; a, b : uint; outward : float3; skirt : float) {
-    let pa = m.positions[a]
-    let pb = m.positions[b]
-    let la = PushVertex(m, float3(pa.x, pa.y, pa.z - skirt), outward, m.uvs[a])
-    let lb = PushVertex(m, float3(pb.x, pb.y, pb.z - skirt), outward, m.uvs[b])
-    AddSkirtQuad(m, a, b, la, lb, outward)
-}
-
-def private BuildChunkMesh(heightmap : TryHeightmap?; t : Terrain; origin : float2; cx, cy, lod : int;
-                           key : uint64) : TryMesh? {
-    let cells = max(1, int(t.chunk_cells >> uint(lod)))
-    let stride = cells + 1
+//! Distance from the camera to the chunk box; a camera outside the terrain measures to the
+//! nearest edge, not to the chunk centre. The vertical axis takes part: an editor camera high
+//! above the map must not keep the chunks below it at the near LOD just because their XY
+//! rectangle is small — that was hundreds of thousands of near-detail triangles at 100 m up.
+def private DistanceToChunk(fx, fy, fz : float; t : Terrain; cx, cy : int) : float {
     let x0 = -t.size.x * 0.5f + float(cx) * t.chunk_size
     let y0 = -t.size.y * 0.5f + float(cy) * t.chunk_size
     let x1 = min(x0 + t.chunk_size, t.size.x * 0.5f)
     let y1 = min(y0 + t.chunk_size, t.size.y * 0.5f)
-    if (x1 <= x0 || y1 <= y0) {
-        return null
-    }
-
-    var m <- MeshData()
-    let vertex_count = stride * stride
-    m.positions |> reserve(vertex_count + 8 * stride)
-    m.normals |> reserve(vertex_count + 8 * stride)
-    m.uvs |> reserve(vertex_count + 8 * stride)
-    m.indices |> reserve(cells * cells * 6 + cells * 6 * 4)
-
-    for (j in range(stride)) {
-        let fy = float(j) / float(cells)
-        let y = y0 + (y1 - y0) * fy
-        for (i in range(stride)) {
-            let fx = float(i) / float(cells)
-            let x = x0 + (x1 - x0) * fx
-            let sample = HeightSample(heightmap, t, x, y)
-            let z = sample.x * t.height_scale + t.height_offset
-            let normal = normalize(float3(-sample.y * t.height_scale / max(t.size.x, 0.0001f),
-                                          -sample.z * t.height_scale / max(t.size.y, 0.0001f), 1.0f))
-            PushVertex(m, float3(origin.x + x, origin.y + y, z), normal,
-                       float2((x + t.size.x * 0.5f) / t.size.x, (y + t.size.y * 0.5f) / t.size.y))
-        }
-    }
-
-    // The front face is counter-clockwise seen from above, like the procedural strips and the
-    // bench valley: (a, b, d) and (a, d, c) both point along +z.
-    for (j in range(cells)) {
-        for (i in range(cells)) {
-            let a = uint(j * stride + i)
-            let b = a + 1u
-            let c = a + uint(stride)
-            let d = c + 1u
-            AddTriangle(m, a, b, d)
-            AddTriangle(m, a, d, c)
-        }
-    }
-
-    if (t.skirt > 0.0f) {
-        for (i in range(cells)) {
-            // y-min edge faces -y; y-max edge faces +y.
-            AddSkirt(m, uint(i), uint(i + 1), float3(0.0f, -1.0f, 0.0f), t.skirt)
-            let top = uint(cells * stride + i)
-            AddSkirt(m, top, top + 1u, float3(0.0f, 1.0f, 0.0f), t.skirt)
-        }
-        for (j in range(cells)) {
-            // x-min edge faces -x; x-max edge faces +x.
-            let left = uint(j * stride)
-            AddSkirt(m, left, left + uint(stride), float3(-1.0f, 0.0f, 0.0f), t.skirt)
-            let right = uint(j * stride + cells)
-            AddSkirt(m, right, right + uint(stride), float3(1.0f, 0.0f, 0.0f), t.skirt)
-        }
-    }
-
-    return CreateProceduralMesh(key, m.positions, m.normals, m.uvs, m.indices)
-}
-
-//! Horizontal distance from the camera to the chunk rectangle; a camera outside the terrain
-//! measures to the nearest edge, not to the chunk centre.
-def private DistanceToChunk(fx, fy : float; t : Terrain; cx, cy : int) : float {
-    let x0 = -t.size.x * 0.5f + float(cx) * t.chunk_size
-    let y0 = -t.size.y * 0.5f + float(cy) * t.chunk_size
-    let x1 = min(x0 + t.chunk_size, t.size.x * 0.5f)
-    let y1 = min(y0 + t.chunk_size, t.size.y * 0.5f)
+    let z0 = min(t.height_offset, t.height_offset + t.height_scale)
+    let z1 = max(t.height_offset, t.height_offset + t.height_scale)
     let dx = fx < x0 ? x0 - fx : (fx > x1 ? fx - x1 : 0.0f)
     let dy = fy < y0 ? y0 - fy : (fy > y1 ? fy - y1 : 0.0f)
-    return sqrt(dx * dx + dy * dy)
+    let dz = fz < z0 ? z0 - fz : (fz > z1 ? fz - z1 : 0.0f)
+    return sqrt(dx * dx + dy * dy + dz * dz)
 }
 
-def private DesiredLod(fx, fy : float; t : Terrain; cx, cy : int) : int {
-    let distance = DistanceToChunk(fx, fy, t, cx, cy)
+def private DesiredLod(fx, fy, fz : float; t : Terrain; cx, cy : int) : int {
+    let distance = DistanceToChunk(fx, fy, fz, t, cx, cy)
     var lod = 0
     var limit = max(t.near_distance, 0.001f)
     let last = int(max(1u, t.lod_count)) - 1
@@ -323,6 +218,8 @@ def private SyncTerrain(var state : TerrainState&; t : Terrain; origin : float2;
         rebuild = true
     }
     state.origin = origin
+    state.size = t.size
+    state.chunk_size = t.chunk_size
 
     var heightmap = GetHeightmapPointer(t.heightmap)
     if (heightmap == null) {
@@ -384,6 +281,7 @@ def private SyncTerrain(var state : TerrainState&; t : Terrain; origin : float2;
         }
         state.ready = true
         state.focus_valid = false
+        state.desired_valid = false
     }
 
     if (!state.ready) {
@@ -391,21 +289,22 @@ def private SyncTerrain(var state : TerrainState&; t : Terrain; origin : float2;
     }
 
     if (have_focus) {
-        let local_focus = float2(focus.x - origin.x, focus.y - origin.y)
+        let local_focus = float3(focus.x - origin.x, focus.y - origin.y, focus.z)
         if (!state.focus_valid || length(local_focus - state.focus) > 0.25f) {
             state.focus = local_focus
             state.focus_valid = true
+            state.desired_valid = false
         }
     }
     if (!state.focus_valid) {
         return
     }
-
-    var desired : array<int>
-    desired.resize(length(state.chunks))
-    for (i in range(length(state.chunks))) {
-        let chunk = state.chunks[i]
-        desired[i] = DesiredLod(state.focus.x, state.focus.y, t, chunk.cx, chunk.cy)
+    if (!state.desired_valid) {
+        for (i in range(length(state.chunks))) {
+            let chunk = state.chunks[i]
+            state.chunks[i].desired = DesiredLod(state.focus.x, state.focus.y, state.focus.z, t, chunk.cx, chunk.cy)
+        }
+        state.desired_valid = true
     }
 
     var builds = 0
@@ -416,14 +315,22 @@ def private SyncTerrain(var state : TerrainState&; t : Terrain; origin : float2;
                 return
             }
             var chunk = state.chunks[i]
-            if (chunk.failed || desired[i] != target || (chunk.lod == target && chunk.mesh != null)) {
+            if (chunk.failed || chunk.desired != target) {
+                continue
+            }
+            if (!chunk.dirty && chunk.lod == target && chunk.mesh != null) {
                 continue
             }
             let key = MeshKey(t, origin, chunk.cx, chunk.cy, target, HeightmapRevision(state.heightmap))
-            var mesh = BuildChunkMesh(state.heightmap, t, origin, chunk.cx, chunk.cy, target, key)
-            chunk.lod = target
-            chunk.mesh = mesh
+            var mesh = CreateTerrainChunkMesh(state.heightmap, key, origin.x, origin.y, t.size.x, t.size.y,
+                                              t.height_scale, t.height_offset, t.chunk_size, t.chunk_cells, chunk.cx,
+                                              chunk.cy, target, t.skirt)
+            chunk.dirty = false
             chunk.failed = mesh == null
+            if (mesh != null || chunk.mesh == null) {
+                chunk.lod = target
+                chunk.mesh = mesh
+            }
             state.chunks[i] = chunk
             builds++
         }
@@ -433,6 +340,7 @@ def private SyncTerrain(var state : TerrainState&; t : Terrain; origin : float2;
 //! Updates every terrain for the active camera and regenerates only the chunks whose LOD moved.
 //! Call after the transform pass and before rendering. `editor_camera` selects the editor
 //! camera in Edit mode; the game (and Play) pass false and skip the editor camera.
+[profile(name = "Terrain.Update")]
 def public Update(editor_camera : bool) {
     var focus = float3(0.0f, 0.0f, 0.0f)
     var have_focus = false
@@ -451,9 +359,9 @@ def public Update(editor_camera : bool) {
         }
     }
 
-    var eids : array<EntityId>
-    var terrains : array<Terrain>
-    var origins : array<float2>
+    var inscope eids : array<EntityId>
+    var inscope terrains : array<Terrain>
+    var inscope origins : array<float2>
     query() $(eid : EntityId; terrain : Terrain) {
         var world := WorldTransform()
         EcsTryGet(eid, type<WorldTransform>, world)
@@ -500,9 +408,27 @@ def public Update(editor_camera : bool) {
     }
 }
 
+//! True once every terrain has its resources and every chunk has a mesh (or failed to build).
+//! The benchmark waits for this before it opens its capture window, so the measured frames
+//! draw the complete terrain rather than the part the per-frame build budget happened to finish.
+def public IsSettled() : bool {
+    for (state in g_states) {
+        if (!state.ready) {
+            return false
+        }
+        for (chunk in state.chunks) {
+            if (chunk.mesh == null && !chunk.failed) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
 //! Pushes the ready chunk meshes of every terrain into the frame's draw list. Called by
 //! `Render.get_render_obj` after the entity query; the opaque pass and the TLAS use that same
 //! list, so terrain casts raster and ray-traced shadows without a second code path.
+[profile(name = "Terrain.AppendDraws")]
 def public AppendDraws(var out : array<TerrainDraw>) {
     for (state in g_states) {
         if (!state.ready || state.material == null) {
@@ -515,6 +441,57 @@ def public AppendDraws(var out : array<TerrainDraw>) {
             }
             out |> push(TerrainDraw(mesh = chunk.mesh, material = state.material, entity_id = entity_id))
         }
+    }
+}
+
+//! Marks the chunk meshes whose rectangles overlap a world-space box for rebuilding. The
+//! editor's brush changes the CPU heights in place and bumps the heightmap revision;
+//! invalidating only the touched chunks keeps a stroke from rebuilding the whole terrain every
+//! frame. The old mesh stays in the chunk until its replacement is ready.
+def private InvalidateChunkRect(var state : TerrainState&; min_x, min_y, max_x, max_y : float) {
+    for (i in range(length(state.chunks))) {
+        let chunk = state.chunks[i]
+        let x0 = -state.size.x * 0.5f + float(chunk.cx) * state.chunk_size
+        let y0 = -state.size.y * 0.5f + float(chunk.cy) * state.chunk_size
+        let x1 = min(x0 + state.chunk_size, state.size.x * 0.5f)
+        let y1 = min(y0 + state.chunk_size, state.size.y * 0.5f)
+        if (x1 < min_x || x0 > max_x || y1 < min_y || y0 > max_y) {
+            continue
+        }
+        // The previous mesh stays drawable: the rebuild replaces it, so a dab never hides the
+        // chunk for a frame or two while the new geometry is generated and uploaded.
+        state.chunks[i].dirty = true
+        state.chunks[i].failed = false
+    }
+}
+
+//! Marks the chunks under a world-space rectangle for rebuilding on the next update. Called by
+//! the editor after a brush dab; the revision bump in the heightmap is what gives the rebuilt
+//! chunks a fresh mesh key.
+def public InvalidateArea(x0, y0, x1, y1 : float) {
+    let world_min_x = min(x0, x1)
+    let world_min_y = min(y0, y1)
+    let world_max_x = max(x0, x1)
+    let world_max_y = max(y0, y1)
+    for (si in range(length(g_states))) {
+        if (!g_states[si].ready) {
+            continue
+        }
+        InvalidateChunkRect(g_states[si], world_min_x - g_states[si].origin.x,
+                            world_min_y - g_states[si].origin.y, world_max_x - g_states[si].origin.x,
+                            world_max_y - g_states[si].origin.y)
+    }
+}
+
+//! Marks every chunk of the terrains using this heightmap for rebuilding. Undo/redo applies a
+//! whole stroke record without a brush rectangle, so the affected chunks are not known there.
+def public InvalidateHeightmap(heightmap_guid : uint64) {
+    for (si in range(length(g_states))) {
+        if (!g_states[si].ready || g_states[si].heightmap_guid != heightmap_guid) {
+            continue
+        }
+        InvalidateChunkRect(g_states[si], -g_states[si].size.x * 0.5f, -g_states[si].size.y * 0.5f,
+                            g_states[si].size.x * 0.5f, g_states[si].size.y * 0.5f)
     }
 }
 

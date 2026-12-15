@@ -405,12 +405,16 @@ def public SaveSceneAsync(path : string) : void {
         if (!written) {
             LogError(LogCategory.FileSystem, "failed to write scene to '{target}'")
         } else {
-            let id = Assets::IdOf(target)
-            if (id != 0ul) {
+            // A new scene must have its uid the moment its file exists: the editor registers
+            // the path on save, exactly like a prefab does, and the sidecar is written here.
+            let id = Assets::RegisterPath(target)
+            if (id == 0ul) {
+                LogError("scene '{target}' was written but is not registered")
+            } else {
                 AssetCache::Invalidate(g_values, id)
+                g_last_save_ok = true
+                LogInfo("scene saved to '{target}'")
             }
-            g_last_save_ok = true
-            LogInfo("scene saved to '{target}'")
         }
     }
 }

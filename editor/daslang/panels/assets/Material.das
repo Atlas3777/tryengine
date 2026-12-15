@@ -21,6 +21,7 @@ require tryeditor/panels/scene/Hierarchy
 require tryeditor/panels/assets/AssetPicker
 require tryeditor/panels/assets/AssetBrowser
 require tryeditor/core/FileSystemUtils
+require tryeditor/core/AssetAuthoring
 require tryeditor/panels/assets/MaterialCompat
 require tryeditor/panels/scene/UndoRedo
 
@@ -1151,10 +1152,13 @@ def private CreateMaterial() {
         create_status = "cannot write {path}"
         return
     }
+    if (AssetAuthoring::RegisterCreatedAsset(path) == 0ul) {
+        create_status = "created {path}, but its asset identity failed"
+        return
+    }
 
-    // There is no file watcher: the new .mat is in the browser only after a rescan. Selecting it
-    // also marks the browser event handled, so the panel does not load the file twice.
-    RefreshAssetTrees()
+    // The new .mat is registered and in the browser now. Selecting it also marks the browser
+    // event handled, so the panel does not load the file twice.
     SelectAssetPath(path)
     let selection = GetSelectedFile()
     if (selection.valid) {

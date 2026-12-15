@@ -16,6 +16,8 @@
 #   tools/bench.sh --overcast 1                  # the weather lid: grey sky, dim sun
 #   tools/bench.sh --clouds 0.3                  # volumetric cloud coverage (0 clear, 1 solid)
 #   tools/bench.sh --snow                        # snow valley look-dev scene instead of the body basin
+#   tools/bench.sh --terrain                     # runtime heightmap terrain instead of the body basin
+#   tools/bench.sh --terrain --sweep terrain_cells=32,64,128   # price the chunk grid
 #   tools/bench.sh --camera-height 2000          # camera at cloud altitude (inside the low deck)
 #   tools/bench.sh --ray-trace                   # the reference tracer instead of the raster path
 #   tools/bench.sh --camera north                 # stand still and look at the northern sky
@@ -96,6 +98,15 @@ size="${TRY_BENCH_SIZE:-1280x720}"
 camera="${TRY_BENCH_CAMERA:-orbit}"
 camera_height=""
 snow=""
+terrain=""
+terrain_size=""
+terrain_height_scale=""
+terrain_height_offset=""
+terrain_chunk=""
+terrain_cells=""
+terrain_lods=""
+terrain_near=""
+terrain_skirt=""
 steps="${TRY_BENCH_STEPS:-1}"
 spawn=""
 bodies=""
@@ -150,6 +161,15 @@ while [[ $# -gt 0 ]]; do
         --overcast) overcast="${2:?}"; shift ;;
         --clouds) clouds="${2:?}"; shift ;;
         --snow) snow=1 ;;
+        --terrain) terrain=1 ;;
+        --terrain-size) terrain_size="${2:?}"; shift ;;
+        --terrain-height-scale) terrain_height_scale="${2:?}"; shift ;;
+        --terrain-height-offset) terrain_height_offset="${2:?}"; shift ;;
+        --terrain-chunk) terrain_chunk="${2:?}"; shift ;;
+        --terrain-cells) terrain_cells="${2:?}"; shift ;;
+        --terrain-lods) terrain_lods="${2:?}"; shift ;;
+        --terrain-near) terrain_near="${2:?}"; shift ;;
+        --terrain-skirt) terrain_skirt="${2:?}"; shift ;;
         --shadows) shadows="${2:?}"; shift ;;
         --upscaler) upscaler="${2:?}"; shift ;;
         --dlss-preset) preset="${2:?}"; shift ;;
@@ -339,6 +359,15 @@ run_once() {
     [[ -n "$overcast" ]] && env_args+=("TRY_BENCH_OVERCAST=$overcast")
     [[ -n "$clouds" ]] && env_args+=("TRY_BENCH_CLOUDS=$clouds")
     [[ -n "$snow" ]] && env_args+=("TRY_BENCH_SNOW=$snow")
+    [[ -n "$terrain" ]] && env_args+=("TRY_BENCH_TERRAIN=$terrain")
+    [[ -n "$terrain_size" ]] && env_args+=("TRY_BENCH_TERRAIN_SIZE=$terrain_size")
+    [[ -n "$terrain_height_scale" ]] && env_args+=("TRY_BENCH_TERRAIN_HEIGHT_SCALE=$terrain_height_scale")
+    [[ -n "$terrain_height_offset" ]] && env_args+=("TRY_BENCH_TERRAIN_HEIGHT_OFFSET=$terrain_height_offset")
+    [[ -n "$terrain_chunk" ]] && env_args+=("TRY_BENCH_TERRAIN_CHUNK=$terrain_chunk")
+    [[ -n "$terrain_cells" ]] && env_args+=("TRY_BENCH_TERRAIN_CELLS=$terrain_cells")
+    [[ -n "$terrain_lods" ]] && env_args+=("TRY_BENCH_TERRAIN_LODS=$terrain_lods")
+    [[ -n "$terrain_near" ]] && env_args+=("TRY_BENCH_TERRAIN_NEAR=$terrain_near")
+    [[ -n "$terrain_skirt" ]] && env_args+=("TRY_BENCH_TERRAIN_SKIRT=$terrain_skirt")
     [[ -n "$camera_height" ]] && env_args+=("TRY_BENCH_CAMERA_HEIGHT=$camera_height")
     [[ -n "$shadows" ]] && env_args+=("TRY_BENCH_SHADOWS=$shadows")
     [[ -n "$ssao" ]] && env_args+=("TRY_SSAO=$ssao")

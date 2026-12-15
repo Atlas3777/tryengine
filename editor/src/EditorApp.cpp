@@ -11,6 +11,7 @@
 #include "editor/ScriptReload.hpp"
 #include "editor/render/EditorRender.hpp"
 #include "editor/shader/ShaderCompilerSystem.hpp"
+#include "editor/terrain/TerrainEditing.hpp"
 #include "engine/async/GlobalExecutors.hpp"
 #include "engine/async/PollHandle.hpp"
 #include "engine/core/Engine.hpp"
@@ -108,6 +109,10 @@ void EditorApp::Init() {
     rm.RegisterType<TextureSampler>(TextureLoader(*vulkan_device_));
     rm.RegisterType<Font>(FontLoader(*vulkan_device_));
     rm.RegisterType<Heightmap>(HeightmapLoader());
+
+    // Редакторский слой террейна: живёт только в редакторе и на карту высот смотрит как на
+    // обычный CPU-ресурс. Игровой хост этот тип и модуль биндингов не регистрирует.
+    engine_->RegisterSystem<tryeditor::terrain::TerrainEditing>(engine_->Get<ResourceManager>());
 
     engine_->RegisterSystem<BuildSystem>(engine_->Get<ResourceManager>(), async_file_manager);
 

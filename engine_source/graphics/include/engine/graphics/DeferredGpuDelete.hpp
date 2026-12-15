@@ -55,6 +55,8 @@ public:
 
     void RetireDescriptorSet(VkDevice device, VkDescriptorPool pool, VkDescriptorSet set);
     void RetireBuffer(VkDevice device, VkBuffer buffer, VkDeviceMemory memory);
+    //! VMA-буфер (staging загрузки, scratch BLAS): освобождается через vmaDestroyBuffer.
+    void RetireMeshBuffer(VmaAllocator allocator, VkBuffer buffer, VmaAllocation allocation);
     //! Картинка пасса (история TAA) освобождается после fence'а слота, как и остальное здесь:
     //! ресайз вьюпорта пересоздаёт её, пока предыдущие кадры ещё читают старую.
     void RetireTexture(VkDevice device, VmaAllocator allocator, VkImage image, VkImageView view,

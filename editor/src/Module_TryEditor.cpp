@@ -60,6 +60,25 @@ void RebuildAssetTrees(das::Context* ctx) {
     try_ctx->editor.GetAssetSourceDatabase().RebuildTrees();
 }
 
+// Файл, который редактор только что записал: uid и узел дерева появляются сразу. Путь
+// repo-relative; для импортируемого файла рядом уже должна лежать его .meta.
+uint64_t RegisterCreatedAsset(const char* path, das::Context* ctx) {
+    if (!ctx || !path || !*path)
+        return 0;
+    auto try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    return try_ctx->editor.GetAssetSourceDatabase().RegisterCreatedAsset(eastl::string_view(path, std::strlen(path)));
+}
+
+// Новый heightmap: ровный 16-битный PNG плюс .meta и импорт. Guid возвращается сразу.
+uint64_t CreateHeightmapAsset(const char* path, uint32_t width, uint32_t height, das::Context* ctx) {
+    if (!ctx || !path || !*path)
+        return 0;
+    auto try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    auto& file_manager = try_ctx->engine.Get<tryengine::resources::AsyncFileManager>();
+    return try_ctx->editor.GetAssetSourceDatabase().CreateHeightmapAsset(eastl::string_view(path, std::strlen(path)),
+                                                                         width, height, file_manager);
+}
+
 // Ключ расширения (8 байт) — тот же, что лежит в узле дерева: скрипт ищет файлы по типу,
 // не трогая строки.
 uint64_t AssetExtKey(const char* name) {
@@ -864,6 +883,12 @@ public:
 
         das::addExtern<DAS_BIND_FUN(RebuildAssetTrees)>(*this, lib, "rebuild_asset_trees",
                                                         das::SideEffects::accessGlobal, "RebuildAssetTrees");
+
+        das::addExtern<DAS_BIND_FUN(RegisterCreatedAsset)>(*this, lib, "register_created_asset",
+                                                           das::SideEffects::accessGlobal, "RegisterCreatedAsset");
+
+        das::addExtern<DAS_BIND_FUN(CreateHeightmapAsset)>(*this, lib, "create_heightmap_asset",
+                                                           das::SideEffects::accessGlobal, "CreateHeightmapAsset");
 
         das::addExtern<DAS_BIND_FUN(AssetExtKey)>(*this, lib, "asset_ext_key", das::SideEffects::none, "AssetExtKey");
 

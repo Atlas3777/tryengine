@@ -3,13 +3,14 @@
 #include "engine/core/Engine.hpp"
 #include "engine/core/Profiler.hpp"
 #include "engine/graphics/BlitPass.hpp"
+#include "engine/graphics/BloomPass.hpp"
 #include "engine/graphics/CloudCompositePass.hpp"
 #include "engine/graphics/CloudPass.hpp"
-#include "engine/graphics/BloomPass.hpp"
 #include "engine/graphics/CsmPass.hpp"
 #include "engine/graphics/DepthPrepass.hpp"
 #include "engine/graphics/OpaquePass.hpp"
 #include "engine/graphics/PresentPass.hpp"
+#include "engine/graphics/ProceduralMesh.hpp"
 #include "engine/graphics/RenderFeatures.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/SkyPass.hpp"
@@ -94,6 +95,10 @@ void GameRender::Render(tryengine::core::Engine& engine, tryengine::graphics::Vu
     VkCommandBuffer cmd = frame_sync_.GetCurrentFrame().command_buffer;
 
     rg_.BeginFrame(frame_index);
+    // Terrain chunks and other generated meshes staged during this update are copied on this
+    // frame's command buffer: one submit, no fence wait, and the TLAS below sees their BLAS.
+    if (auto* procedural = engine.TryGet<tryengine::graphics::ProceduralMeshCache>())
+        procedural->RecordPendingUploads(cmd);
 
     ImportSwapchain(image_index);
 

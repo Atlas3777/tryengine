@@ -13,6 +13,8 @@ tools/bench.sh --quick                       # 3 с, проверить, что 
 tools/bench.sh --lights 10 --shadows false   # без теней, десять источников
 tools/bench.sh --offscreen                   # без композитора: цена кадра, а не окна
 tools/bench.sh --sweep lights=0,10,24        # один прогон на значение ручки
+tools/bench.sh --terrain                     # runtime-террейн из Ebathmap вместо бассейна
+tools/bench.sh --terrain --offscreen --sweep terrain_cells=32,64,128
 ```
 
 Сборку скрипт делает сам (`--no-build` — пропустить); руками —
@@ -77,6 +79,13 @@ exit: 0  wall: 25.8 s
 | `--spawn N` | `TRY_BENCH_SPAWN` | `1` | тел за шаг; `0` — пустой бассейн |
 | `--bodies N` | `TRY_BENCH_BODIES` | `600` | потолок тел |
 | `--basin M` | `TRY_BENCH_BASIN` | `4` | половина стороны бассейна, метры |
+| `--terrain` | `TRY_BENCH_TERRAIN` | `false` | runtime-террейн (`Terrain` + чанки) вместо бассейна; тела не спавнятся |
+| `--terrain-size M` | `TRY_BENCH_TERRAIN_SIZE` | `200` | сторона квадрата террейна, метры |
+| `--terrain-chunk M` | `TRY_BENCH_TERRAIN_CHUNK` | `10` | сторона чанка, метры |
+| `--terrain-cells N` | `TRY_BENCH_TERRAIN_CELLS` | `128` | квадов на сторону чанка в LOD 0 |
+| `--terrain-lods N` | `TRY_BENCH_TERRAIN_LODS` | `6` | число ступеней LOD |
+| `--terrain-near M` | `TRY_BENCH_TERRAIN_NEAR` | `15` | расстояние, на котором действует LOD 0 |
+| `--terrain-skirt M` | `TRY_BENCH_TERRAIN_SKIRT` | `0.5` | глубина юбки между уровнями |
 | `--camera M` | `TRY_BENCH_CAMERA` | `orbit` | `orbit` — камера по спирали, `fixed` — стоит |
 | `--size WxH` | `TRY_BENCH_SIZE` | `1280x720` | разрешение окна и картинки |
 | `--offscreen` | `TRY_BENCH_OFFSCREEN` | `0` | без swapchain: кадр не ждёт композитора |
@@ -90,13 +99,22 @@ exit: 0  wall: 25.8 s
 | `--video out.mp4` | — | — | клип измеренных кадров (сам включает `--offscreen` и фиксированный режим) |
 | `--quick` | — | — | `--seconds 3` |
 
-Три сценария, на которые ручки рассчитаны:
+Сценарии, на которые ручки рассчитаны:
 
 ```bash
 tools/bench.sh --lights 0 --shadows false          # чистый рендер геометрии
 tools/bench.sh --sweep lights=0,10,24 --offscreen  # цена источника
 tools/bench.sh --sweep shadows=false,true --offscreen  # цена теней
+tools/bench.sh --terrain --offscreen --camera fixed     # стоимость статичной отрисовки террейна
+tools/bench.sh --terrain --sweep terrain_cells=32,64,128 --offscreen  # цена плотности сетки
 ```
+
+`--terrain` кладёт в сцену один `Terrain` с `game/assets/heightmaps/Ebathmap.png` и
+материалом Snow. Замер начинается только после `Terrain::IsSettled`, то есть все чанки уже
+построены; `--camera fixed` меряет чистую отрисовку, `orbit` — перестройку LOD при движении
+камеры. В отчёте стоимость CPU-части видна отдельными зонами `Terrain.Update`,
+`Terrain.Geometry` и `Terrain.Upload`; GPU-цена террейна в этом сценарии — почти весь
+`Opaque` (другой геометрии в сцене нет).
 
 ## Фиксированный режим
 

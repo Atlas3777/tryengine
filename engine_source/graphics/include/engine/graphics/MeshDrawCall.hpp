@@ -39,4 +39,11 @@ struct TlasBuildRequest {
     bool needed = false;
 };
 
+//! The subset of the frame's draws that intersects the camera frustum. The depth prepass and
+//! the opaque pass rasterize this list; the TLAS keeps the full one because a shadow caster
+//! behind the camera can still shadow something it sees.
+struct RasterDrawRequest {
+    eastl::span<const MeshDrawCall> draws;
+};
+
 }  // namespace tryengine::graphics

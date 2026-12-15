@@ -11,6 +11,7 @@
 #include "engine/graphics/RenderFeatures.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/RuntimeTypes.hpp"
+#include "engine/graphics/TerrainMeshBuilder.hpp"
 #include "engine/graphics/UiSystem.hpp"
 #include "engine/resources/ResourceManager.hpp"
 
@@ -191,6 +192,22 @@ tryengine::graphics::Mesh* CreateProceduralMesh(uint64_t key, const das::TArray<
         .indices = eastl::span<const uint32_t>(reinterpret_cast<const uint32_t*>(indices.data), indices.size),
     };
     return cache->Get(key, data);
+}
+
+//! Сетка чанка террейна целиком строится в C++: вызов привязки на вершину и запись в
+//! GC-массивы из скрипта делали перестройку чанка в разы дороже самого сэмплирования карты.
+tryengine::graphics::Mesh* CreateTerrainChunkMesh(const tryengine::graphics::Heightmap* heightmap, uint64_t key,
+                                                  float origin_x, float origin_y, float size_x, float size_y,
+                                                  float height_scale, float height_offset, float chunk_size,
+                                                  uint32_t chunk_cells, int cx, int cy, int lod, float skirt,
+                                                  das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* cache = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::ProceduralMeshCache>() : nullptr;
+    if (cache == nullptr || heightmap == nullptr)
+        return nullptr;
+    return tryengine::graphics::BuildTerrainChunkMesh(*cache, *heightmap, key, origin_x, origin_y, size_x, size_y,
+                                                      height_scale, height_offset, chunk_size, chunk_cells, cx, cy, lod,
+                                                      skirt);
 }
 
 //! Wireframe display mode: the editor's View menu mirrors it and the opaque pass reads it.
@@ -781,6 +798,8 @@ public:
 
         das::addExtern<DAS_BIND_FUN(CreateProceduralMesh)>(*this, lib, "CreateProceduralMesh",
                                                            das::SideEffects::accessGlobal, "CreateProceduralMesh");
+        das::addExtern<DAS_BIND_FUN(CreateTerrainChunkMesh)>(*this, lib, "CreateTerrainChunkMesh",
+                                                             das::SideEffects::accessGlobal, "CreateTerrainChunkMesh");
 
         das::addExtern<DAS_BIND_FUN(ProceduralMeshKey)>(*this, lib, "ProceduralMeshKey", das::SideEffects::accessGlobal,
                                                         "ProceduralMeshKey");

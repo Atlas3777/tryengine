@@ -25,6 +25,18 @@ struct public BenchConfig {
     //! The snow look-dev scene instead of the body basin: one generated valley with the Snow
     //! material, no bodies and no point lights. The sky, sun and exposure knobs still apply.
     snow       : bool = false
+    //! The runtime terrain scene: the game heightmap through `Terrain` chunks, no basin and no
+    //! bodies. The knobs below shape the chunk grid so the draw cost and the rebuilding can be
+    //! measured by sweeping them.
+    terrain    : bool = false
+    terrain_size : float = 200.0
+    terrain_height_scale : float = 40.0
+    terrain_height_offset : float = 0.0
+    terrain_chunk : float = 10.0
+    terrain_cells : int = 128
+    terrain_lods : int = 6
+    terrain_near : float = 15.0
+    terrain_skirt : float = 0.5
     //! Wall-clock seconds of the measured window. The scene runs at 1x, so this is the real
     //! duration of the run and the frame count falls out of the machine's speed.
     seconds    : float = 20.0
@@ -119,6 +131,33 @@ def public Parse() : BenchConfig {
     }
     cfg.lights = max(0, EnvInt("TRY_BENCH_LIGHTS", cfg.lights))
     cfg.snow = EnvFlag("TRY_BENCH_SNOW", cfg.snow)
+    cfg.terrain = EnvFlag("TRY_BENCH_TERRAIN", cfg.terrain)
+    let terrain_size = EnvText("TRY_BENCH_TERRAIN_SIZE")
+    if (!empty(terrain_size)) {
+        cfg.terrain_size = clamp(to_float(terrain_size), 1.0f, 10000.0f)
+    }
+    let terrain_height_scale = EnvText("TRY_BENCH_TERRAIN_HEIGHT_SCALE")
+    if (!empty(terrain_height_scale)) {
+        cfg.terrain_height_scale = clamp(to_float(terrain_height_scale), 0.0f, 10000.0f)
+    }
+    let terrain_height_offset = EnvText("TRY_BENCH_TERRAIN_HEIGHT_OFFSET")
+    if (!empty(terrain_height_offset)) {
+        cfg.terrain_height_offset = to_float(terrain_height_offset)
+    }
+    let terrain_chunk = EnvText("TRY_BENCH_TERRAIN_CHUNK")
+    if (!empty(terrain_chunk)) {
+        cfg.terrain_chunk = clamp(to_float(terrain_chunk), 0.1f, 10000.0f)
+    }
+    cfg.terrain_cells = clamp(EnvInt("TRY_BENCH_TERRAIN_CELLS", cfg.terrain_cells), 1, 1024)
+    cfg.terrain_lods = clamp(EnvInt("TRY_BENCH_TERRAIN_LODS", cfg.terrain_lods), 1, 16)
+    let terrain_near = EnvText("TRY_BENCH_TERRAIN_NEAR")
+    if (!empty(terrain_near)) {
+        cfg.terrain_near = clamp(to_float(terrain_near), 0.0f, 10000.0f)
+    }
+    let terrain_skirt = EnvText("TRY_BENCH_TERRAIN_SKIRT")
+    if (!empty(terrain_skirt)) {
+        cfg.terrain_skirt = max(0.0f, to_float(terrain_skirt))
+    }
     cfg.sun = EnvFlag("TRY_BENCH_SUN", cfg.sun)
     let sun_time = EnvText("TRY_BENCH_SUN_TIME")
     if (!empty(sun_time)) {
@@ -171,12 +210,23 @@ def public Parse() : BenchConfig {
 //! One line for the log: the report is compared across runs, so the settings a run used must
 //! be recoverable from its own log.
 def public Describe(cfg : BenchConfig) : string {
-    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} snow={cfg.snow} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} sun_time={cfg.sun_time} aurora={cfg.aurora} overcast={cfg.overcast} clouds={cfg.clouds} shadows={cfg.shadows} camera={cfg.camera} camera_height={cfg.camera_height} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao} csm={cfg.csm} bloom={cfg.bloom} bloom_intensity={cfg.bloom_intensity} bloom_threshold={cfg.bloom_threshold}"
+    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} snow={cfg.snow} terrain={cfg.terrain} terrain_size={cfg.terrain_size} terrain_height_scale={cfg.terrain_height_scale} terrain_height_offset={cfg.terrain_height_offset} terrain_chunk={cfg.terrain_chunk} terrain_cells={cfg.terrain_cells} terrain_lods={cfg.terrain_lods} terrain_near={cfg.terrain_near} terrain_skirt={cfg.terrain_skirt} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} sun_time={cfg.sun_time} aurora={cfg.aurora} overcast={cfg.overcast} clouds={cfg.clouds} shadows={cfg.shadows} camera={cfg.camera} camera_height={cfg.camera_height} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao} csm={cfg.csm} bloom={cfg.bloom} bloom_intensity={cfg.bloom_intensity} bloom_threshold={cfg.bloom_threshold}"
 }
 
 //! What was actually built, in one line: defaults fill in what the command line did not say, and
 //! "is the sun on here?" is the first question a number raises.
 def public DescribeScene(cfg : BenchConfig) : string {
+    if (cfg.terrain) {
+        var text = "runtime terrain {cfg.terrain_size} m, chunk {cfg.terrain_chunk} m x {cfg.terrain_cells} cells"
+        text += ", {cfg.terrain_lods} LODs near {cfg.terrain_near} m, Snow material"
+        if (cfg.sun) {
+            let path = cfg.csm ? "cascaded shadow maps" : "ray-query shadows"
+            text += cfg.shadows ? ", sun with {path}" : ", sun without shadows"
+        } else {
+            text += ", no sun"
+        }
+        return text
+    }
     if (cfg.snow) {
         var snow_text = "snow valley, generated height field, Snow material"
         if (cfg.sun) {
