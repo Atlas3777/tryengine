@@ -30,7 +30,8 @@ struct DaslangDrawCall {
     const das::float4x4* palette;  // совпадает с [cpp_layout] struct DrawCall в Render.das
     const das::float4x4* prev_palette;
     uint32_t joint_count;
-    uint32_t _pad;
+    //! DrawCall.flags: bit 0 marks a generated terrain chunk.
+    uint32_t flags;
 };
 
 static_assert(sizeof(DaslangDrawCall) == 176);
@@ -167,6 +168,7 @@ eastl::vector<MeshDrawCall> CollectDrawable(core::Engine& engine, ProceduralMesh
         cmd.palette = draw_call.palette;
         cmd.prev_palette = draw_call.prev_palette;
         cmd.joint_count = draw_call.joint_count;
+        cmd.terrain = (draw_call.flags & 1u) != 0u;
 
         const uint16_t shader_id = static_cast<uint16_t>(reinterpret_cast<uintptr_t>(&material->shader) & 0xFFFF);
         const uint16_t material_id = static_cast<uint16_t>(reinterpret_cast<uintptr_t>(material) & 0xFFFF);
@@ -208,11 +210,33 @@ bool CreateShadowSampler(VkDevice device, VkSampler& sampler) {
     return true;
 }
 
+bool CreateEnvSampler(VkDevice device, VkSampler& sampler) {
+    if (sampler != VK_NULL_HANDLE)
+        return true;
+
+    VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    info.magFilter = VK_FILTER_LINEAR;
+    info.minFilter = VK_FILTER_LINEAR;
+    info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    info.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    info.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    info.maxLod = 0.0f;
+    if (vkCreateSampler(device, &info, nullptr, &sampler) != VK_SUCCESS) {
+        LogError(LogCategory::Graphics, "Opaque: failed to create the environment sampler");
+        sampler = VK_NULL_HANDLE;
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 OpaquePass::~OpaquePass() {
     if (device_ != nullptr && shadow_sampler_ != VK_NULL_HANDLE)
         vkDestroySampler(device_->GetDevice(), shadow_sampler_, nullptr);
+    if (device_ != nullptr && env_sampler_ != VK_NULL_HANDLE)
+        vkDestroySampler(device_->GetDevice(), env_sampler_, nullptr);
 }
 
 void OpaquePass::Collect(CollectContext& ctx) {
@@ -318,10 +342,19 @@ void OpaquePass::Collect(CollectContext& ctx) {
         FrustumPlane planes[6];
         ExtractFrustum(das::float4x4_mul(motion.jittered_proj, camera->view), planes);
         raster_queue_.clear();
+        opaque_queue_.clear();
+        terrain_queue_.clear();
         raster_queue_.reserve(draw_queue_.size());
-        for (const MeshDrawCall& draw : draw_queue_)
-            if (VisibleInFrustum(draw, planes))
-                raster_queue_.push_back(draw);
+        opaque_queue_.reserve(draw_queue_.size());
+        for (const MeshDrawCall& draw : draw_queue_) {
+            if (!VisibleInFrustum(draw, planes))
+                continue;
+            raster_queue_.push_back(draw);
+            if (draw.terrain)
+                terrain_queue_.push_back(draw);
+            else
+                opaque_queue_.push_back(draw);
+        }
         ctx.cpu_bb.Put(RGTag_v<"RasterDraws">,
                        RasterDrawRequest{eastl::span<const MeshDrawCall>(raster_queue_.data(), raster_queue_.size())});
     }
@@ -390,6 +423,9 @@ void OpaquePass::Setup(RenderGraphBuilder& builder) {
     // graph orders the depth pass before this one and transitions the array to a sampled
     // layout; the material reads it through a push descriptor, which the graph cannot see.
     shadow_map_ = builder.Read(RGTag_v<"CsmShadows">, RGUsageHint::ShaderRead);
+    // Sky radiance precomputed by `SkyEnvironmentPass` this frame, for the materials whose
+    // ambient specular samples it instead of evaluating the whole sky per pixel.
+    env_ = builder.Read(RGTag_v<"SkyEnvironment">, RGUsageHint::ShaderRead);
 
     // Экспортируем именно тот тег, который пишут остальные проходы сцены (небо, сетка,
     // гизмо): апскейл читает его и отдаёт в `ForwardColor` уже в целевом разрешении.
@@ -444,17 +480,21 @@ void OpaquePass::Execute(RGExecuteContext& ctx) {
 
     {
         TRY_PROFILE_SCOPE("Opaque.Draws");
-        RecordDraws(ctx);
+        RecordDraws(ctx, eastl::span<const MeshDrawCall>(opaque_queue_.data(), opaque_queue_.size()));
+    }
+    if (!terrain_queue_.empty()) {
+        // Its own GPU segment: the pass keeps writing the same colour/depth targets, but the
+        // timestamps close the opaque work before the terrain draws and open a new event, so
+        // the profiler reports `Terrain` separately from `Opaque`.
+        ctx.SplitGpuPass("Terrain");
+        TRY_PROFILE_SCOPE("Terrain.Draws");
+        RecordDraws(ctx, eastl::span<const MeshDrawCall>(terrain_queue_.data(), terrain_queue_.size()));
     }
 
     ctx.EndRendering();
 }
 
-void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
-    // if (draw_queue_.empty()) {
-    // return;
-    // }
-
+void OpaquePass::RecordDraws(RGExecuteContext& ctx, eastl::span<const MeshDrawCall> draw_queue) {
     const auto* camera_cpu = ctx.cpu_bb->GetAs<CameraData>(RGTag_v<"Camera">);
     const auto* light_ubo = ctx.cpu_bb->GetAs<GlobalLight>(RGTag_v<"GlobalLightUBO">);
     const auto* motion = ctx.cpu_bb->GetAs<CameraMotion>(RGTag_v<"CameraMotion">);
@@ -484,8 +524,6 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
     frag_data.shadow = shadows_;
     TransientAllocation frag_alloc =
         ctx.AllocateTransient(&frag_data, sizeof(FragmentDataGPU), alignof(FragmentDataGPU));
-
-    const auto& draw_queue = raster_queue_;
 
     TransientAllocation objects_alloc =
         ctx.AllocateTransient(nullptr, sizeof(GPUObjectData) * draw_queue.size(), alignof(GPUObjectData));
@@ -523,6 +561,9 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
     VkImageView bound_ao = VK_NULL_HANDLE;
     const VkImageView shadow_view = ctx.GetImageView(shadow_map_);
     VkImageView bound_shadow = VK_NULL_HANDLE;
+    const VkImageView env_view = ctx.GetImageView(env_);
+    VkImageView bound_env = VK_NULL_HANDLE;
+    const ShaderReflectedBinding* current_env_binding = nullptr;
 
     // What the frame's opaque work comes down to: a draw per object, the triangles those draws
     // cover and the descriptor sets written on their way. Counted per frame, not per pass.
@@ -575,9 +616,11 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
             current_as_binding = nullptr;
             current_ao_binding = shader.reflection.FindBinding("ao_map");
             current_shadow_binding = shader.reflection.FindBinding("shadow_map");
+            current_env_binding = shader.reflection.FindBinding("env_map");
             bound_tlas = VK_NULL_HANDLE;
             bound_ao = VK_NULL_HANDLE;
             bound_shadow = VK_NULL_HANDLE;
+            bound_env = VK_NULL_HANDLE;
             for (const ShaderReflectedBinding& binding : shader.reflection.bindings) {
                 if (binding.kind == ShaderResourceKind::AccelerationStructure) {
                     current_as_binding = &binding;
@@ -601,6 +644,10 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
         // inside a branch validation cannot prove is dead, so the descriptor has to be valid.
         if (current_shadow_binding &&
             (shadow_view == VK_NULL_HANDLE || !CreateShadowSampler(ctx.device, shadow_sampler_))) {
+            i = end;
+            continue;
+        }
+        if (current_env_binding && (env_view == VK_NULL_HANDLE || !CreateEnvSampler(ctx.device, env_sampler_))) {
             i = end;
             continue;
         }
@@ -704,6 +751,23 @@ void OpaquePass::RecordDraws(RGExecuteContext& ctx) {
             vkCmdPushDescriptorSet(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader.layout,
                                    current_shadow_binding->set, 1, &write);
             bound_shadow = shadow_view;
+            ++descriptors;
+        }
+        if (current_env_binding && bound_env != env_view) {
+            VkDescriptorImageInfo image_info{};
+            image_info.sampler = env_sampler_;
+            image_info.imageView = env_view;
+            image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstBinding = current_env_binding->binding;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.pImageInfo = &image_info;
+
+            vkCmdPushDescriptorSet(ctx.cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, shader.layout,
+                                   current_env_binding->set, 1, &write);
+            bound_env = env_view;
             ++descriptors;
         }
 

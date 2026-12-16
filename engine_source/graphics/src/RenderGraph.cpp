@@ -20,6 +20,16 @@ VkImageView RGExecuteContext::GetLayerImageView(RGResourceHandle h, uint32_t lay
     return graph_ ? graph_->GetPhysicalLayerImageView(h, layer) : VK_NULL_HANDLE;
 }
 
+void RGExecuteContext::RenameGpuPass(const char* name) const {
+    if (graph_)
+        graph_->RenameGpuPass(name);
+}
+
+void RGExecuteContext::SplitGpuPass(const char* name) const {
+    if (graph_)
+        graph_->SplitGpuPass(cmd_buffer, name);
+}
+
 VkBuffer RGExecuteContext::GetBuffer(RGResourceHandle h) const {
     return graph_ ? graph_->GetPhysicalBuffer(h) : VK_NULL_HANDLE;
 }

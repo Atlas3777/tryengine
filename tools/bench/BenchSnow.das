@@ -24,7 +24,7 @@ require tryengine/render/Model
 require tryResources
 require bench/BenchSpline
 
-let private kMaterialPath : string = "editor/assets/materials/snow.mat"
+let private kMaterialPath : string = "editor/assets/materials/snow_full.mat"
 let private kSize : float = 400.0f
 let private kCells : int = 256
 let private kHalf : float = 200.0f

@@ -11,8 +11,10 @@
 
 namespace tryengine::graphics {
 
-/// Сколько пассов за кадр максимум замеряется: 2 таймстемпа на пасс.
-inline constexpr uint32_t kMaxProfiledPasses = 64;
+/// Сколько отрезков GPU-работы за кадр максимум замеряется: 2 таймстемпа на отрезок.
+/// Обычно отрезок — целый пасс; пасс, который сам делит работу на именованные части
+/// (`SplitPass`), даёт несколько отрезков вместо одного.
+inline constexpr uint32_t kMaxProfiledPasses = 96;
 inline constexpr uint32_t kQueriesPerFrame = kMaxProfiledPasses * 2;
 
 //! GPU-таймеры на VkQueryPool с VK_QUERY_TYPE_TIMESTAMP.
@@ -48,6 +50,11 @@ public:
     void BeginCommands(VkCommandBuffer cmd);
 
     void BeginPass(VkCommandBuffer cmd, const char* name);
+    //! Закрывает текущий отрезок и открывает следующий: время пасса делится на
+    //! неперекрывающиеся именованные части. Пасс, который так делает, называет и первую
+    //! часть через `RenamePass`.
+    void RenamePass(const char* name);
+    void SplitPass(VkCommandBuffer cmd, const char* name);
     void EndPass(VkCommandBuffer cmd);
 
     /// Фиксирует, что в слоте есть результаты для чтения в следующем цикле.
@@ -64,7 +71,7 @@ private:
     uint64_t valid_mask_ = ~0ull;
 
     uint32_t current_slot_ = 0;
-    uint32_t pass_count_ = 0;
+    uint32_t segment_count_ = 0;
     bool pending_reset_ = false;
     /// Пишем ли таймстемпы в этом кадре (запись включена). Выключается в BeginFrame.
     bool active_ = false;
@@ -94,6 +101,10 @@ public:
     void BeginFrame(uint32_t) {}
 
     void BeginPass(VkCommandBuffer, const char*) {}
+
+    void RenamePass(const char*) {}
+
+    void SplitPass(VkCommandBuffer, const char*) {}
 
     void EndPass(VkCommandBuffer) {}
 

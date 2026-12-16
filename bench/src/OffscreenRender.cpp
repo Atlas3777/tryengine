@@ -21,6 +21,7 @@
 #include "engine/graphics/RayTracePass.hpp"
 #include "engine/graphics/RenderCommon.hpp"
 #include "engine/graphics/RenderSettings.hpp"
+#include "engine/graphics/SkyEnvironmentPass.hpp"
 #include "engine/graphics/SkyPass.hpp"
 #include "engine/graphics/SsaoPass.hpp"
 #include "engine/graphics/TaaPass.hpp"
@@ -56,6 +57,7 @@ OffscreenRender::OffscreenRender(RenderGraph& render_graph, FrameSync& frame_syn
     rg_.AddNode<DepthPrepass>(kMainScope);
     rg_.AddNode<SsaoPass>(kMainScope);
     rg_.AddNode<SsaoBlurPass>(kMainScope);
+    rg_.AddNode<SkyEnvironmentPass>(kMainScope);
     rg_.AddNode<OpaquePass>(kMainScope);
     rg_.AddNode<CloudPass>(kMainScope);
     rg_.AddNode<SkyPass>(kMainScope);

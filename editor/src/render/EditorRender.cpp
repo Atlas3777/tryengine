@@ -19,6 +19,7 @@
 #include "engine/graphics/RayTracePass.hpp"
 #include "engine/graphics/RenderFeatures.hpp"
 #include "engine/graphics/RenderSettings.hpp"
+#include "engine/graphics/SkyEnvironmentPass.hpp"
 #include "engine/graphics/SkyPass.hpp"
 #include "engine/graphics/SsaoPass.hpp"
 #include "engine/graphics/TaaPass.hpp"
@@ -68,6 +69,7 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     rg_.AddNode<tryengine::graphics::DepthPrepass>(kEditorScope);
     rg_.AddNode<tryengine::graphics::SsaoPass>(kEditorScope);
     rg_.AddNode<tryengine::graphics::SsaoBlurPass>(kEditorScope);
+    rg_.AddNode<tryengine::graphics::SkyEnvironmentPass>(kEditorScope);
     rg_.AddNode<tryengine::graphics::OpaquePass>(kEditorScope);
     // Небо — фон SceneColor/SceneDepth этого scope: сразу после пасса, которому принадлежит
     // эта пара, и до оверлеев.
@@ -100,6 +102,7 @@ EditorRender::EditorRender(tryengine::core::Engine& engine, tryengine::graphics:
     rg_.AddNode<tryengine::graphics::DepthPrepass>(kGameScope);
     rg_.AddNode<tryengine::graphics::SsaoPass>(kGameScope);
     rg_.AddNode<tryengine::graphics::SsaoBlurPass>(kGameScope);
+    rg_.AddNode<tryengine::graphics::SkyEnvironmentPass>(kGameScope);
     rg_.AddNode<tryengine::graphics::OpaquePass>(kGameScope);
     rg_.AddNode<tryengine::graphics::CloudPass>(kGameScope);
     rg_.AddNode<tryengine::graphics::SkyPass>(kGameScope);

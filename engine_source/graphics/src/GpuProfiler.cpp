@@ -60,7 +60,7 @@ void GpuProfiler::BeginFrame(const uint32_t frame_index) {
         return;
 
     current_slot_ = frame_index % kMaxFramesInFlight;
-    pass_count_ = 0;
+    segment_count_ = 0;
 
     // Запись выключена (по умолчанию): ни таймстемпов, ни чтения. Слоты обнуляются, чтобы
     // после включения старые результаты не прилетели как событие чужого кадра.
@@ -87,17 +87,34 @@ void GpuProfiler::BeginCommands(const VkCommandBuffer cmd) {
 }
 
 void GpuProfiler::BeginPass(const VkCommandBuffer cmd, const char* name) {
-    if (!supported_ || !active_ || pass_count_ >= kMaxProfiledPasses)
+    if (!supported_ || !active_ || segment_count_ >= kMaxProfiledPasses)
         return;
-    slot_names_[current_slot_][pass_count_] = name;
-    WriteTimestamp(cmd, pass_count_ * 2);
+    slot_names_[current_slot_][segment_count_] = name;
+    WriteTimestamp(cmd, segment_count_ * 2);
+}
+
+void GpuProfiler::RenamePass(const char* name) {
+    if (!supported_ || !active_ || segment_count_ >= kMaxProfiledPasses)
+        return;
+    slot_names_[current_slot_][segment_count_] = name;
+}
+
+void GpuProfiler::SplitPass(const VkCommandBuffer cmd, const char* name) {
+    if (!supported_ || !active_ || segment_count_ >= kMaxProfiledPasses)
+        return;
+    WriteTimestamp(cmd, segment_count_ * 2 + 1);
+    ++segment_count_;
+    if (segment_count_ >= kMaxProfiledPasses)
+        return;
+    slot_names_[current_slot_][segment_count_] = name;
+    WriteTimestamp(cmd, segment_count_ * 2);
 }
 
 void GpuProfiler::EndPass(const VkCommandBuffer cmd) {
-    if (!supported_ || !active_ || pass_count_ >= kMaxProfiledPasses)
+    if (!supported_ || !active_ || segment_count_ >= kMaxProfiledPasses)
         return;
-    WriteTimestamp(cmd, pass_count_ * 2 + 1);
-    ++pass_count_;
+    WriteTimestamp(cmd, segment_count_ * 2 + 1);
+    ++segment_count_;
 }
 
 void GpuProfiler::EndFrame(const uint32_t frame_index) {
@@ -107,7 +124,7 @@ void GpuProfiler::EndFrame(const uint32_t frame_index) {
     // Номер кадра запоминаем сейчас: к моменту чтения профилировщик закроет ещё несколько
     // кадров, и события должны попасть в свой frame, а не в текущий.
     const uint32_t slot = frame_index % kMaxFramesInFlight;
-    slot_passes_[slot] = pass_count_;
+    slot_passes_[slot] = segment_count_;
     slot_frame_[slot] = core::Profiler::Instance().FrameCount();
 }
 

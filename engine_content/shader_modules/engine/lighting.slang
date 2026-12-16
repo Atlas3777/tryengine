@@ -161,9 +161,16 @@ public float3 AmbientDiffuse(Surface s, float3 sky_irradiance)
 public float3 AmbientSpecular(Surface s, float3 N, float3 V, SkySettings sky, float3 toLight, float3 sunRadiance)
 {
     float3 R = reflect(-V, N);
+    return AmbientSpecularRadiance(s, N, V, SkyRadiance(sky, R, toLight, sunRadiance, 3),
+                                   SkyAmbient(sky, R, toLight, sunRadiance));
+}
+
+//! The same lobe with the sky already resolved: the raster materials sample the environment
+//! map `SkyEnvironmentPass` rendered instead of running the sky model in every pixel. The
+//! ray tracer still calls `AmbientSpecular` above, where the full model is the reference.
+public float3 AmbientSpecularRadiance(Surface s, float3 N, float3 V, float3 reflected, float3 ambient)
+{
     float3 F = FresnelSchlickRoughness(max(dot(N, V), 1e-4), s.f0, s.roughness);
-    float3 reflected = SkyRadiance(sky, R, toLight, sunRadiance, 3);
-    float3 ambient = SkyAmbient(sky, R, toLight, sunRadiance);
     return lerp(reflected, ambient, s.roughness) * F;
 }
 

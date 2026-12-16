@@ -6,6 +6,7 @@
 
 import engine.common;
 import engine.color;
+import engine.environment;
 import engine.geometry;
 import engine.lighting;
 import engine.opaque;
@@ -105,8 +106,11 @@ PBRFragOutput fsMain(PBRVSOutput input)
 
     float2 screenUv = input.position.xy / pc.fragment->screenSize;
     float ao = ao_map.Sample(screenUv).r;
-    float3 ambient = AmbientDiffuse(surface, SkyAmbient(sky, N, toLight, sunRadiance)) +
-                     AmbientSpecular(surface, N, V, sky, toLight, sunRadiance);
+    // The sky is sampled from the environment map the pass rendered this frame, not evaluated
+    // here: the per-pixel sky model (clouds, stars, aurora) was the bulk of the shading cost.
+    float3 skyIrradiance = SkyAmbient(sky, N, toLight, sunRadiance);
+    float3 ambient = AmbientDiffuse(surface, skyIrradiance) +
+                     AmbientSpecularRadiance(surface, N, V, SampleEnvironment(reflect(-V, N)), skyIrradiance);
     float3 color = ambient * ao;
 
     // ---- 3. Point lights ----

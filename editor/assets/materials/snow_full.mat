@@ -1,0 +1,23 @@
+name: string = "Snow Full"
+shader: u64 = 13198388568188591491
+params: Params = {
+	albedo_color: u8x4 = [238 242 250 255]
+	roughness: f32 = 0.75
+	scatter: f32 = 0.6
+	sparkle: f32 = 0
+	sparkle_scale: f32 = 46
+	detail: f32 = 1
+	detail_scale: f32 = 1
+	wind: f32x2 = [1 0]
+	uv_scale: f32 = 0.2
+	normal_strength: f32 = 1
+	displacement_scale: f32 = 0.35
+	parallax: f32 = 1
+	color_gain: f32 = 3
+}
+textures: Textures = {
+	color_map: u64 = 7293146637326114393
+	roughness_map: u64 = 9642184219498459634
+	normal_map: u64 = 2210065623195038280
+	displacement_map: u64 = 2271858753639429957
+}

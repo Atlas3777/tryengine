@@ -13,6 +13,7 @@
 #include "engine/graphics/ProceduralMesh.hpp"
 #include "engine/graphics/RenderFeatures.hpp"
 #include "engine/graphics/RenderSettings.hpp"
+#include "engine/graphics/SkyEnvironmentPass.hpp"
 #include "engine/graphics/SkyPass.hpp"
 #include "engine/graphics/SsaoPass.hpp"
 #include "engine/graphics/TaaPass.hpp"
@@ -38,6 +39,7 @@ GameRender::GameRender(tryengine::graphics::VulkanDevice& device, tryengine::gra
     rg_.AddNode<tryengine::graphics::DepthPrepass>(kMainScope);
     rg_.AddNode<tryengine::graphics::SsaoPass>(kMainScope);
     rg_.AddNode<tryengine::graphics::SsaoBlurPass>(kMainScope);
+    rg_.AddNode<tryengine::graphics::SkyEnvironmentPass>(kMainScope);
     rg_.AddNode<tryengine::graphics::OpaquePass>(kMainScope);
     // The sky is the background of the scene colour: it goes right after the pass that owns
     // that colour/depth pair, and before the UI overlay.

@@ -253,7 +253,8 @@ struct DrawCall{
     // The same palette as the previous frame drew it; null when the rig has no history yet.
     prev_palette : float4x4 const?
     joint_count : uint
-    _pad : uint
+    // Bit 0: generated terrain chunk; the opaque pass draws it in its own GPU-time segment.
+    flags : uint
 }
 
 def private IdentityMatrix() : float4x4 {
@@ -343,7 +344,8 @@ def get_render_obj() : array<DrawCall>? {
             entity_id = draw.entity_id,
             palette = null,
             prev_palette = null,
-            joint_count = 0u
+            joint_count = 0u,
+            flags = 1u
         ))
     }
 

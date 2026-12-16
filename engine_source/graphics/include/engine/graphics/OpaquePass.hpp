@@ -31,7 +31,7 @@ public:
     }
 
 private:
-    void RecordDraws(RGExecuteContext& ctx);
+    void RecordDraws(RGExecuteContext& ctx, eastl::span<const MeshDrawCall> draw_queue);
 
     VkExtent2D viewport_{};
     //! Целевое разрешение кадра: из него и `viewport_` считается mip bias материалов.
@@ -40,6 +40,10 @@ private:
     //! Camera-visible subset of `draw_queue_`: what the raster passes draw. The full queue is
     //! what the TLAS instances, so an off-screen caster still shadows the visible frame.
     eastl::vector<MeshDrawCall> raster_queue_;
+    //! Visible draws split by origin. Both are drawn by this pass, but the terrain chunks are
+    //! a separate GPU-time segment so their cost is readable on its own.
+    eastl::vector<MeshDrawCall> opaque_queue_;
+    eastl::vector<MeshDrawCall> terrain_queue_;
     eastl::vector<PointLightGPU> point_lights_;
     DirectionalLightGPU sun_{};
     //! Atmosphere, weather and night sky of this frame, from `RenderSettings::sky`. It travels
@@ -88,6 +92,12 @@ private:
     //! Point sampler of the shadow map: depth must not be filtered across two surfaces, so the
     //! material's soft edge comes from its own PCF kernel, not from the sampler.
     VkSampler shadow_sampler_ = VK_NULL_HANDLE;
+    //! Linear sampler of the precomputed sky environment: the equirect U coordinate wraps at
+    //! the seam behind the camera, V clamps at the poles.
+    VkSampler env_sampler_ = VK_NULL_HANDLE;
+    //! Sky radiance rendered once per frame by `SkyEnvironmentPass`; sampled by material
+    //! shaders that declare the `env_map` pass binding for their ambient specular.
+    RGResourceHandle env_;
     //! Cascades fitted by `CsmPass` this frame. Its Collect runs before this one, so the block
     //! is already published; zero `count` is the ray-query path.
     ShadowDataGPU shadows_{};

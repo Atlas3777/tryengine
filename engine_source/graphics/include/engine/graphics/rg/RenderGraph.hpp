@@ -349,6 +349,13 @@ public:
     //! time. Vulkan cannot pick the attachment layer from a uniform, so a depth array is
     //! filled with one render pass per slice. Returns null for a single-layer texture.
     [[nodiscard]] VkImageView GetLayerImageView(RGResourceHandle h, uint32_t layer) const;
+    //! Переименовать текущий отрезок GPU-времени пасса; нужен, чтобы пасс, который сам делит
+    //! работу на части, назвал первую из них до первого `SplitGpuPass`.
+    void RenameGpuPass(const char* name) const;
+    //! Закрыть текущий отрезок GPU-времени и открыть следующий с этим именем. Отрезки не
+    //! перекрываются и видны в профайлере как отдельные GPU-события; `RenderGraph::Execute`
+    //! открывает и закрывает сам пасс, поэтому вызывающий не должен добавлять внешний.
+    void SplitGpuPass(const char* name) const;
     void EndRendering();
     [[nodiscard]] TransientAllocation AllocateTransient(const void* data, VkDeviceSize size,
                                                         VkDeviceSize alignment = 256) const;
@@ -610,6 +617,16 @@ public:
     bool IsDirty() const {
         return dirty_;
     };
+
+    //! Переименовать текущий отрезок GPU-времени выполняемого пасса.
+    void RenameGpuPass(const char* name) {
+        gpu_profiler_.RenamePass(name);
+    }
+
+    //! Закрыть текущий отрезок GPU-времени пасса и открыть следующий с этим именем.
+    void SplitGpuPass(VkCommandBuffer cmd, const char* name) {
+        gpu_profiler_.SplitPass(cmd, name);
+    }
 
 private:
     friend class RenderGraphBuilder;

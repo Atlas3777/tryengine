@@ -25,6 +25,9 @@ struct MeshDrawCall {
     //! Та же палитра, какой её нарисовал прошлый кадр; null, если истории ещё нет.
     const das::float4x4* prev_palette = nullptr;
     uint32_t joint_count = 0;
+    //! Generated terrain chunk: drawn by the same opaque pass, but its own GPU-time segment
+    //! ("Terrain") so the profiler separates its cost from the rest of the scene.
+    bool terrain = false;
 };
 
 //! What the frame's top-level acceleration structure is built from, published by the pass that
