@@ -35,7 +35,6 @@
 #include "engine/graphics/loaders/ShaderLoader.hpp"
 #include "engine/graphics/loaders/TextureLoader.hpp"
 #include "engine/physics/PhysicsWorld.hpp"
-#include "engine/platform/Directory.hpp"
 #include "engine/platform/InputService.hpp"
 #include "engine/resources/PakManager.hpp"
 #include "engine/resources/PendingLoadQueue.hpp"
@@ -51,25 +50,6 @@ using namespace tryengine::async;
 using namespace tryengine::graphics;
 using namespace tryengine::platform;
 using namespace tryengine::resources;
-
-namespace {
-
-//! `game/scripts/Game.das` — точка входа игрового проекта, и её требует `EntryPoint.das`.
-//! Движок игру не поставляет (это отдельный репозиторий, шаблон — `game.example/`), а без неё
-//! компилятор падает на чужом `require` и называет не ту строку. Проверяем до компиляции,
-//! чтобы в журнале была причина, а не следствие.
-bool HasGameEntryPoint() {
-    bool found = false;
-    const eastl::string_view target("Game.das");
-    tryengine::filesystem::ReadDirectory("game/scripts",
-                                         [&](eastl::string_view name, tryengine::filesystem::EntryKind kind) {
-                                             if (kind == tryengine::filesystem::EntryKind::File && name == target)
-                                                 found = true;
-                                         });
-    return found;
-}
-
-}  // namespace
 
 void EditorApp::Init() {
     // Файл журнала открывается до всего остального: тогда в нём есть и ошибки инициализации
@@ -149,13 +129,7 @@ void EditorApp::Init() {
     script_system.SetReloadExtension(&script_reload);
 
     // Возвращается сразу: контекст установится в Run/PollAsync, когда компиляция закончится.
-    if (!HasGameEntryPoint()) {
-        LogCritical(LogCategory::Script,
-                    "game project not found: 'game/scripts/Game.das' is missing, and the editor "
-                    "cannot build its program without the game entry point. Create one with: "
-                    "cp -r game.example game");
-    }
-    script_system.LoadMainScriptAsync("./editor/daslang/EntryPoint.das");
+    LoadEditorMainScript(script_system);
 
     engine_->RegisterSystem<ScriptBuildSystem>(GetGameScriptBuildConfig(*engine_));
 

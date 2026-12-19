@@ -1,13 +1,16 @@
 #pragma once
 
+#include <EASTL/string_view.h>
 #include <daScript/daScript.h>
 
 #include "editor/Editor.hpp"
 #include "editor/TryEditorContext.hpp"
 #include "engine/core/Engine.hpp"
 #include "engine/core/FsFileAccessFactory.hpp"
+#include "engine/core/Log.hpp"
 #include "engine/core/ScriptPolicies.hpp"
 #include "engine/core/ScriptSystem.hpp"
+#include "engine/platform/Directory.hpp"
 
 // DECLARE_MODULE — на глобальном уровне
 DECLARE_MODULE(Module_Renderer);
@@ -40,6 +43,27 @@ inline void RegisterEditorScriptModules() {
 }
 
 namespace tryeditor {
+
+// Программа редактора требует игровой проект: EntryPoint.das требует game/Game, а движок
+// игру не поставляет (это отдельный репозиторий, шаблон — game.example/). Проверка — часть
+// конфигурации этой программы, а не цикла приложения: без проекта в журнале причина, а не
+// строка чужого require, на которой упал компилятор.
+inline void LoadEditorMainScript(tryengine::core::ScriptSystem& script_system) {
+    bool found = false;
+    const eastl::string_view target("Game.das");
+    tryengine::filesystem::ReadDirectory("game/scripts",
+                                         [&](eastl::string_view name, tryengine::filesystem::EntryKind kind) {
+                                             if (kind == tryengine::filesystem::EntryKind::File && name == target)
+                                                 found = true;
+                                         });
+    if (!found) {
+        tryengine::core::LogCritical(tryengine::core::LogCategory::Script,
+                                     "game project not found: 'game/scripts/Game.das' is missing, and the editor "
+                                     "cannot build its program without the game entry point. Create one with: "
+                                     "cp -r game.example game");
+    }
+    script_system.LoadMainScriptAsync("./editor/daslang/EntryPoint.das");
+}
 
 inline tryengine::core::ScriptSystemConfig GetEditorScriptConfig(tryengine::core::Engine& engine,
                                                                  tryeditor::Editor& editor) {
