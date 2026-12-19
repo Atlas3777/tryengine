@@ -592,18 +592,8 @@ def public HeightAtWorld(t : Terrain; origin : float2; x, y : float) : float {
 
 [init]
 def terrain_component_deps() {
-    EcsIO::RegisterComponentDeps(Ecs::ecs_hash(type<Terrain>),
-        @(var cfg : ConfigFormat::StructField?; var deps : EcsIO::EcsTemplateDeps) : void {
-            if (cfg == null) {
-                return
-            }
-            var terrain : Terrain = Terrain()
-            EcsIO::ReadInto(cfg, terrain)
-            if (terrain.heightmap != 0ul && !deps.heightmaps.contains(terrain.heightmap)) {
-                deps.heightmaps |> push(terrain.heightmap)
-            }
-            if (terrain.material != 0ul && !deps.materials.contains(terrain.material)) {
-                deps.materials |> push(terrain.material)
-            }
-        })
+    EcsIO::RegisterComponentDeps(type<Terrain>, [
+        EcsIO::ComponentDepsField(field = "heightmap", kind = ContentDependencyKind.Heightmap),
+        EcsIO::ComponentDepsField(field = "material", kind = ContentDependencyKind.Material),
+    ])
 }

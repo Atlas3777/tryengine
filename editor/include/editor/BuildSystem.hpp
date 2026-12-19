@@ -4,6 +4,7 @@
 #include <EASTL/vector.h>
 
 #include "engine/resources/AssetPak.hpp"
+#include "engine/resources/ContentAssets.hpp"
 #include "engine/resources/ResourceManager.hpp"
 
 namespace tryeditor {
@@ -19,8 +20,11 @@ public:
     BuildSystem(tryengine::resources::ResourceManager& resource_m, tryengine::resources::AsyncFileManager& file_m)
         : res_m_(resource_m), file_m_(file_m) {}
 
-    // `build_directory` — корень сборки; паки пишутся в `<build_directory>/bundles/`.
-    tryengine::async::Task<void> Build(const char* build_directory);
+    // `build_directory` — корень сборки; паки пишутся в `<build_directory>/bundles/`. The
+    // dependency schema is a snapshot exported by the scripts, taken before the worker starts:
+    // the worker never calls daslang.
+    tryengine::async::Task<void> Build(const char* build_directory,
+                                       tryengine::resources::ContentDependencySchema schema);
 
     // Редактор не монтирует паки: он разбирает `game/bundles/*.bundle` и регистрирует их
     // как loose-бандлы, чтобы Play шёл тем же путём, что игра. Имена становятся видимыми

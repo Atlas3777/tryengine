@@ -1,16 +1,60 @@
 #pragma once
 
+#include <EASTL/string.h>
 #include <EASTL/string_view.h>
 #include <EASTL/vector.h>
 
 #include "engine/core/MakeError.hpp"
-#include "engine/resources/AssetRegistry.hpp"
 #include "engine/resources/ConfigFormat.hpp"
 
 namespace tryengine::resources {
 
-// Resource ids a content file references. Build packs them into the same pak; the
-// script-side Loader requests and waits for them before it switches to the target scene.
+//! Channel a component field's resource id belongs to. The script modules bind this same enum
+//! as `ContentDependencyKind`, so adding a channel starts here, not in a field list.
+enum class ContentDependencyKind : uint8_t {
+    Mesh,
+    Material,
+    Heightmap,
+    Clip,
+};
+
+//! One component field the build has to follow into the pak. `component` is the type name as
+//! written in the document and `field` is the uint64 id field. The component module that owns
+//! the field registers it, so this layer never names a gameplay component.
+struct ContentDependencyField {
+    eastl::string component;
+    eastl::string field;
+    ContentDependencyKind kind;
+};
+
+//! The component fields a content document can reference. A field is declared once in the
+//! script component; this is the data snapshot the C++ walker reads the document with.
+struct ContentDependencySchema {
+    eastl::vector<ContentDependencyField> fields;
+
+    //! Adds a field. Re-registering the same component/field keeps one row with the latest
+    //! channel, so a script reload does not accumulate duplicate rows.
+    inline void Register(eastl::string_view component, eastl::string_view field, ContentDependencyKind kind) {
+        for (auto& entry : fields) {
+            const eastl::string_view existing_component(entry.component.data(), entry.component.size());
+            const eastl::string_view existing_field(entry.field.data(), entry.field.size());
+            if (existing_component == component && existing_field == field) {
+                entry.kind = kind;
+                return;
+            }
+        }
+        fields.push_back(ContentDependencyField{eastl::string(component.data(), component.size()),
+                                                eastl::string(field.data(), field.size()), kind});
+    }
+};
+
+//! Process-wide schema exported by the loaded scripts. A component module registers its fields
+//! during init; a build takes a snapshot on its own thread before it walks any document.
+void RegisterContentDependencyField(eastl::string_view component, eastl::string_view field, ContentDependencyKind kind);
+ContentDependencySchema SnapshotContentDependencySchema();
+
+// Resource ids a content file references. Build packs them into the same pak; the script-side
+// Loader requests and waits for them before it switches to the target scene.
 struct ContentDependencies {
     eastl::vector<uint64_t> prefabs;
     eastl::vector<uint64_t> meshes;
@@ -39,7 +83,25 @@ inline uint64_t ConfigUInt64(const ConfigField* field) {
     return 0;
 }
 
-inline void CollectNodeDependencies(const ConfigObject& node, ContentDependencies& out) {
+inline void PushDependency(ContentDependencies& out, ContentDependencyKind kind, uint64_t id) {
+    switch (kind) {
+        case ContentDependencyKind::Mesh:
+            out.meshes.push_back(id);
+            break;
+        case ContentDependencyKind::Material:
+            out.materials.push_back(id);
+            break;
+        case ContentDependencyKind::Heightmap:
+            out.heightmaps.push_back(id);
+            break;
+        case ContentDependencyKind::Clip:
+            out.clips.push_back(id);
+            break;
+    }
+}
+
+inline void CollectNodeDependencies(const ConfigObject& node, const ContentDependencySchema& schema,
+                                    ContentDependencies& out) {
     if (const ConfigField* prefab = FindField(node, "prefab")) {
         const uint64_t id = ConfigUInt64(prefab);
         bool seen = false;
@@ -56,43 +118,27 @@ inline void CollectNodeDependencies(const ConfigObject& node, ContentDependencie
         return;
 
     for (const auto& element : components->elements) {
-        // Компонент пишется именем типа: `ModelRender = { mesh: u64 = ... }`.
-        if (element.name == "ModelRender") {
-            const ConfigObject* model = GetObject(element.value);
-            if (!model)
+        const ConfigObject* component = GetObject(element.value);
+        if (!component)
+            continue;
+
+        // A schema row names the component as the text does, so a new component needs no entry
+        // in this file: its own module registers the field and the channel it belongs to.
+        for (const auto& entry : schema.fields) {
+            if (entry.component != element.name)
                 continue;
-            const uint64_t mesh = ConfigUInt64(FindField(*model, "mesh"));
-            if (mesh != 0)
-                out.meshes.push_back(mesh);
-            const uint64_t material = ConfigUInt64(FindField(*model, "material"));
-            if (material != 0)
-                out.materials.push_back(material);
-        } else if (element.name == "Terrain") {
-            const ConfigObject* terrain = GetObject(element.value);
-            if (!terrain)
-                continue;
-            const uint64_t heightmap = ConfigUInt64(FindField(*terrain, "heightmap"));
-            if (heightmap != 0)
-                out.heightmaps.push_back(heightmap);
-            const uint64_t material = ConfigUInt64(FindField(*terrain, "material"));
-            if (material != 0)
-                out.materials.push_back(material);
-        } else if (element.name == "Skeleton") {
-            // The rig root names the model's one animation artifact.
-            const ConfigObject* skeleton = GetObject(element.value);
-            if (!skeleton)
-                continue;
-            const uint64_t clips = ConfigUInt64(FindField(*skeleton, "clips"));
-            if (clips != 0)
-                out.clips.push_back(clips);
+            const uint64_t id = ConfigUInt64(FindField(*component, entry.field));
+            if (id != 0)
+                PushDependency(out, entry.kind, id);
         }
     }
 }
 
-inline void CollectTemplateDependencies(eastl::string_view text, ContentDependencies& out, const char* kind_name) {
+inline void CollectTemplateDependencies(eastl::string_view text, const ContentDependencySchema& schema,
+                                        ContentDependencies& out) {
     auto parsed = ParseConfig(text);
     if (!parsed.has_value()) {
-        LogError("{}: failed to parse for dependencies: {}", kind_name, parsed.error().Message());
+        LogError("content document: failed to parse for dependencies: {}", parsed.error().Message());
         return;
     }
 
@@ -103,23 +149,16 @@ inline void CollectTemplateDependencies(eastl::string_view text, ContentDependen
 
     for (const auto& element : nodes->elements)
         if (const ConfigObject* node = GetObject(element.value))
-            CollectNodeDependencies(*node, out);
+            CollectNodeDependencies(*node, schema, out);
 }
 
 }  // namespace content_detail
 
-// Reads the nodes of a prefab document - the same fields the prefab spawner applies. A
-// prefab is usable in a game only when its meshes and materials are packed and preloaded
-// as well; a nested prefab is a document of its own and is packed by its own bundle.
-inline void CollectPrefabDependencies(eastl::string_view text, const AssetRegistry& /*registry*/,
-                                      ContentDependencies& out) {
-    content_detail::CollectTemplateDependencies(text, out, "Prefab");
-}
-
-// The same walk for a scene document: it shares the template shape with a prefab.
-inline void CollectSceneDependencies(eastl::string_view text, const AssetRegistry& /*registry*/,
-                                     ContentDependencies& out) {
-    content_detail::CollectTemplateDependencies(text, out, "Scene");
+//! Reads the nodes of a content document and collects every resource id its component fields
+//! name. A prefab and a scene share the node shape, so they walk through this one function.
+inline void CollectContentDependencies(eastl::string_view text, const ContentDependencySchema& schema,
+                                       ContentDependencies& out) {
+    content_detail::CollectTemplateDependencies(text, schema, out);
 }
 
 }  // namespace tryengine::resources

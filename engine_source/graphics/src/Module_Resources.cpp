@@ -14,6 +14,7 @@
 #include "engine/graphics/SnowMeshBuilder.hpp"
 #include "engine/graphics/TerrainMeshBuilder.hpp"
 #include "engine/graphics/UiSystem.hpp"
+#include "engine/resources/ContentAssets.hpp"
 #include "engine/resources/ResourceManager.hpp"
 
 using namespace tryengine::core;
@@ -24,6 +25,8 @@ using das::ModuleLibrary;
 MAKE_TYPE_FACTORY(TryMesh, tryengine::graphics::Mesh)
 MAKE_TYPE_FACTORY(TryMat, tryengine::graphics::Material)
 MAKE_TYPE_FACTORY(TryHeightmap, tryengine::graphics::Heightmap)
+
+DAS_BASE_BIND_ENUM(tryengine::resources::ContentDependencyKind, ContentDependencyKind, Mesh, Material, Heightmap, Clip)
 
 namespace {
 
@@ -37,6 +40,15 @@ tryengine::resources::ResourceManager* GetResourceManager(das::Context* ctx) {
 }
 
 }  // namespace
+
+//! Component modules declare a resource field once; this is the C++ side of that declaration.
+//! The binding only forwards names and the channel, the schema itself lives in resources.
+void RegisterContentDependencyField(const char* component, const char* field,
+                                    tryengine::resources::ContentDependencyKind kind) {
+    if (!component || !field)
+        return;
+    tryengine::resources::RegisterContentDependencyField(component, field, kind);
+}
 
 // UI texture -> material for `Ui::ImageTexture`. The binding lives in this module because the
 // TryMat annotation is declared here, and a texture material is a resource lookup, not a UI
@@ -730,6 +742,8 @@ public:
                                                    sizeof(tryengine::graphics::Heightmap),
                                                    alignof(tryengine::graphics::Heightmap)));
 
+        addEnumeration(new EnumerationContentDependencyKind());
+
         das::addExtern<DAS_BIND_FUN(RequestLoadMaterial)>(*this, lib, "RequestLoadMaterial",
                                                           das::SideEffects::accessGlobal, "RequestLoadMaterial");
 
@@ -920,6 +934,10 @@ public:
 
         das::addExtern<DAS_BIND_FUN(RegisterAssetPath)>(*this, lib, "RegisterAssetPath", das::SideEffects::accessGlobal,
                                                         "RegisterAssetPath");
+
+        das::addExtern<DAS_BIND_FUN(RegisterContentDependencyField)>(*this, lib, "RegisterContentDependencyField",
+                                                                     das::SideEffects::accessGlobal,
+                                                                     "RegisterContentDependencyField");
 
         das::addExtern<DAS_BIND_FUN(RequestLoadText)>(*this, lib, "RequestLoadText", das::SideEffects::accessGlobal,
                                                       "RequestLoadText");

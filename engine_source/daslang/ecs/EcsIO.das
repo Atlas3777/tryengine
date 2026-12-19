@@ -48,6 +48,8 @@ require daslib/linq
 require daslib/strings_boost
 require tryengine/content/ConfigFormat public
 require tryengine/content/ConfigFormatBoost public
+require tryResources
+require daslib/rtti
 require daslib/defer
 
 struct public IoText {
@@ -96,19 +98,24 @@ struct public EcsTemplateDeps {
     clips      : array<uint64>
 }
 
-//! One component type that names resources: its reader fills the dependency set. `Model` uses
-//! this for the mesh and material of `ModelRender`; the text layer itself knows no resource ids.
-struct DepsReader {
-    read : lambda<(var cfg : ConfigFormat::StructField?; var deps : EcsTemplateDeps) : void>
+//! One resource field of a component, as the document spells it. The component module declares
+//! the field and its channel once; the text reader and the C++ build both use that one row.
+struct public ComponentDepsField {
+    field : string
+    kind  : ContentDependencyKind
 }
 
-var g_io_deps : table<uint64; DepsReader>
+var g_io_deps : table<uint64; array<ComponentDepsField>>
 
-def public RegisterComponentDeps(hash : uint64;
-                                 read : lambda<(var cfg : ConfigFormat::StructField?;
-                                   var deps : EcsTemplateDeps) : void>) {
-    //! Called from `[init]` of the module that owns the resources a component names.
-    g_io_deps[hash] = DepsReader(read = read)
+def public RegisterComponentDeps(t : type<auto(TT)>; fields : array<ComponentDepsField>) {
+    //! Called from `[init]` of the module that owns the resources a component names. The type
+    //! name is the key the C++ walker sees, so the same row drives both the reader and the pak.
+    let hash = Ecs::ecs_hash(type<TT>)
+    g_io_deps[hash] <- clone(fields)
+    let name = typeinfo rtti_typeinfo(type<TT>).structType.name
+    for (field in fields) {
+        RegisterContentDependencyField(name, field.field, field.kind)
+    }
 }
 
 var g_io_components : table<uint64; ValueIO>
@@ -389,6 +396,40 @@ def private CfgInt(var obj : table<string; ConfigFormat::StructField?>; name : s
     return defaultValue
 }
 
+def private AddDependency(var deps : EcsTemplateDeps; kind : ContentDependencyKind; id : uint64) {
+    if (id == 0ul) {
+        return
+    }
+    if (kind == ContentDependencyKind.Mesh) {
+        if (!deps.meshes.contains(id)) {
+            deps.meshes |> push(id)
+        }
+    } elif (kind == ContentDependencyKind.Material) {
+        if (!deps.materials.contains(id)) {
+            deps.materials |> push(id)
+        }
+    } elif (kind == ContentDependencyKind.Heightmap) {
+        if (!deps.heightmaps.contains(id)) {
+            deps.heightmaps |> push(id)
+        }
+    } elif (kind == ContentDependencyKind.Clip) {
+        if (!deps.clips.contains(id)) {
+            deps.clips |> push(id)
+        }
+    }
+}
+
+def private ApplyComponentDeps(var cfg : ConfigFormat::StructField?; fields : array<ComponentDepsField>;
+                               var deps : EcsTemplateDeps) {
+    if (cfg == null || !(cfg.value is _object)) {
+        return
+    }
+    var values & = unsafe(cfg.value as _object)
+    for (field in fields) {
+        AddDependency(deps, field.kind, CfgU64(values, field.field, 0ul))
+    }
+}
+
 def private ParseValues(var cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate; idx : int;
                         scripts : bool; var deps : EcsTemplateDeps) : bool {
     if (cf == null || !(cf.value is _array)) {
@@ -429,7 +470,7 @@ def private ParseValues(var cf : ConfigFormat::StructField?; var t : Ecs::EcsTem
             let hash = g_io_component_names[typeName]
             g_io_components[hash].read(e, t, idx)
             if (key_exists(g_io_deps, hash)) {
-                g_io_deps[hash].read(e, deps)
+                ApplyComponentDeps(e, g_io_deps[hash], deps)
             }
         }
     }

@@ -474,9 +474,11 @@ void BuildSystem::RegisterLooseBundles() {
     LogInfo(LogCategory::Importer, "registered {} loose bundle(s) from game/bundles", bundle_files.size());
 }
 
-Task<void> BuildSystem::Build(const char* build_directory) {
+Task<void> BuildSystem::Build(const char* build_directory, ContentDependencySchema schema) {
     if (!build_directory || !*build_directory)
         co_return LogAndMakeError("BuildSystem: build directory is empty");
+    if (schema.fields.empty())
+        co_return LogAndMakeError("BuildSystem: scripts exported no content dependency schema");
 
     auto& registry = res_m_.GetAssetRegistry();
 
@@ -539,8 +541,8 @@ Task<void> BuildSystem::Build(const char* build_directory) {
             }
 
             ContentDependencies deps;
-            CollectPrefabDependencies(eastl::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()),
-                                      registry, deps);
+            CollectContentDependencies(eastl::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()),
+                                       schema, deps);
             for (const uint64_t mesh : deps.meshes) {
                 AddNeed(plan, mesh, ResKind::Mesh);
                 mesh_ids.insert(mesh);

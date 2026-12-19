@@ -4,10 +4,9 @@
 #   tools/agent/deps-probe.sh
 #
 # `tools/deps_probe.cpp` walks a scene and a prefab through the same
-# `CollectSceneDependencies`/`CollectPrefabDependencies` the build uses and requires the walk to
-# find the mesh of `ModelRender` and the animation artifact of `Skeleton`. A clip that the walk
-# misses is not an error anywhere: the model simply ships without its clips and the rig finds
-# nothing to play at runtime.
+# `CollectContentDependencies` the build uses. It supplies a schema shaped like the one the
+# script components export and requires the walk to route each field to its channel. A clip or
+# mesh that the walk misses is not an error anywhere: the pak simply ships without it.
 set -euo pipefail
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/env.sh"
 

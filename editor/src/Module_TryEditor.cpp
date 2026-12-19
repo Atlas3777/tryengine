@@ -21,6 +21,7 @@
 #include "engine/platform/Directory.hpp"
 #include "engine/resources/AssetTypes.hpp"
 #include "engine/resources/AsyncFileManager.hpp"
+#include "engine/resources/ContentAssets.hpp"
 #include "engine/resources/ResourceManager.hpp"
 
 // Биндинг домена дерева — ДО using namespace das (иначе коллизии имён)
@@ -199,7 +200,11 @@ void CreateBuild(const char* build_path, das::Context* ctx) {
     }
     auto& build_system = try_ctx->engine.Get<tryeditor::BuildSystem>();
     LogInfo("CreateBuild CPP");
-    tryengine::async::RunAndForget(tryengine::async::ThreadPool(), build_system.Build(build_path));
+    // The schema lives in the scripts; the build worker runs in C++, so take the immutable
+    // snapshot on this thread before handing the job over.
+    tryengine::async::RunAndForget(
+        tryengine::async::ThreadPool(),
+        build_system.Build(build_path, tryengine::resources::SnapshotContentDependencySchema()));
 }
 
 // Редактор не монтирует паки: loose-бандлы разбирает C++ из `game/bundles/*.bundle` и

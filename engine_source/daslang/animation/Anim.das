@@ -30,6 +30,7 @@ require tryengine/content/AssetCache
 require tryengine/content/Content
 require tryengine/ecs/EcsIO
 require tryengine/core/Log
+require tryResources
 
 //! One animated property of one joint.
 struct AnimChannel {
@@ -450,17 +451,9 @@ def public EnsureClips(eid : EntityId) : AnimClipsState {
 //! The text layer learns the animation artifact a scene or prefab names without spawning it.
 [init]
 def RegisterSkeletonTextDeps() {
-    EcsIO::RegisterComponentDeps(Ecs::ecs_hash(type<Skeleton>),
-        @(var cfg : ConfigFormat::StructField?; var deps : EcsIO::EcsTemplateDeps) : void {
-            if (cfg == null) {
-                return
-            }
-            var skeleton : Skeleton = Skeleton()
-            EcsIO::ReadInto(cfg, skeleton)
-            if (skeleton.clips != 0ul && !deps.clips.contains(skeleton.clips)) {
-                deps.clips |> push(skeleton.clips)
-            }
-        })
+    EcsIO::RegisterComponentDeps(type<Skeleton>, [
+        EcsIO::ComponentDepsField(field = "clips", kind = ContentDependencyKind.Clip),
+    ])
 }
 
 // --- Playback ---------------------------------------------------------------------------

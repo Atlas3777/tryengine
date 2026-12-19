@@ -221,20 +221,10 @@ def public ApplyToEntity(target_eid : EntityId; verbose : bool = true) : bool {
 //! loader requests exactly these ids before anything is created.
 [init]
 def RegisterModelTextDeps() {
-    EcsIO::RegisterComponentDeps(Ecs::ecs_hash(type<ModelRender>),
-        @(var cfg : ConfigFormat::StructField?; var deps : EcsIO::EcsTemplateDeps) : void {
-            if (cfg == null) {
-                return
-            }
-            var model : ModelRender = ModelRender()
-            EcsIO::ReadInto(cfg, model)
-            if (model.mesh != 0ul && !deps.meshes.contains(model.mesh)) {
-                deps.meshes |> push(model.mesh)
-            }
-            if (model.material != 0ul && !deps.materials.contains(model.material)) {
-                deps.materials |> push(model.material)
-            }
-        })
+    EcsIO::RegisterComponentDeps(type<ModelRender>, [
+        EcsIO::ComponentDepsField(field = "mesh", kind = ContentDependencyKind.Mesh),
+        EcsIO::ComponentDepsField(field = "material", kind = ContentDependencyKind.Material),
+    ])
 }
 
 //! Drops the resolved pointers of every entity. A restored snapshot carries raw pointer
