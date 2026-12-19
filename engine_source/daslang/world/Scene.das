@@ -293,6 +293,23 @@ def public LoadById(id : uint64) : bool {
     return true
 }
 
+//! Applies a scene from text that is already in memory. The editor's Play Current Scene
+//! uses it for the live world: no file is read, no file is written, and unsaved edits are
+//! part of the scene that starts. Like a document load it starts the scene's scripts and
+//! announces the load before returning.
+def public LoadText(text : string; name : string; path : string) : bool {
+    var scene_text = text
+    var deps : Content::Dependencies
+    var compiled <- CompileScene(0ul, scene_text, deps)
+    if (!ApplyTemplateWithDeps(compiled, deps, name, path)) {
+        return false
+    }
+
+    Ecs::DispatchScripts()
+    NotifySceneLoaded(scene_context.scene_name, scene_context.scene_path, false)
+    return true
+}
+
 //! Swaps the world for a compiled scene: validates that every resource it names is resident,
 //! installs the resource set and spawns the plan. Everything is checked before the world is
 //! touched, so a cold cache is one clear error instead of a half-applied scene.
@@ -300,8 +317,17 @@ def private ApplyTemplate(var compiled : Ecs::EcsTemplate?; id : uint64) : bool 
     if (compiled == null) {
         return false
     }
+    var deps <- AssetCache::Dependencies(id)
+    let resolved = Assets::PathOf(id)
+    return ApplyTemplateWithDeps(compiled, deps, Content::Stem(resolved), resolved)
+}
 
-    let deps <- AssetCache::Dependencies(id)
+def private ApplyTemplateWithDeps(var compiled : Ecs::EcsTemplate?; var deps : Content::Dependencies;
+                                  name, path : string) : bool {
+    if (compiled == null) {
+        return false
+    }
+
     for (mesh_id in deps.meshes) {
         if (!ResourceIsReadyMesh(mesh_id)) {
             LogError("scene mesh {mesh_id:d} is not loaded; preload the scene first")
@@ -315,10 +341,9 @@ def private ApplyTemplate(var compiled : Ecs::EcsTemplate?; id : uint64) : bool 
         }
     }
 
-    let resolved = Assets::PathOf(id)
     UnloadActiveScene()
-    scene_context.scene_name = Content::Stem(resolved)
-    scene_context.scene_path = resolved
+    scene_context.scene_name = name
+    scene_context.scene_path = path
 
     // The dependency set was collected while reading, so the active scene releases exactly
     // what it requested.
@@ -440,6 +465,14 @@ def private SceneRoots() : array<EntityId> {
     return <- roots
 }
 
+//! Serialized text of the live world without changing the active resource set. Play Current
+//! Scene uses this: the scene is not written to disk, and the editor's resource holds stay
+//! intact until the play scene takes over.
+def public CaptureSceneText() : string {
+    return EcsIO::WriteTemplateRoots(SceneRoots(), EcsIO::EcsTemplateKind.Scene,
+                                     Content::Stem(scene_context.scene_path))
+}
+
 //! Serialized text of the open scene. The writer walks the live world, so the result is the
 //! same format `EcsIO::ReadTemplate` consumes.
 def public SaveSceneText() : string {
@@ -460,8 +493,7 @@ def public SaveSceneText() : string {
         }
     }
 
-    return EcsIO::WriteTemplateRoots(SceneRoots(), EcsIO::EcsTemplateKind.Scene,
-                                     Content::Stem(scene_context.scene_path))
+    return CaptureSceneText()
 }
 
 struct SceneHeader {

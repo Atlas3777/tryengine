@@ -62,7 +62,9 @@ def public SetGameViewOnPlay(enabled : bool) {
     g_game_view_on_play = enabled
 }
 
-def public BeginPlay() {
+//! Snapshot of everything Play replaces: the world and its GC chunks, the scene resource
+//! set, the selection and the editor history. EndPlay installs it back.
+def private SavePlayState() {
     // The editor history describes the authored world; the play snapshot replaces the whole
     // world and Stop restores it, so entries from before Play would describe nothing.
     UndoRedo::ClearHistory()
@@ -82,7 +84,9 @@ def public BeginPlay() {
     // The editor has no paks: parse game/bundles and register them in the same catalog the
     // game fills from PakManager. The game's GameStart then mounts bundles by name.
     ReloadLooseBundles()
-    GameStart()
+}
+
+def private EnterPlayView() {
     TimeReset(game_clock)
 
     g_game_view_fullscreen = false
@@ -90,6 +94,25 @@ def public BeginPlay() {
     if (g_game_view_on_play) {
         g_game_view_fullscreen = EditorWindows::MaximizePanel("Game View")
     }
+}
+
+def public BeginPlay() {
+    SavePlayState()
+    GameStart()
+    EnterPlayView()
+}
+
+//! Play the scene the editor has open: the live world is serialized in memory (not written to
+//! disk), so unsaved edits are exactly what starts, and the normal scene load path spawns it
+//! fresh, announces the load and runs the scripts' [on_attach]. The editor camera survives
+//! the swap through `Editor`'s saved transform; Stop restores the same snapshot as Play.
+def public BeginPlayCurrentScene() {
+    SavePlayState()
+    // The writer walks the live world and leaves the editor resource set alone; the play
+    // scene's own apply releases it and holds what the text names.
+    let scene_text = Scene::CaptureSceneText()
+    Game::StartWithScene(scene_text, Scene::GetSceneName(), Scene::GetScenePath())
+    EnterPlayView()
 }
 
 def public EndPlay() {

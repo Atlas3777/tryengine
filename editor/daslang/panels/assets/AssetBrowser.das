@@ -141,6 +141,15 @@ var private g_ctx_target_domain : StorageDomain = StorageDomain.Game
 var private g_ctx_parent_path = ""
 var private g_ctx_action = ""
 
+// Drag&drop into folders. The drop copies the payload path into module state and the move
+// runs after the tree walk, like a context-menu action: moving a file rebuilds the trees and
+// must not invalidate the folders array the walk is reading.
+var private g_drop_targets : table<string; DragDropTargetState>
+var private g_drop_pending = false
+var private g_drop_source_path = ""
+var private g_drop_target_folder = ""
+var private g_drop_domain : StorageDomain = StorageDomain.Game
+
 let private AB_CONTEXT_MENU : string = "asset_browser_context"
 
 [init]
@@ -743,6 +752,68 @@ def private UniqueAssetPath(folder : string; source_path : string) : string {
     return direct
 }
 
+def private RequestAssetDrop(source_path : string; folder : string; domain : StorageDomain) {
+    if (empty(source_path) || empty(folder) || source_path == folder) {
+        return
+    }
+    if (FileSystemUtils::IsDirectory(source_path) && starts_with(folder, "{source_path}/")) {
+        return
+    }
+    g_drop_pending = true
+    g_drop_source_path = source_path
+    g_drop_target_folder = folder
+    g_drop_domain = domain
+}
+
+def private DrawFolderDropTarget(key : string; folder : string; domain : StorageDomain) {
+    drag_drop_target(g_drop_targets[key]) {
+        let payload = AcceptDragDropPayload("Asset", ImGuiDragDropFlags.None)
+        if (payload != null) {
+            var dropped : AssetItem
+            unsafe {
+                dropped = (reinterpret<AssetItem? const>(payload.Data))[0]
+            }
+            RequestAssetDrop(dropped.path, folder, domain)
+        }
+    }
+}
+
+//! Applies a drop once the browser is done walking its trees. A move keeps the directory the
+//! user is looking at open (falling back to the destination if that folder was itself moved).
+def private ApplyAssetDrop() {
+    if (!g_drop_pending) {
+        return
+    }
+    g_drop_pending = false
+    let source = g_drop_source_path
+    let folder = g_drop_target_folder
+    let domain = g_drop_domain
+    g_drop_source_path = ""
+    g_drop_target_folder = ""
+    if (empty(source) || empty(folder) || PathParent(source) == folder) {
+        return
+    }
+
+    var open_folder = ""
+    assume folders = get_folders(domain)
+    if (current_folder_idx >= 0 && current_folder_idx < length(folders)) {
+        open_folder = folders[current_folder_idx].path
+    }
+
+    let destination = UniqueAssetPath(folder, source)
+    if (destination == source || !asset_move_path(source, destination)) {
+        return
+    }
+    if (!empty(open_folder) && SelectFolderPath(domain, open_folder)) {
+        return
+    }
+    if (FileSystemUtils::IsDirectory(destination)) {
+        SelectFolderPath(domain, destination)
+    } else {
+        SelectAssetPath(destination)
+    }
+}
+
 def private ProcessContextAction() {
     if (empty(g_ctx_action)) {
         return
@@ -972,6 +1043,7 @@ def public DrawAssetBrowser() {
                 }
             }
             ProcessContextAction()
+            ApplyAssetDrop()
             DrawCreateAssetDialog()
             DrawRenameDialog()
             DrawNewFolderDialog()
@@ -1011,6 +1083,7 @@ def DrawFolderTreeNode(folder_idx : int; let folders) {
             OpenPopup(AB_CONTEXT_MENU)
         }
         DrawRowContextMenu()
+        DrawFolderDropTarget("tree|{folders[folder_idx].path}", folders[folder_idx].path, current_domain)
 
         if (opened) {
             if (has_children) {
@@ -1136,6 +1209,7 @@ def DrawFolderContent(let folders; folder_idx : int) {
                     OpenPopup(AB_CONTEXT_MENU)
                 }
                 DrawRowContextMenu()
+                DrawFolderDropTarget("content|{folders[child_idx].path}", folders[child_idx].path, current_domain)
             }
         }
 
@@ -1189,5 +1263,6 @@ def DrawFolderContent(let folders; folder_idx : int) {
             OpenPopup(AB_CONTEXT_MENU)
         }
         DrawRowContextMenu()
+        DrawFolderDropTarget("content|{folders[folder_idx].path}", folders[folder_idx].path, current_domain)
     }
 }

@@ -585,7 +585,7 @@ def DrawPlayControls() {
     // 1. How much room the buttons need in the current mode.
     var total_w = 0.0f
     if (!is_playing) {
-        total_w = CalcTextSize("Play").x + pad * 2.0f
+        total_w = CalcTextSize("Play").x + pad * 2.0f + spacing + CalcTextSize("Play Current Scene").x + pad * 2.0f
         if (!healthy) {
             total_w += spacing + CalcTextSize("scripts broken - F5").x
         }
@@ -603,6 +603,8 @@ def DrawPlayControls() {
     if (!is_playing) {
         with_disabled(!healthy) {
             if (button(PLAY_BTN, (text = "Play"))) { BeginPlay() }
+            same_line()
+            if (button(PLAY_SCENE_BTN, (text = "Play Current Scene"))) { BeginPlayCurrentScene() }
         }
         if (!healthy) {
             same_line()
