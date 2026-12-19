@@ -101,7 +101,8 @@ void Logger::log(LogLevel level, LogCategory category, eastl::string_view file, 
 void Logger::dispatch(const LogRecord& record) {
     std::lock_guard lock(m_mutex);
     for (auto& sink : m_sinks)
-        sink->write(record);
+        if (m_trace_enabled || record.level >= sink->min_level())
+            sink->write(record);
 }
 
 void ConsoleLogSink::write(const LogRecord& record) {

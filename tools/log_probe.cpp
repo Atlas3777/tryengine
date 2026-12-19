@@ -72,7 +72,8 @@ int main() {
     Check(file_text.find("info probe") != std::string::npos, "file has the INFO line");
     Check(file_text.find("[WARN] [Physics] warn probe") != std::string::npos, "file line carries level and category");
     Check(file_text.find("error probe") != std::string::npos, "file has the ERROR line");
-    Check(file_text.find("trace probe") != std::string::npos, "file has the TRACE line");
+    Check(file_text.find("trace probe") == std::string::npos, "file skips the TRACE line");
+    Check(file_text.find("[TRACE]") == std::string::npos, "file has no TRACE records");
 
     // Filter by importance: only errors.
     LogHistory::session().set_filter(LevelsMask({LogLevel::Error, LogLevel::Critical}), ~0u);
@@ -94,6 +95,16 @@ int main() {
     LogInfo(LogCategory::Physics, "second physics line");
     Check(LogHistory::session().view_newest_sequence() != newest, "newest sequence advances");
     Check(LogHistory::session().view_count() == 2, "both physics lines are visible");
+
+    // The app flag: otherwise Trace is dropped before the console and file, but it can be
+    // switched on for a whole run.
+    LogHistory::session().clear();
+    Logger::instance().set_trace_enabled(true);
+    LogTrace("trace with flag");
+    const std::string flagged = ReadFile(path);
+    Check(flagged.find("trace with flag") != std::string::npos, "trace flag lets TRACE reach the file");
+    Logger::instance().set_trace_enabled(false);
+    Check(LogHistory::session().count() == 1, "the flag still records into the ring");
 
     LogHistory::session().clear();
     Check(LogHistory::session().count() == 0, "Clear empties the ring");

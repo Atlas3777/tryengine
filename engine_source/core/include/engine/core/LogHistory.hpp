@@ -138,6 +138,11 @@ void EndPlayLog();
 class HistoryLogSink final : public ILogSink {
 public:
     void write(const LogRecord& record) override;
+
+    //! The rings keep Trace too: the Log window has a level filter for it.
+    LogLevel min_level() const noexcept override {
+        return LogLevel::Trace;
+    }
 };
 
 }  // namespace tryengine::core

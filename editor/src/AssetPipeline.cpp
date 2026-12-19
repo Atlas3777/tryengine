@@ -344,7 +344,7 @@ AssetPipeline::AssetPipeline(AssetRegistry& registry) : registry_(registry) {}
 
 void AssetPipeline::RegisterArtifactPaths(const AssetMountPoint& mount, uint64_t main_guid,
                                           const eastl::vector<uint64_t>& sub_assets) const {
-    LogInfo(LogCategory::Importer, "add to registry: main guid - {}", main_guid);
+    LogTrace(LogCategory::Importer, "add to registry: main guid - {}", main_guid);
     if (sub_assets.empty()) {
         registry_.RegisterLooseArtifact(
             main_guid, tryengine::fmt::format("{}/runtime/{}/0", mount.artifacts_dir.c_str(), main_guid));
@@ -574,7 +574,7 @@ Task<void> WriteArtifacts(const AssetMountPoint& mount, const ImportResult& res,
 
     for (const auto& artifact : res.artifacts) {
         auto path = MakeArtifactPath(mount, res.main_guid, artifact);
-        LogInfo(LogCategory::Importer, "Write Path artifact: {}", path.c_str());
+        LogTrace(LogCategory::Importer, "Write Path artifact: {}", path.c_str());
         write_handles.push_back(file_manager.WriteChunkAsyncCopy(path.c_str(), artifact.bytes));
     }
 

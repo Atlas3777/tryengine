@@ -65,7 +65,8 @@ def private EnsureInit() {
     ]
     for (i in range(length(levels))) {
         var row : ToggleState
-        row.value = true
+        // Trace is one click away, but the panel opens with the readable default (>= Info).
+        row.value = levels[i] != LogSeverity.Trace
         level_rows[i] = row
     }
     for (i in range(length(categories))) {

@@ -84,6 +84,13 @@ public:
     virtual void write(const LogRecord& record) = 0;
 
     virtual void flush() {}
+
+    //! The quietest level this sink accepts. The console and the log file default to Info:
+    //! Trace is diagnostics for the in-memory rings, which override this to keep every level
+    //! so the Log window can show it on request.
+    virtual LogLevel min_level() const noexcept {
+        return LogLevel::Info;
+    }
 };
 
 // Центральный диспетчер. Владеет sink'ами, потокобезопасен.
@@ -104,6 +111,16 @@ public:
         return m_min_level;
     }
 
+    //! When true, sinks receive Trace even if their own min_level is higher. The apps turn
+    //! this on with `--log-trace`, so a normal run keeps the console and file at Info.
+    void set_trace_enabled(const bool enabled) noexcept {
+        m_trace_enabled = enabled;
+    }
+
+    [[nodiscard]] bool trace_enabled() const noexcept {
+        return m_trace_enabled;
+    }
+
     void log(LogLevel level, LogCategory category, const std::source_location& location, eastl::string_view message);
     // Источник, который нельзя выразить через std::source_location (строки скрипта).
     void log(LogLevel level, LogCategory category, eastl::string_view file, uint32_t line, eastl::string_view message);
@@ -115,6 +132,7 @@ private:
 
     eastl::vector<eastl::unique_ptr<ILogSink>> m_sinks;
     LogLevel m_min_level = LogLevel::Trace;
+    bool m_trace_enabled = false;
     std::mutex m_mutex;
 };
 

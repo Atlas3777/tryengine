@@ -32,6 +32,21 @@
 
 namespace tryeditor {
 
+namespace {
+
+// Размер панели приходит из скрипта. Свёрнутый или слишком узкий док отдаёт неположительный
+// content region; приведение отрицательного float к uint32_t заворачивалось в ~4e9, граф
+// пытался выделить гигантские текстуры, а пассы падали следом. Держим настоящий небольшой
+// экстент: 1 для мусора и потолок, который заведомо больше любого монитора.
+uint32_t SanitizeViewportExtent(float value) {
+    constexpr float kMaxViewportExtent = 8192.0f;
+    if (!(value >= 1.0f))  // also rejects NaN
+        return 1;
+    return static_cast<uint32_t>(value > kMaxViewportExtent ? kMaxViewportExtent : value);
+}
+
+}  // namespace
+
 // TODO: Задержка инвалидации (Debouncing / Resize End)
 // Во время взаимодействия с GUI (когда пользователь зажал зажатый края окна и тянет его):
 // Во время драга не пересоздавать текстуры сцены каждый кадр, а растягивать имеющуюся текстуру через UV в ImGui.
@@ -192,7 +207,7 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
     auto size_res = script.SimpleReturnUnsafe<"GetEditorViewportSize", das::float2>();
     VkExtent2D scene_viewport{1, 1};
     if (size_res.has_value())
-        scene_viewport = {std::max(1u, (uint32_t) size_res->x), std::max(1u, (uint32_t) size_res->y)};
+        scene_viewport = {SanitizeViewportExtent(size_res->x), SanitizeViewportExtent(size_res->y)};
 
     if (scene_viewport.width != last_viewport_size_.width || scene_viewport.height != last_viewport_size_.height) {
         rg_.Invalidate();
@@ -202,7 +217,7 @@ void EditorRender::Render(tryengine::core::Engine& engine, tryengine::graphics::
     auto size_game_res = script.SimpleReturnUnsafe<"GetGameViewportSize", das::float2>();
     VkExtent2D scene_game_viewport{1, 1};
     if (size_game_res.has_value())
-        scene_game_viewport = {std::max(1u, (uint32_t) size_game_res->x), std::max(1u, (uint32_t) size_game_res->y)};
+        scene_game_viewport = {SanitizeViewportExtent(size_game_res->x), SanitizeViewportExtent(size_game_res->y)};
 
     if (scene_game_viewport.width != last_game_viewport_size_.width ||
         scene_game_viewport.height != last_game_viewport_size_.height) {

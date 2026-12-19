@@ -32,6 +32,13 @@ require tryeditor/core/EditorWindows
 
 var scene_viewport_size : float2 = float2(600, 600)
 
+//! The render graph allocates textures of exactly this size. A narrow or collapsed dock
+//! reports a non-positive content region, and a negative float reaches the renderer as a
+//! huge unsigned extent; keep the size a real, small positive extent instead.
+def private SanitizeViewportSize(size : float2) : float2 {
+    return float2(max(1.0f, size.x), max(1.0f, size.y))
+}
+
 var scene_viewport_mouse : Mouse
 
 var scene_game_viewport_size : float2 = float2(600, 600)
@@ -193,7 +200,7 @@ def DrawSceneViewPort(){
     window(SCENE_VIEW_WND, (text = SceneViewportTitle(), closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
         EditorWindows::AfterWindowBegin("Scene View")
         let img = GetEditorCameraViewImage()
-        scene_viewport_size = GetContentRegionAvail()
+        scene_viewport_size = SanitizeViewportSize(GetContentRegionAvail())
         ResetMouse()
 
         if (img != null) {
@@ -269,7 +276,7 @@ def DrawGameSceneViewPort(){
         SetGameViewportFocused(IsWindowFocused())
 
         let img = GetGameCameraViewImage()
-        scene_game_viewport_size = GetContentRegionAvail()
+        scene_game_viewport_size = SanitizeViewportSize(GetContentRegionAvail())
 
         if (img != null) {
             image(SCENE_VIEW, (user_texture_id = ImTextureRef(intptr(img)),

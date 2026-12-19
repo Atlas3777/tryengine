@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "bench/BenchApp.hpp"
+#include "engine/core/Log.hpp"
 
 namespace {
 
@@ -47,6 +48,10 @@ int main(const int argc, char** argv) {
         options.dump_path = dump;
 
     for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--log-trace") == 0) {
+            tryengine::core::Logger::instance().set_trace_enabled(true);
+            continue;
+        }
         if (std::strcmp(argv[i], "--show") == 0) {
             options.show_window = true;
             continue;
@@ -78,7 +83,7 @@ int main(const int argc, char** argv) {
         if (argv[i][0] == '-') {
             std::fprintf(stderr,
                          "usage: bench [script.das] [--show|--hide] [--fullscreen] [--size WxH] [--offscreen] "
-                         "[--video fifo]\n");
+                         "[--video fifo] [--log-trace]\n");
             return 2;
         }
         options.script = argv[i];

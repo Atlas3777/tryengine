@@ -255,8 +255,8 @@ tryengine::Result<eastl::vector<uint8_t>> MeshProcessor::ProcessPrimitive(const 
     }
 
     eastl::string attr_str = AttributeFlagsToString(attr_flags);
-    LogInfo("Mesh primitive processed successfully: {} vertices, {} indices, attributes: [{}]", v_count, index_count,
-            attr_str.c_str());
+    LogTrace("Mesh primitive processed successfully: {} vertices, {} indices, attributes: [{}]", v_count, index_count,
+             attr_str.c_str());
 
     MeshHeader header;
     header.attribute_flags = static_cast<MeshAttributeFlags>(attr_flags);
