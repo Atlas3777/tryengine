@@ -61,7 +61,7 @@ typedef public LoaderCallback = function<() : void>
 // One already-addressed document. The editor resolves a file path to its uid first; the game
 // lets a bundle fill the queue from its catalog.
 struct public LoaderDocumentRequest {
-    kind : string
+    kind : Content::DocumentKind
     id : uint64
 }
 
@@ -76,9 +76,35 @@ struct public LoaderRequest {
 
     //! Editor form: a scene/prefab file that was resolved to its uid before the request.
     //! The game never calls this; a bundled document comes from the catalog.
-    def static AddDocument(var self : LoaderRequest; kind : string; id : uint64) {
+    def static AddDocument(var self : LoaderRequest; kind : Content::DocumentKind; id : uint64) {
         self.documents |> push(LoaderDocumentRequest(kind = kind, id = id))
     }
+}
+
+//! Per-kind document operations. The operations are chosen once when the job is queued and
+//! carried by the job, so advancing or cancelling never asks the kind again.
+typedef private DocumentRequest = function<(id : uint64) : bool>
+typedef private DocumentAdvance = function<(id : uint64) : AssetCache::AssetState>
+typedef private DocumentCancel = function<(id : uint64) : void>
+
+struct private DocumentOps {
+    name    : string
+    phase   : LoadPhase
+    request : DocumentRequest
+    advance : DocumentAdvance
+    cancel  : DocumentCancel
+}
+
+let private DOC_SCENE = DocumentOps(name = "scene", phase = LoadPhase.Scenes,
+    request = @@Scene::Request, advance = @@Scene::Advance, cancel = @@Scene::Cancel)
+let private DOC_PREFAB = DocumentOps(name = "prefab", phase = LoadPhase.Prefabs,
+    request = @@Prefab::Request, advance = @@Prefab::Advance, cancel = @@Prefab::Cancel)
+
+def private DocumentOpsOf(kind : Content::DocumentKind) : DocumentOps {
+    if (kind == Content::DocumentKind.Scene) {
+        return DOC_SCENE
+    }
+    return DOC_PREFAB
 }
 
 enum private ResourceJobKind {
@@ -89,10 +115,33 @@ enum private ResourceJobKind {
     Heightmap
 }
 
-//! One queued document. `phase` is fixed when the job is queued: the queue is the plan, so no
-//! pass has to ask a kind what it is.
+//! One additional resource a loaded resource names. A mesh names the material baked into its
+//! artifact; any other kind can name its own follow-up resources the same way.
+struct private ResourceDep {
+    kind : ResourceJobKind
+    id   : uint64
+}
+
+typedef private ResourceRequest = lambda<(id : uint64) : void>
+typedef private ResourceRelease = lambda<(id : uint64) : void>
+typedef private ResourceBool = lambda<(id : uint64) : bool>
+typedef private ResourceAfterReady = function<(id : uint64) : array<ResourceDep>>
+
+struct private ResourceOps {
+    name        : string
+    request     : ResourceRequest
+    release     : ResourceRelease
+    ready       : ResourceBool
+    failed      : ResourceBool
+    after_ready : ResourceAfterReady
+}
+
+//! One queued document. `phase` and the operations are fixed when the job is queued: the queue
+//! is the plan, so no pass has to ask a kind what it is.
 struct private AssetJob {
     phase : LoadPhase
+    kind  : Content::DocumentKind
+    ops   : DocumentOps
     id    : uint64
     done  : bool
 }
@@ -100,7 +149,8 @@ struct private AssetJob {
 //! One mesh/material/texture/font the requested documents depend on.
 struct private ResourceJob {
     kind : ResourceJobKind
-    id : uint64
+    ops  : ResourceOps
+    id   : uint64
     //! Asset that named this resource (a document path), or "request"/"catalog". Diagnostics
     //! only.
     source : string
@@ -221,33 +271,25 @@ def private NextPhase(phase : LoadPhase) : LoadPhase {
 // Document jobs
 // ---------------------------------------------------------------------------
 
-//! Queues one document by uid in its phase. A record that already exists (loading, ready or
-//! failed) is not requested again, so a repeated load of unchanged content does no I/O.
-def private QueueDocument(phase : LoadPhase; id : uint64) : bool {
+//! Queues one document by uid. A record that already exists (loading, ready or failed) is not
+//! requested again, so a repeated load of unchanged content does no I/O.
+def private QueueDocument(kind : Content::DocumentKind; id : uint64) : bool {
     if (id == 0ul || !Assets::Known(id)) {
         return false
     }
 
+    let ops = DocumentOpsOf(kind)
     for (job in g_asset_jobs) {
-        if (job.phase == phase && job.id == id) {
+        if (job.kind == kind && job.id == id) {
             return true
         }
     }
 
-    var requested = false
-    if (phase == LoadPhase.Scenes) {
-        requested = Scene::Request(id)
-    } elif (phase == LoadPhase.Prefabs) {
-        requested = Prefab::Request(id)
-    } else {
-        LogError("loader phase '{PhaseName(phase)}' is not a document phase")
-        return false
-    }
-    if (!requested) {
+    if (!ops.request(id)) {
         return false
     }
 
-    g_asset_jobs |> push(AssetJob(phase = phase, id = id))
+    g_asset_jobs |> push(AssetJob(phase = ops.phase, kind = kind, ops = ops, id = id))
     return true
 }
 
@@ -268,12 +310,12 @@ def private QueueBundle(name : string) : bool {
             continue
         }
         if (kind == "scene") {
-            if (!QueueDocument(LoadPhase.Scenes, id)) {
+            if (!QueueDocument(Content::DocumentKind.Scene, id)) {
                 LogError("scene '{Catalog::KeyAt(index)}' is not readable")
                 return false
             }
         } elif (kind == "prefab") {
-            if (!QueueDocument(LoadPhase.Prefabs, id)) {
+            if (!QueueDocument(Content::DocumentKind.Prefab, id)) {
                 LogError("prefab '{Catalog::KeyAt(index)}' is not readable")
                 return false
             }
@@ -290,24 +332,6 @@ def private QueueBundle(name : string) : bool {
     return true
 }
 
-def private AdvanceDocument(job : AssetJob) : AssetCache::AssetState {
-    if (job.phase == LoadPhase.Scenes) {
-        return Scene::Advance(job.id)
-    }
-    if (job.phase == LoadPhase.Prefabs) {
-        return Prefab::Advance(job.id)
-    }
-    return AssetCache::AssetState.Failed
-}
-
-def private CancelDocument(job : AssetJob) {
-    if (job.phase == LoadPhase.Scenes) {
-        Scene::Cancel(job.id)
-    } elif (job.phase == LoadPhase.Prefabs) {
-        Prefab::Cancel(job.id)
-    }
-}
-
 // Polls one phase: advances its records, adds dependencies of ready documents and queues the
 // prefab documents a document instantiates. Kind-specific validation and error printing live
 // in the kind's compile function.
@@ -319,7 +343,7 @@ def private ProcessJobs(phase : LoadPhase) {
             continue
         }
 
-        let state = AdvanceDocument(job)
+        let state = job.ops.advance(job.id)
         if (state == AssetCache::AssetState.Failed) {
             Fail("'{Assets::PathOf(job.id)}' failed to load")
             return
@@ -343,7 +367,7 @@ def private ProcessJobs(phase : LoadPhase) {
                 Fail("'{path}': prefab {prefab_id:d} is not in the loaded bundles")
                 return
             }
-            if (!QueueDocument(LoadPhase.Prefabs, prefab_id)) {
+            if (!QueueDocument(Content::DocumentKind.Prefab, prefab_id)) {
                 Fail("'{path}': prefab '{Assets::PathOf(prefab_id)}' was not found")
                 return
             }
@@ -364,77 +388,75 @@ def private NotifyReady() {
 // ---------------------------------------------------------------------------
 // Resource jobs
 // ---------------------------------------------------------------------------
-// Five resource kinds, each with its own request/release/ready/failed operation. The loader
-// owns the whole table so "where is a texture requested" is one place; a new kind is a compile
-// error until every operation handles it.
+// Each kind names its operations once. The operations are chosen when the job is queued and
+// carried by the job; nothing asks the kind again while the queue advances.
 
-def private RequestResource(kind : ResourceJobKind; id : uint64) {
-    if (kind == ResourceJobKind.Mesh) {
-        RequestLoadMesh(id)
-    } elif (kind == ResourceJobKind.Material) {
-        RequestLoadMaterial(id)
-    } elif (kind == ResourceJobKind.Texture) {
-        RequestLoadTexture(id)
-    } elif (kind == ResourceJobKind.Font) {
-        RequestLoadFont(id)
-    } else {
-        RequestLoadHeightmap(id)
-    }
+[unused_argument(id)]
+def private NoResourceDeps(id : uint64) : array<ResourceDep> {
+    return <- array<ResourceDep>()
 }
 
-def private ReleaseResource(kind : ResourceJobKind; id : uint64) {
-    if (kind == ResourceJobKind.Mesh) {
-        ReleaseMeshResource(id)
-    } elif (kind == ResourceJobKind.Material) {
-        ReleaseMaterialResource(id)
-    } elif (kind == ResourceJobKind.Texture) {
-        ReleaseTextureResource(id)
-    } elif (kind == ResourceJobKind.Font) {
-        ReleaseFontResource(id)
-    } else {
-        ReleaseHeightmapResource(id)
+//! The default material is baked into the mesh artifact, so it is known only once the mesh is
+//! loaded. It is an ordinary follow-up dependency, not a special kind of resource.
+def private MeshResourceDeps(id : uint64) : array<ResourceDep> {
+    var deps : array<ResourceDep>
+    let material = MeshDefaultMaterial(id)
+    if (material != 0ul) {
+        deps |> push(ResourceDep(kind = ResourceJobKind.Material, id = material))
     }
+    return <- deps
 }
 
-def private ResourceReady(kind : ResourceJobKind; id : uint64) : bool {
+let private OPS_MESH = ResourceOps(
+    name = "mesh",
+    request = @(id : uint64) => RequestLoadMesh(id),
+    release = @(id : uint64) => ReleaseMeshResource(id),
+    ready = @(id : uint64) => ResourceIsReadyMesh(id),
+    failed = @(id : uint64) => ResourceIsFailedMesh(id),
+    after_ready = @@MeshResourceDeps)
+let private OPS_MATERIAL = ResourceOps(
+    name = "material",
+    request = @(id : uint64) => RequestLoadMaterial(id),
+    release = @(id : uint64) => ReleaseMaterialResource(id),
+    ready = @(id : uint64) => ResourceIsReadyMaterial(id),
+    failed = @(id : uint64) => ResourceIsFailedMaterial(id),
+    after_ready = @@NoResourceDeps)
+let private OPS_TEXTURE = ResourceOps(
+    name = "texture",
+    request = @(id : uint64) => RequestLoadTexture(id),
+    release = @(id : uint64) => ReleaseTextureResource(id),
+    ready = @(id : uint64) => ResourceIsReadyTexture(id),
+    failed = @(id : uint64) => ResourceIsFailedTexture(id),
+    after_ready = @@NoResourceDeps)
+let private OPS_FONT = ResourceOps(
+    name = "font",
+    request = @(id : uint64) => RequestLoadFont(id),
+    release = @(id : uint64) => ReleaseFontResource(id),
+    ready = @(id : uint64) => ResourceIsReadyFont(id),
+    failed = @(id : uint64) => ResourceIsFailedFont(id),
+    after_ready = @@NoResourceDeps)
+let private OPS_HEIGHTMAP = ResourceOps(
+    name = "heightmap",
+    request = @(id : uint64) => RequestLoadHeightmap(id),
+    release = @(id : uint64) => ReleaseHeightmapResource(id),
+    ready = @(id : uint64) => ResourceIsReadyHeightmap(id),
+    failed = @(id : uint64) => ResourceIsFailedHeightmap(id),
+    after_ready = @@NoResourceDeps)
+
+def private ResourceOpsOf(kind : ResourceJobKind) : ResourceOps {
     if (kind == ResourceJobKind.Mesh) {
-        return ResourceIsReadyMesh(id)
+        return OPS_MESH
     }
     if (kind == ResourceJobKind.Material) {
-        return ResourceIsReadyMaterial(id)
+        return OPS_MATERIAL
     }
     if (kind == ResourceJobKind.Texture) {
-        return ResourceIsReadyTexture(id)
+        return OPS_TEXTURE
     }
     if (kind == ResourceJobKind.Font) {
-        return ResourceIsReadyFont(id)
+        return OPS_FONT
     }
-    return ResourceIsReadyHeightmap(id)
-}
-
-def private ResourceFailed(kind : ResourceJobKind; id : uint64) : bool {
-    if (kind == ResourceJobKind.Mesh) {
-        return ResourceIsFailedMesh(id)
-    }
-    if (kind == ResourceJobKind.Material) {
-        return ResourceIsFailedMaterial(id)
-    }
-    if (kind == ResourceJobKind.Texture) {
-        return ResourceIsFailedTexture(id)
-    }
-    if (kind == ResourceJobKind.Font) {
-        return ResourceIsFailedFont(id)
-    }
-    return ResourceIsFailedHeightmap(id)
-}
-
-//! Default material baked into a mesh artifact, 0 for every other kind. A mesh default is
-//! known only once the mesh is loaded, so the queue grows while the phase is checked.
-def private ResourceDefaultMaterial(kind : ResourceJobKind; id : uint64) : uint64 {
-    if (kind != ResourceJobKind.Mesh) {
-        return 0ul
-    }
-    return MeshDefaultMaterial(id)
+    return OPS_HEIGHTMAP
 }
 
 def private AddResourceJob(kind : ResourceJobKind; id : uint64; source : string = "") {
@@ -449,7 +471,7 @@ def private AddResourceJob(kind : ResourceJobKind; id : uint64; source : string 
             return
         }
     }
-    g_resource_jobs |> push(ResourceJob(kind = kind, id = id, source = source))
+    g_resource_jobs |> push(ResourceJob(kind = kind, ops = ResourceOpsOf(kind), id = id, source = source))
 }
 
 def private AddDependencies(deps : Dependencies; source : string) {
@@ -459,14 +481,8 @@ def private AddDependencies(deps : Dependencies; source : string) {
     for (material in deps.materials) {
         AddResourceJob(ResourceJobKind.Material, material, source)
     }
-    for (texture in deps.textures) {
-        AddResourceJob(ResourceJobKind.Texture, texture, source)
-    }
     for (heightmap in deps.heightmaps) {
         AddResourceJob(ResourceJobKind.Heightmap, heightmap, source)
-    }
-    for (font in deps.fonts) {
-        AddResourceJob(ResourceJobKind.Font, font, source)
     }
 }
 
@@ -475,7 +491,7 @@ def private RequestResources() {
         if (g_resource_jobs[index].held) {
             continue
         }
-        RequestResource(g_resource_jobs[index].kind, g_resource_jobs[index].id)
+        g_resource_jobs[index].ops.request(g_resource_jobs[index].id)
         g_resource_jobs[index].held = true
     }
 }
@@ -485,13 +501,13 @@ def private ReleaseAll() {
         if (g_asset_jobs[index].done) {
             continue
         }
-        CancelDocument(g_asset_jobs[index])
+        g_asset_jobs[index].ops.cancel(g_asset_jobs[index].id)
     }
     for (index in range(length(g_resource_jobs))) {
         if (!g_resource_jobs[index].held) {
             continue
         }
-        ReleaseResource(g_resource_jobs[index].kind, g_resource_jobs[index].id)
+        g_resource_jobs[index].ops.release(g_resource_jobs[index].id)
         g_resource_jobs[index].held = false
     }
 }
@@ -532,15 +548,9 @@ def private Begin(var request : LoaderRequest; on_loaded : LoaderCallback) : boo
     }
 
     for (document in request.documents) {
-        var phase = LoadPhase.Scenes
-        if (document.kind == "prefab") {
-            phase = LoadPhase.Prefabs
-        } elif (document.kind != "scene") {
-            Fail("document of unknown kind '{document.kind}'")
-            return false
-        }
-        if (!QueueDocument(phase, document.id)) {
-            Fail("document '{document.kind}' {document.id:d} is not readable")
+        let ops = DocumentOpsOf(document.kind)
+        if (!QueueDocument(document.kind, document.id)) {
+            Fail("document '{ops.name}' {document.id:d} is not readable")
             return false
         }
     }
@@ -633,24 +643,20 @@ def private Advance() {
                 continue
             }
             let id = g_resource_jobs[index].id
-            let kind = g_resource_jobs[index].kind
-            let source = g_resource_jobs[index].source
-            if (ResourceFailed(kind, id)) {
-                Fail("{ResourceKindName(kind)} {id} (from {source}) failed to load")
+            let ops = g_resource_jobs[index].ops
+            if (ops.failed(id)) {
+                Fail("{ops.name} {id} (from {g_resource_jobs[index].source}) failed to load")
                 return
             }
-            if (!ResourceReady(kind, id)) {
+            if (!ops.ready(id)) {
                 complete = false
                 continue
             }
 
             g_resource_jobs[index].done = true
-            // Материал по умолчанию лежит в артефакте меша, поэтому он известен только
-            // теперь: очередь ресурсов пополняется по ходу проверки, и загрузка не
-            // считается законченной, пока он не готов.
-            let default_material = ResourceDefaultMaterial(kind, id)
-            if (default_material != 0ul) {
-                AddResourceJob(ResourceJobKind.Material, default_material, "mesh {id}")
+            let extra <- ops.after_ready(id)
+            for (dep in extra) {
+                AddResourceJob(dep.kind, dep.id, "{ops.name} {id}")
                 complete = false
             }
         }
@@ -663,22 +669,6 @@ def private Advance() {
     if (g_phase == LoadPhase.Ready) {
         NotifyReady()
     }
-}
-
-def private ResourceKindName(kind : ResourceJobKind) : string {
-    if (kind == ResourceJobKind.Mesh) {
-        return "mesh"
-    }
-    if (kind == ResourceJobKind.Material) {
-        return "material"
-    }
-    if (kind == ResourceJobKind.Texture) {
-        return "texture"
-    }
-    if (kind == ResourceJobKind.Font) {
-        return "font"
-    }
-    return "heightmap"
 }
 
 // Releases the loader's references after the callback. Text requests are one-shot and are

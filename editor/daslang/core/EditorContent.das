@@ -15,6 +15,7 @@ module EditorContent shared public
 
 require daslib/async_boost
 require tryengine/content/Assets
+require tryengine/content/Content
 require tryengine/ecs/Ecs
 require tryengine/core/Log
 require tryengine/content/Loader
@@ -43,7 +44,7 @@ def public OpenScene(path : string) : void {
     Scene::InvalidatePath(path)
 
     var request <- LoaderRequest()
-    request.AddDocument("scene", id)
+    request.AddDocument(Content::DocumentKind.Scene, id)
     await(Loader::Load(request))
 
     if (!Scene::LoadPath(path)) {
@@ -67,7 +68,7 @@ def public SpawnPrefab(path : string; position : float3; var out_eid : EntityId&
     Prefab::InvalidatePrefabById(id)
 
     var request <- LoaderRequest()
-    request.AddDocument("prefab", id)
+    request.AddDocument(Content::DocumentKind.Prefab, id)
     await(Loader::Load(request))
 
     out_eid = Prefab::SpawnById(id, position)
