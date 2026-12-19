@@ -365,8 +365,8 @@ public:
         }
 
         if (material.textures.empty())
-            LogInfo(LogCategory::Importer, "Material '{}': no textures bound, using the default white texture",
-                    config.name.c_str());
+            LogTrace(LogCategory::Importer, "Material '{}': no textures bound, using the default white texture",
+                     config.name.c_str());
 
         // Материал уходит в кадр только после этого: дескрипторы больше не меняются
         // на месте, live-правка выделит новый набор.

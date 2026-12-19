@@ -10,18 +10,22 @@ module AssetAuthoring shared public
 //! Height maps are imported textures: the C++ side writes the PNG, the r16 `.meta` and starts
 //! the import; scenes and prefabs are authored text documents whose format is `EcsIO`.
 
-require daslib/fio
 require strings
 require daslib/strings_boost
 require tryengine/core/Log
 require tryengine/ecs/Ecs
 require tryengine/ecs/EcsIO
+require tryeditor/panels/assets/MaterialDocument
+require tryResources
 require TryEditor
+require tryeditor/core/FileSystemUtils
 
 enum public AssetKind {
     Scene
     Prefab
     Heightmap
+    Material
+    Shader
 }
 
 def public AssetKindExtension(kind : AssetKind) : string {
@@ -29,6 +33,10 @@ def public AssetKindExtension(kind : AssetKind) : string {
         return ".scene"
     } elif (kind == AssetKind.Prefab) {
         return ".prefab"
+    } elif (kind == AssetKind.Material) {
+        return ".mat"
+    } elif (kind == AssetKind.Shader) {
+        return ".slang"
     }
     return ".png"
 }
@@ -37,8 +45,30 @@ def public AssetKindExtension(kind : AssetKind) : string {
 def public AssetKindRoot(kind : AssetKind) : string {
     if (kind == AssetKind.Scene || kind == AssetKind.Prefab) {
         return "game/content"
+    } elif (kind == AssetKind.Material) {
+        return "game/data/materials"
+    } elif (kind == AssetKind.Shader) {
+        return "game/shaders"
     }
     return "game/assets/heightmaps"
+}
+
+//! Storage domain (root) of the kind: a folder from another domain does not take a file of
+//! this kind, so creation falls back to `AssetKindRoot`.
+def public AssetKindDomain(kind : AssetKind) : StorageDomain {
+    if (kind == AssetKind.Scene || kind == AssetKind.Prefab) {
+        return StorageDomain.Content
+    } elif (kind == AssetKind.Material) {
+        return StorageDomain.Data
+    } elif (kind == AssetKind.Shader) {
+        return StorageDomain.GameShaders
+    }
+    return StorageDomain.Game
+}
+
+//! True when a shader in this domain is an engine-owned shader.
+def public IsEngineShaderDomain(domain : StorageDomain) : bool {
+    return domain == StorageDomain.EngineShaders
 }
 
 def public CleanAssetName(raw : string; kind : AssetKind) : string {
@@ -88,8 +118,50 @@ def public SceneTemplateText(name : string) : string {
     }
 }
 
+//! Minimal mesh shader with both entry points: vertex `vsMain` feeds fragment `fsMain`
+//! through one colour uniform, so the new asset compiles and appears in the material panel
+//! right away instead of being an empty file the importer rejects.
+def public ShaderTemplateText() : string {
+    return build_string() $(var w) {
+        w |> write("// Simple lit mesh material. Parameters are reflected into Material panel.\n")
+        w |> write("import engine.color;\n")
+        w |> write("import engine.common;\n")
+        w |> write("import engine.geometry;\n")
+        w |> write("import engine.opaque;\n\n")
+        w |> write("public static const uint MESH_ATTRIBUTES = ATTR_BIT_NORMAL;\n\n")
+        w |> write("[[vk::binding(0, 1)]]\n")
+        w |> write("cbuffer MaterialUBO\n\{\n")
+        w |> write("    [color]\n")
+        w |> write("    uint albedo_color;\n")
+        w |> write("\};\n\n")
+        w |> write("struct VSOutput\n\{\n")
+        w |> write("    float3 worldPosition : TEXCOORD0;\n")
+        w |> write("    float3 normal : NORMAL;\n")
+        w |> write("    float4 position : SV_Position;\n")
+        w |> write("\};\n\n")
+        w |> write("[shader(\"vertex\")]\n")
+        w |> write("VSOutput vsMain(uint vertexID : SV_VertexID, uint objectIndex : SV_InstanceID)\n\{\n")
+        w |> write("    ObjectData* object = &pc.objects[objectIndex];\n")
+        w |> write("    VertexContext ctx = VertexContext.create(vertexID, object, pc.fragment->camera);\n")
+        w |> write("    VSOutput output;\n")
+        w |> write("    output.worldPosition = ctx.getWorldPosition().xyz;\n")
+        w |> write("    output.normal = ctx.getNormal(float3(0.0, 0.0, 1.0));\n")
+        w |> write("    output.position = ctx.getClipPosition(float4(output.worldPosition, 1.0));\n")
+        w |> write("    return output;\n")
+        w |> write("\}\n\n")
+        w |> write("[shader(\"fragment\")]\n")
+        w |> write("float4 fsMain(VSOutput input) : SV_Target\n\{\n")
+        w |> write("    float4 albedo = UnpackColor(albedo_color);\n")
+        w |> write("    float3 normal = normalize(input.normal);\n")
+        w |> write("    float3 toLight = normalize(float3(0.35, 0.5, 0.8));\n")
+        w |> write("    float lit = 0.35 + 0.65 * saturate(dot(normal, toLight));\n")
+        w |> write("    return float4(albedo.rgb * lit, albedo.a);\n")
+        w |> write("\}\n")
+    }
+}
+
 def private WriteTextAndRegister(path : string; text : string; what : string) : uint64 {
-    if (!fio::fwrite(path, text)) {
+    if (!FileSystemUtils::WriteTextFile(path, text)) {
         LogError("{what} '{path}' cannot be written")
         return 0ul
     }
@@ -105,7 +177,7 @@ def private WriteTextAndRegister(path : string; text : string; what : string) : 
 //! Writes a scene with the default game camera, sun and sky and returns its uid right away;
 //! the node is already in the tree.
 def public CreateScene(path : string; name : string) : uint64 {
-    if (fio::stat(path).is_valid) {
+    if (FileSystemUtils::PathExists(path)) {
         LogError("scene '{path}' already exists")
         return 0ul
     }
@@ -114,11 +186,41 @@ def public CreateScene(path : string; name : string) : uint64 {
 
 //! Writes an empty prefab and returns its uid right away; the node is already in the tree.
 def public CreatePrefab(path : string; name : string) : uint64 {
-    if (fio::stat(path).is_valid) {
+    if (FileSystemUtils::PathExists(path)) {
         LogError("prefab '{path}' already exists")
         return 0ul
     }
     return WriteTextAndRegister(path, PrefabTemplateText(name), "prefab")
+}
+
+//! Writes a material for the chosen shader with every reflected field at its default.
+def public CreateMaterial(path : string; name : string; shader_guid : uint64) : uint64 {
+    if (FileSystemUtils::PathExists(path)) {
+        LogError("material '{path}' already exists")
+        return 0ul
+    }
+    let text = MaterialDocument::CreateMaterialText(name, shader_guid, GetMaterialSchema(shader_guid))
+    return WriteTextAndRegister(path, text, "material")
+}
+
+//! Writes a shader with `vsMain`/`fsMain`; C++ writes the `.meta`, inserts the tree node and
+//! queues the import so the shader is compiled in the background.
+def public CreateShader(path : string; name : string) : uint64 {
+    if (FileSystemUtils::PathExists(path)) {
+        LogError("shader '{path}' already exists")
+        return 0ul
+    }
+    if (!FileSystemUtils::WriteTextFile(path, ShaderTemplateText())) {
+        LogError("shader '{path}' cannot be written")
+        return 0ul
+    }
+    let id = create_imported_asset(path)
+    if (id == 0ul) {
+        LogError("shader '{path}' was written but is not registered")
+        return 0ul
+    }
+    LogInfo("shader '{path}' created")
+    return id
 }
 
 //! Creates a flat 16-bit height map. The guid is returned now; its runtime artifact is baked

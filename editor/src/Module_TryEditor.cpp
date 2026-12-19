@@ -1,6 +1,5 @@
 #include <cstring>
 #include <daScript/daScript.h>
-#include <fstream>
 #include <imgui.h>
 #include <thread>
 
@@ -19,6 +18,7 @@
 #include "engine/graphics/RuntimeTypes.hpp"
 #include "engine/graphics/loaders/MaterialLoader.hpp"
 #include "engine/graphics/rg/RenderGraph.hpp"
+#include "engine/platform/Directory.hpp"
 #include "engine/resources/AssetTypes.hpp"
 #include "engine/resources/AsyncFileManager.hpp"
 #include "engine/resources/ResourceManager.hpp"
@@ -96,6 +96,83 @@ uint64_t CreateHeightmapAssetFromHeights(const char* path, uint32_t width, uint3
                                                                          width, height, file_manager, samples);
 }
 
+// Файловые операции Asset Browser: путь repo-relative, дерево и реестр обновляет конвейер.
+bool AssetCreateFolder(const char* path, das::Context* ctx) {
+    if (!ctx || !path || !*path)
+        return false;
+    auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    return try_ctx->editor.GetAssetSourceDatabase().CreateAssetFolder(eastl::string_view(path, std::strlen(path)));
+}
+
+bool AssetMovePath(const char* old_path, const char* new_path, das::Context* ctx) {
+    if (!ctx || !old_path || !*old_path || !new_path || !*new_path)
+        return false;
+    auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    return try_ctx->editor.GetAssetSourceDatabase().MoveAssetPath(eastl::string_view(old_path, std::strlen(old_path)),
+                                                                  eastl::string_view(new_path, std::strlen(new_path)));
+}
+
+bool AssetCopyPath(const char* old_path, const char* new_path, das::Context* ctx) {
+    if (!ctx || !old_path || !*old_path || !new_path || !*new_path)
+        return false;
+    auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    auto& file_manager = try_ctx->engine.Get<tryengine::resources::AsyncFileManager>();
+    return try_ctx->editor.GetAssetSourceDatabase().CopyAssetPath(eastl::string_view(old_path, std::strlen(old_path)),
+                                                                  eastl::string_view(new_path, std::strlen(new_path)),
+                                                                  file_manager);
+}
+
+bool AssetDeletePath(const char* path, das::Context* ctx) {
+    if (!ctx || !path || !*path)
+        return false;
+    auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    return try_ctx->editor.GetAssetSourceDatabase().DeleteAssetPath(eastl::string_view(path, std::strlen(path)));
+}
+
+// Импортируемый исходник, который только что записал скрипт: .meta с новым guid, узел
+// дерева сразу, артефакт — когда фоновая задача импорта закончит.
+uint64_t CreateImportedAsset(const char* path, das::Context* ctx) {
+    if (!ctx || !path || !*path)
+        return 0;
+    auto* try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    auto& file_manager = try_ctx->engine.Get<tryengine::resources::AsyncFileManager>();
+    return try_ctx->editor.GetAssetSourceDatabase().CreateImportedAsset(eastl::string_view(path, std::strlen(path)),
+                                                                        file_manager);
+}
+
+// Обёртки файловой системы для скриптов. Это единственная точка, где daslang говорит с
+// диском: путь, чтение, запись и проверки идут через платформенный слой, поэтому сюда же
+// позже встанет уведомление fanotify/ReadDirectoryChangesW без правки панелей.
+bool AssetPathExists(const char* path) {
+    if (!path || !*path)
+        return false;
+    return tryengine::filesystem::PathExists(eastl::string_view(path, std::strlen(path)));
+}
+
+bool AssetPathIsDir(const char* path) {
+    if (!path || !*path)
+        return false;
+    return tryengine::filesystem::IsDirectory(eastl::string_view(path, std::strlen(path)));
+}
+
+bool AssetWriteText(const char* path, const char* text) {
+    if (!path || !*path || !text)
+        return false;
+    return tryengine::filesystem::WriteFile(eastl::string_view(path, std::strlen(path)),
+                                            eastl::string_view(text, std::strlen(text)));
+}
+
+char* AssetReadText(const char* path, das::Context* ctx, das::LineInfoArg* at) {
+    if (!ctx)
+        return nullptr;
+    if (!path || !*path)
+        return ctx->allocateString("", 0, at);
+    eastl::vector<uint8_t> bytes;
+    if (!tryengine::filesystem::ReadFile(eastl::string_view(path, std::strlen(path)), bytes))
+        return ctx->allocateString("", 0, at);
+    return ctx->allocateString(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32_t>(bytes.size()), at);
+}
+
 // Ключ расширения (8 байт) — тот же, что лежит в узле дерева: скрипт ищет файлы по типу,
 // не трогая строки.
 uint64_t AssetExtKey(const char* name) {
@@ -104,20 +181,12 @@ uint64_t AssetExtKey(const char* name) {
 
 namespace {
 
-// Читает файл целиком; false — файла нет или он пуст. Мета-файлы маленькие, поэтому
-// обычный ifstream: это редактор, а не игровой путь чтения контента.
+// Читает файл целиком; false — файла нет или он пуст. Мета-файлы маленькие, но чтение
+// идёт через платформенный слой, как и остальные файловые операции редактора.
 bool ReadWholeFile(const eastl::string& path, eastl::vector<uint8_t>& out) {
-    std::ifstream file(path.c_str(), std::ios::binary);
-    if (!file.is_open())
+    if (!tryengine::filesystem::ReadFile(eastl::string_view(path.data(), path.size()), out))
         return false;
-    file.seekg(0, std::ios::end);
-    const std::streamoff size = file.tellg();
-    file.seekg(0, std::ios::beg);
-    if (size <= 0)
-        return false;
-    out.resize(static_cast<size_t>(size));
-    file.read(reinterpret_cast<char*>(out.data()), size);
-    return file.good();
+    return !out.empty();
 }
 
 }  // namespace
@@ -452,11 +521,8 @@ char* SaveAssetMeta(const char* asset_path, const char* text, das::Context* ctx,
     if (!importer->ValidateMeta(new_bytes))
         return fail("settings do not match the importer schema");
 
-    std::ofstream file(meta_path.c_str(), std::ios::binary | std::ios::trunc);
-    if (!file.is_open())
-        return fail("cannot open .meta for writing");
-    file.write(text, static_cast<std::streamsize>(std::strlen(text)));
-    if (!file.good())
+    if (!tryengine::filesystem::WriteFile(eastl::string_view(meta_path.data(), meta_path.size()),
+                                          eastl::string_view(text, std::strlen(text))))
         return fail("cannot write .meta");
 
     return fail("");
@@ -903,6 +969,33 @@ public:
 
         das::addExtern<DAS_BIND_FUN(RegisterCreatedAsset)>(*this, lib, "register_created_asset",
                                                            das::SideEffects::accessGlobal, "RegisterCreatedAsset");
+
+        das::addExtern<DAS_BIND_FUN(AssetCreateFolder)>(*this, lib, "asset_create_folder",
+                                                        das::SideEffects::accessGlobal, "AssetCreateFolder");
+
+        das::addExtern<DAS_BIND_FUN(AssetMovePath)>(*this, lib, "asset_move_path", das::SideEffects::accessGlobal,
+                                                    "AssetMovePath");
+
+        das::addExtern<DAS_BIND_FUN(AssetCopyPath)>(*this, lib, "asset_copy_path", das::SideEffects::accessGlobal,
+                                                    "AssetCopyPath");
+
+        das::addExtern<DAS_BIND_FUN(AssetDeletePath)>(*this, lib, "asset_delete_path", das::SideEffects::accessGlobal,
+                                                      "AssetDeletePath");
+
+        das::addExtern<DAS_BIND_FUN(AssetPathExists)>(*this, lib, "asset_path_exists", das::SideEffects::accessGlobal,
+                                                      "AssetPathExists");
+
+        das::addExtern<DAS_BIND_FUN(AssetPathIsDir)>(*this, lib, "asset_path_is_dir", das::SideEffects::accessGlobal,
+                                                     "AssetPathIsDir");
+
+        das::addExtern<DAS_BIND_FUN(AssetWriteText)>(*this, lib, "asset_write_text", das::SideEffects::accessGlobal,
+                                                     "AssetWriteText");
+
+        das::addExtern<DAS_BIND_FUN(AssetReadText)>(*this, lib, "asset_read_text", das::SideEffects::accessGlobal,
+                                                    "AssetReadText");
+
+        das::addExtern<DAS_BIND_FUN(CreateImportedAsset)>(*this, lib, "create_imported_asset",
+                                                          das::SideEffects::accessGlobal, "CreateImportedAsset");
 
         das::addExtern<DAS_BIND_FUN(CreateHeightmapAsset)>(*this, lib, "create_heightmap_asset",
                                                            das::SideEffects::accessGlobal, "CreateHeightmapAsset");

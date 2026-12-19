@@ -141,7 +141,7 @@ def public ProBuilderStart() {
         return
     }
     if (!Model::Reserve(refs)) {
-        LogInfo("box assets are still loading; placement will wait for them")
+        LogTrace("box assets are still loading; placement will wait for them")
     }
 }
 

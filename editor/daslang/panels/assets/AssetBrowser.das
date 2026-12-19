@@ -1,10 +1,14 @@
 options gen2
 options relaxed_assign = false
+// Raw popup ids: the context menu is one popup for the whole browser, so its target is stored
+// in module state instead of being baked into the ImGui ID stack of the clicked row.
+options _allow_imgui_legacy = true
 
 module AssetBrowser shared public
 
 require tryengine/core/Profiling
 require TryEditor
+require tryResources
 
 require imgui
 require imgui/imgui_widgets_builtin
@@ -14,11 +18,12 @@ require imgui/imgui_id_builtin
 require imgui/imgui_boost_runtime
 require imgui/imgui_boost_v2
 require imgui/imgui_scope_builtin
+require imgui/imgui_table_builtin
 require imgui/imgui_style_builtin
 require tryeditor/core/FileSystemUtils
 require strings
+require daslib/strings_boost
 require math
-require daslib/fio
 require tryeditor/core/AssetAuthoring
 require tryeditor/core/EditorWindows
 
@@ -27,8 +32,9 @@ let AB_WINDOW_PADDING = float2(4.0f, 4.0f)
 let AB_FRAME_PADDING = float2(4.0f, 2.0f)
 let AB_ITEM_SPACING = float2(4.0f, 2.0f)
 let AB_INDENT = 10.0f
+let AB_ROW_HEIGHT = 18.0f
 
-// Универсальная стилизация элементов ресурсов (папки и файлы)
+// Универсальная стилизация кнопок домена/панели.
 def AssetStyle(selected : bool; is_dir : bool; blk : block) {
     let bg = selected ? ImVec4(0.20f, 0.48f, 0.32f, 1.0f) : (is_dir ? ImVec4(0.18f, 0.32f, 0.52f, 1.0f) : ImVec4(0.22f, 0.24f, 0.28f, 1.0f))
     let hover = selected ? ImVec4(0.28f, 0.58f, 0.40f, 1.0f) : (is_dir ? ImVec4(0.28f, 0.50f, 0.78f, 1.0f) : ImVec4(0.30f, 0.34f, 0.38f, 1.0f))
@@ -48,6 +54,10 @@ def AssetStyle(selected : bool; is_dir : bool; blk : block) {
 // Состояние UI
 var FOLDER_TREE_NODE : TreeNodeState
 var W_SEARCH_FILTER : TextFilterState
+var AB_CONTENT_EMPTY : ClickState
+var AB_ASSET_ROW : ClickState
+var AB_SEARCH_ROW : ClickState
+var AB_SPLIT_TABLE : TableState
 
 // Корень, который сейчас показан. Домен — это корень: game/assets, engine_content/assets,
 // game/shaders и engine_content/shaders содержат ассеты (.meta + guid), game/content и
@@ -60,28 +70,132 @@ var selected_file_idx : int = -1
 // (например Material), сравнивают serial: повторный клик по тому же файлу — тоже событие.
 var private selection_serial : uint64 = 0ul
 
-// Create-asset dialog. The kind list and resolution list are filled once at init; one modal
-// serves every kind, which keeps the file written and the tree node inserted in one action.
+var private g_domains : array<StorageDomain>
+
+// Create-asset dialog. One modal serves every kind, which keeps the file written and the tree
+// node inserted in one action.
 var private g_create_popup = PopupState(open = false)
 var private g_create_name <- InputTextState()
 var private g_create_name_text = ""
-var private g_create_kind : AssetKind = AssetKind.Scene
 var private g_create_kind_combo <- ComboState()
 var private g_create_kind_names : array<string>
 var private g_create_size_combo <- ComboState()
 var private g_create_size_names : array<string>
 var private g_create_status = ""
+var private g_create_folder = ""
+var private g_create_domain : StorageDomain = StorageDomain.Game
+var private g_create_shader_names : array<string>
+var private g_create_shader_guids : array<uint64>
+var private g_create_shader_combo <- ComboState()
+var private g_create_shader_kind_seen = -1
+
+// Rename / new folder / delete dialogs.
+var private g_rename_popup = PopupState(open = false)
+var private g_rename_input <- InputTextState()
+var private g_rename_text = ""
+var private g_rename_status = ""
+var private g_rename_path = ""
+var private g_rename_name = ""
+var private g_rename_ext = ""
+var private g_rename_is_folder = false
+var private g_rename_domain : StorageDomain = StorageDomain.Game
+
+var private g_folder_popup = PopupState(open = false)
+var private g_folder_input <- InputTextState()
+var private g_folder_text = ""
+var private g_folder_status = ""
+var private g_folder_parent = ""
+var private g_folder_domain : StorageDomain = StorageDomain.Game
+
+var private g_delete_popup = PopupState(open = false)
+var private g_delete_path = ""
+var private g_delete_name = ""
+var private g_delete_parent = ""
+var private g_delete_domain : StorageDomain = StorageDomain.Game
+
+// Clipboard for copy/cut/paste. Paths are repo-relative, like every asset path in the tree.
+var private g_clip_path = ""
+var private g_clip_name = ""
+var private g_clip_domain : StorageDomain = StorageDomain.Game
+var private g_clip_cut = false
+
+// Right-click target. The menu itself is drawn once, after the tree walk, so an action that
+// rebuilds the tree can never invalidate the iteration that is drawing it.
+enum private AssetContextKind {
+    None
+    Folder
+    File
+    Background
+}
+
+var private g_ctx_kind : AssetContextKind = AssetContextKind.None
+var private g_ctx_domain : StorageDomain = StorageDomain.Game
+var private g_ctx_folder_idx : int = -1
+var private g_ctx_file_idx : int = -1
+var private g_ctx_path = ""
+var private g_ctx_name = ""
+var private g_ctx_is_folder = false
+var private g_ctx_is_root = false
+var private g_ctx_target_folder = ""
+var private g_ctx_target_domain : StorageDomain = StorageDomain.Game
+var private g_ctx_parent_path = ""
+var private g_ctx_action = ""
+
+let private AB_CONTEXT_MENU : string = "asset_browser_context"
 
 [init]
-def private InitCreateAssetDialog() {
+def private InitAssetBrowser() {
+    g_domains |> push(StorageDomain.Game)
+    g_domains |> push(StorageDomain.Engine)
+    g_domains |> push(StorageDomain.Content)
+    g_domains |> push(StorageDomain.Data)
+    g_domains |> push(StorageDomain.GameShaders)
+    g_domains |> push(StorageDomain.EngineShaders)
+    g_domains |> push(StorageDomain.Editor)
+
     g_create_kind_names |> push("Scene")
     g_create_kind_names |> push("Prefab")
     g_create_kind_names |> push("Heightmap")
+    g_create_kind_names |> push("Material")
+    g_create_kind_names |> push("Shader")
     g_create_size_names |> push("256 x 256")
     g_create_size_names |> push("512 x 512")
     g_create_size_names |> push("1024 x 1024")
     g_create_size_names |> push("2048 x 2048")
     g_create_size_combo.value = 2
+}
+
+def private DomainTitle(domain : StorageDomain) : string {
+    if (domain == StorageDomain.Engine) {
+        return "Engine"
+    } elif (domain == StorageDomain.Game) {
+        return "Game"
+    } elif (domain == StorageDomain.Content) {
+        return "Content"
+    } elif (domain == StorageDomain.Data) {
+        return "Data"
+    } elif (domain == StorageDomain.EngineShaders) {
+        return "Engine Shaders"
+    } elif (domain == StorageDomain.GameShaders) {
+        return "Game Shaders"
+    }
+    return "Editor"
+}
+
+def private PathParent(path : string) : string {
+    let slash = rfind(path, "/")
+    if (slash < 0) {
+        return ""
+    }
+    return slice(path, 0, slash)
+}
+
+def private PathBase(path : string) : string {
+    let slash = rfind(path, "/")
+    if (slash < 0) {
+        return path
+    }
+    return slice(path, slash + 1, length(path))
 }
 
 def private InitInputTextValue(var state : InputTextState; value : string) {
@@ -100,6 +214,10 @@ def private CreateKindFromIndex(index : int) : AssetKind {
         return AssetKind.Prefab
     } elif (index == 2) {
         return AssetKind.Heightmap
+    } elif (index == 3) {
+        return AssetKind.Material
+    } elif (index == 4) {
+        return AssetKind.Shader
     }
     return AssetKind.Scene
 }
@@ -109,35 +227,21 @@ def private CreateKindIndex(kind : AssetKind) : int {
         return 1
     } elif (kind == AssetKind.Heightmap) {
         return 2
+    } elif (kind == AssetKind.Material) {
+        return 3
+    } elif (kind == AssetKind.Shader) {
+        return 4
     }
     return 0
 }
 
-def private CreateKindDefault() : AssetKind {
-    if (current_domain == StorageDomain.Content) {
-        return AssetKind.Scene
+def private CreateTargetFolder(kind : AssetKind) : string {
+    let domain = AssetAuthoring::AssetKindDomain(kind)
+    if (g_create_domain == domain) {
+        return g_create_folder
     }
-    if (current_domain == StorageDomain.Game) {
-        return AssetKind.Heightmap
-    }
-    return AssetKind.Scene
-}
-
-def private CreateAssetFolder(kind : AssetKind) : string {
-    if (kind == AssetKind.Scene || kind == AssetKind.Prefab) {
-        if (current_domain == StorageDomain.Content) {
-            assume folders = get_folders(current_domain)
-            if (current_folder_idx >= 0 && current_folder_idx < length(folders)) {
-                return folders[current_folder_idx].path
-            }
-        }
-    } else {
-        if (current_domain == StorageDomain.Game) {
-            assume folders = get_folders(current_domain)
-            if (current_folder_idx >= 0 && current_folder_idx < length(folders)) {
-                return folders[current_folder_idx].path
-            }
-        }
+    if (kind == AssetKind.Shader && g_create_domain == StorageDomain.EngineShaders) {
+        return g_create_folder
     }
     return AssetAuthoring::AssetKindRoot(kind)
 }
@@ -153,13 +257,49 @@ def private CreateHeightmapSize(index : int) : uint {
     return 2048u
 }
 
-def private OpenCreateAssetDialog() {
-    g_create_kind = CreateKindDefault()
-    g_create_kind_combo.value = CreateKindIndex(g_create_kind)
+def private AddShaderChoice(domain : StorageDomain; ref : AssetFileRef) {
+    let file = TreeFile(domain, ref)
+    let attributes = GetShaderRequiredAttributes(file.guid)
+    if (attributes == 0xFFFFFFFEu) {
+        // UI/debug pass shader: a material built on it would never draw a mesh.
+        return
+    }
+    var choice_label = "{file.name} ({DescribeMeshAttributes(attributes)})"
+    if (attributes == 0xFFFFFFFFu) {
+        choice_label = "{file.name} (shader loading)"
+    } elif (attributes == 0u) {
+        choice_label = "{file.name} (position only)"
+    }
+    g_create_shader_names |> push(choice_label)
+    g_create_shader_guids |> push(file.guid)
+}
+
+def private RebuildShaderChoices() {
+    clear(g_create_shader_names)
+    clear(g_create_shader_guids)
+    let slang = asset_ext_key(".slang")
+    ForEachFile(StorageDomain.GameShaders, slang) $(ref) {
+        AddShaderChoice(StorageDomain.GameShaders, ref)
+    }
+    ForEachFile(StorageDomain.EngineShaders, slang) $(ref) {
+        AddShaderChoice(StorageDomain.EngineShaders, ref)
+    }
+    g_create_shader_combo.value = clamp(g_create_shader_combo.value, 0, max(0, length(g_create_shader_guids) - 1))
+}
+
+def private OpenCreateAssetDialog(folder : string; domain : StorageDomain; kind : AssetKind) {
+    g_create_folder = folder
+    g_create_domain = domain
+    g_create_kind_combo.value = CreateKindIndex(kind)
     g_create_name_text = ""
     InitInputTextValue(g_create_name, "")
     g_create_status = ""
+    g_create_shader_kind_seen = -1
     open_popup(g_create_popup)
+}
+
+def private OpenCreateAssetDialogForContext(kind : AssetKind) {
+    OpenCreateAssetDialog(g_ctx_target_folder, g_ctx_target_domain, kind)
 }
 
 def private CreateAssetFromDialog() {
@@ -171,9 +311,9 @@ def private CreateAssetFromDialog() {
         return
     }
 
-    let folder = CreateAssetFolder(kind)
+    let folder = CreateTargetFolder(kind)
     let path = AssetAuthoring::NewAssetPath(kind, folder, name)
-    if (fio::stat(path).is_valid) {
+    if (FileSystemUtils::PathExists(path)) {
         g_create_status = "file '{path}' already exists"
         return
     }
@@ -183,9 +323,18 @@ def private CreateAssetFromDialog() {
         id = AssetAuthoring::CreateScene(path, name)
     } elif (kind == AssetKind.Prefab) {
         id = AssetAuthoring::CreatePrefab(path, name)
-    } else {
+    } elif (kind == AssetKind.Heightmap) {
         let size = CreateHeightmapSize(g_create_size_combo.value)
         id = AssetAuthoring::CreateHeightmap(path, size, size)
+    } elif (kind == AssetKind.Material) {
+        if (length(g_create_shader_guids) == 0) {
+            g_create_status = "no shader found: import a .slang shader first"
+            return
+        }
+        g_create_shader_combo.value = clamp(g_create_shader_combo.value, 0, length(g_create_shader_guids) - 1)
+        id = AssetAuthoring::CreateMaterial(path, name, g_create_shader_guids[g_create_shader_combo.value])
+    } else {
+        id = AssetAuthoring::CreateShader(path, name)
     }
     if (id == 0ul) {
         g_create_status = "creation failed: see the Log"
@@ -204,20 +353,32 @@ def private CreateAssetFromDialog() {
 def private DrawCreateAssetDialog() {
     popup_modal(g_create_popup, (text = "Create Asset", closable = true, flags = ImGuiWindowFlags.None)) {
         combo(g_create_kind_combo, (text = "Type", items = g_create_kind_names))
-        g_create_kind = CreateKindFromIndex(g_create_kind_combo.value)
+        let kind = CreateKindFromIndex(g_create_kind_combo.value)
+        if (kind == AssetKind.Material && g_create_shader_kind_seen != g_create_kind_combo.value) {
+            RebuildShaderChoices()
+            g_create_shader_kind_seen = g_create_kind_combo.value
+        }
         input_text(g_create_name, (text = "Name", flags = ImGuiInputTextFlags.None))
         g_create_name_text = g_create_name.value
-        let name = AssetAuthoring::CleanAssetName(g_create_name_text, g_create_kind)
-        let folder = CreateAssetFolder(g_create_kind)
-        if (g_create_kind == AssetKind.Heightmap) {
+        let name = AssetAuthoring::CleanAssetName(g_create_name_text, kind)
+        let folder = CreateTargetFolder(kind)
+        if (kind == AssetKind.Heightmap) {
             combo(g_create_size_combo, (text = "Resolution", items = g_create_size_names))
             text("file: {folder}/{name}.png")
             text("Created flat at mid-height; sculpt it with the Terrain tool.")
+        } elif (kind == AssetKind.Material) {
+            if (length(g_create_shader_names) == 0) {
+                text("No mesh shader found under game/shaders or engine_content/shaders.")
+            } else {
+                combo(g_create_shader_combo, (text = "Shader", items = g_create_shader_names))
+                text("file: {folder}/{name}{AssetAuthoring::AssetKindExtension(kind)}")
+            }
         } else {
-            text("file: {folder}/{name}{AssetAuthoring::AssetKindExtension(g_create_kind)}")
+            text("file: {folder}/{name}{AssetAuthoring::AssetKindExtension(kind)}")
         }
         separator()
-        with_disabled(empty(name)) {
+        let can_create = !empty(name) && (kind != AssetKind.Material || length(g_create_shader_guids) > 0)
+        with_disabled(!can_create) {
             if (button(NEW_ASSET_OK, (text = "Create"))) {
                 CreateAssetFromDialog()
             }
@@ -232,6 +393,170 @@ def private DrawCreateAssetDialog() {
     }
 }
 
+// ---------------------------------------------------------------------
+// Rename / new folder / delete dialogs
+// ---------------------------------------------------------------------
+def private OpenRenameDialog(path : string; name : string; is_folder : bool; domain : StorageDomain) {
+    g_rename_path = path
+    g_rename_domain = domain
+    g_rename_is_folder = is_folder
+    g_rename_name = name
+    g_rename_ext = ""
+    var base = name
+    if (!is_folder) {
+        let dot = rfind(name, ".")
+        if (dot > 0) {
+            base = slice(name, 0, dot)
+            g_rename_ext = slice(name, dot, length(name))
+        }
+    }
+    g_rename_text = base
+    InitInputTextValue(g_rename_input, base)
+    g_rename_status = ""
+    open_popup(g_rename_popup)
+}
+
+def private RenameTargetFromDialog() {
+    let base = trim(g_rename_text)
+    let problem = AssetAuthoring::AssetNameProblem(base)
+    if (!empty(problem)) {
+        g_rename_status = problem
+        return
+    }
+    let new_name = g_rename_is_folder ? base : "{base}{g_rename_ext}"
+    let parent = PathParent(g_rename_path)
+    let new_path = "{parent}/{new_name}"
+    if (new_path == g_rename_path) {
+        close_current_popup(g_rename_popup)
+        return
+    }
+    if (FileSystemUtils::PathExists(new_path)) {
+        g_rename_status = "a file or folder with this name already exists"
+        return
+    }
+    if (!asset_move_path(g_rename_path, new_path)) {
+        g_rename_status = "rename failed: see the Log"
+        return
+    }
+    close_current_popup(g_rename_popup)
+    if (g_rename_is_folder) {
+        if (current_domain == g_rename_domain) {
+            assume folders = get_folders(g_rename_domain)
+            if (current_folder_idx >= 0 && current_folder_idx < length(folders)) {
+                let current_path = folders[current_folder_idx].path
+                if (current_path == g_rename_path || starts_with(current_path, "{g_rename_path}/")) {
+                    let suffix = slice(current_path, length(g_rename_path), length(current_path))
+                    SelectFolderPath(g_rename_domain, "{new_path}{suffix}")
+                }
+            }
+        }
+    } else {
+        SelectAssetPath(new_path)
+    }
+}
+
+def private DrawRenameDialog() {
+    popup_modal(g_rename_popup, (text = "Rename", closable = true, flags = ImGuiWindowFlags.None)) {
+        input_text(g_rename_input, (text = "Name", flags = ImGuiInputTextFlags.None))
+        g_rename_text = g_rename_input.value
+        separator()
+        if (button(RENAME_OK, (text = "Rename"))) {
+            RenameTargetFromDialog()
+        }
+        same_line()
+        if (button(RENAME_CANCEL, (text = "Cancel"))) {
+            close_current_popup(g_rename_popup)
+        }
+        if (!empty(g_rename_status)) {
+            text("{g_rename_status}")
+        }
+    }
+}
+
+def private OpenNewFolderDialog(parent : string; domain : StorageDomain) {
+    g_folder_parent = parent
+    g_folder_domain = domain
+    g_folder_text = ""
+    InitInputTextValue(g_folder_input, "")
+    g_folder_status = ""
+    open_popup(g_folder_popup)
+}
+
+def private CreateFolderFromDialog() {
+    let name = trim(g_folder_text)
+    let problem = AssetAuthoring::AssetNameProblem(name)
+    if (!empty(problem)) {
+        g_folder_status = problem
+        return
+    }
+    let path = "{g_folder_parent}/{name}"
+    if (FileSystemUtils::PathExists(path)) {
+        g_folder_status = "a file or folder with this name already exists"
+        return
+    }
+    if (!asset_create_folder(path)) {
+        g_folder_status = "folder creation failed: see the Log"
+        return
+    }
+    close_current_popup(g_folder_popup)
+    SelectFolderPath(g_folder_domain, path)
+}
+
+def private DrawNewFolderDialog() {
+    popup_modal(g_folder_popup, (text = "New Folder", closable = true, flags = ImGuiWindowFlags.None)) {
+        input_text(g_folder_input, (text = "Name", flags = ImGuiInputTextFlags.None))
+        g_folder_text = g_folder_input.value
+        text("folder: {g_folder_parent}/{trim(g_folder_text)}")
+        separator()
+        if (button(FOLDER_OK, (text = "Create"))) {
+            CreateFolderFromDialog()
+        }
+        same_line()
+        if (button(FOLDER_CANCEL, (text = "Cancel"))) {
+            close_current_popup(g_folder_popup)
+        }
+        if (!empty(g_folder_status)) {
+            text("{g_folder_status}")
+        }
+    }
+}
+
+def private OpenDeleteDialog(path : string; name : string; parent : string; domain : StorageDomain) {
+    g_delete_path = path
+    g_delete_name = name
+    g_delete_parent = parent
+    g_delete_domain = domain
+    open_popup(g_delete_popup)
+}
+
+def private DeleteFromDialog() {
+    if (!asset_delete_path(g_delete_path)) {
+        close_current_popup(g_delete_popup)
+        return
+    }
+    close_current_popup(g_delete_popup)
+    if (!SelectFolderPath(g_delete_domain, g_delete_parent)) {
+        ResetSelection()
+    }
+}
+
+def private DrawDeleteDialog() {
+    popup_modal(g_delete_popup, (text = "Delete", closable = true, flags = ImGuiWindowFlags.None)) {
+        text("Delete '{g_delete_name}'?")
+        separator()
+        if (button(DELETE_OK, (text = "Delete"))) {
+            DeleteFromDialog()
+        }
+        same_line()
+        if (button(DELETE_CANCEL, (text = "Cancel"))) {
+            close_current_popup(g_delete_popup)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Selection helpers
+// ---------------------------------------------------------------------
 // Payload перетаскивания. Поля и порядок совпадают с AssetItem: на принимающей стороне
 // (SceneViewPort) буфер читается как AssetItem, поэтому layout менять нельзя.
 struct AssetDrag {
@@ -321,63 +646,21 @@ def private SelectInDomain(domain : StorageDomain; path : string) : bool {
     return false
 }
 
-[profile]
-def public DrawAssetBrowser() {
-    with_style(
-        (ImGuiStyleVar.WindowPadding, AB_WINDOW_PADDING),
-        (ImGuiStyleVar.FramePadding, AB_FRAME_PADDING),
-        (ImGuiStyleVar.ItemSpacing, AB_ITEM_SPACING),
-        (ImGuiStyleVar.IndentSpacing, AB_INDENT)) {
-        EditorWindows::BeforeWindow(ASSET_BROWSER_WIN, "Asset Browser")
-        window(ASSET_BROWSER_WIN, (text = "Asset Browser", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
-            EditorWindows::AfterWindowBegin("Asset Browser")
-            DrawRootSelector()
-
-            assume folders = get_folders(current_domain)
-            if (length(folders) == 0) {
-                text("No folders under this root.")
-            } else {
-            if (current_folder_idx >= length(folders)) {
-                current_folder_idx = 0
-            }
-
-            text_filter(W_SEARCH_FILTER, "Search", 200f)
-
-            separator(WI_SEP_0)
-
-            // Основная область
-            with_style((ImGuiStyleVar.ItemSpacing, float2(2.0f, 2.0f))) {
-                columns_open(2, "asset_browser_columns", true)
-
-                // Дерево папок (слева)
-                child(FolderTreeRegion, (text = "FolderTreeRegion", size = float2(0.0f, 0.0f), child_flags = ImGuiChildFlags.Borders, window_flags = ImGuiWindowFlags.None)) {
-                    with_style(
-                        (ImGuiStyleVar.IndentSpacing, 8.0f),
-                        (ImGuiStyleVar.FramePadding, float2(4.0f, 1.0f)),
-                        (ImGuiStyleVar.ItemSpacing, float2(2.0f, 1.0f))
-                    ) {
-                        DrawFolderTreeNode(0, folders)
-                    }
-                }
-
-                next_col()
-
-                // Содержимое выбранной папки (справа)
-                child(FolderContentRegion, (text = "FolderContentRegion", size = float2(0.0f, 0.0f), child_flags = ImGuiChildFlags.Borders, window_flags = ImGuiWindowFlags.None)) {
-                    DrawFolderContent(folders, current_folder_idx)
-                }
-
-                columns_close()
-            }
-            }
-            DrawCreateAssetDialog()
+def private SelectFolderPath(domain : StorageDomain; path : string) : bool {
+    assume folders = get_folders(domain)
+    for (f in range(length(folders))) {
+        if (folders[f].path == path) {
+            current_domain = domain
+            current_folder_idx = f
+            selected_file_folder_idx = -1
+            selected_file_idx = -1
+            selection_serial++
+            return true
         }
     }
+    return false
 }
 
-// ---------------------------------------------------------------------
-// Выбор корня и пересборка деревьев
-// ---------------------------------------------------------------------
 def private ResetSelection() {
     current_folder_idx = 0
     selected_file_folder_idx = -1
@@ -393,6 +676,221 @@ def private SelectDomain(domain : StorageDomain) {
     ResetSelection()
 }
 
+// ---------------------------------------------------------------------
+// Main panel
+// ---------------------------------------------------------------------
+def private SetFolderContext(domain : StorageDomain; folder_idx : int; path : string; is_root : bool) {
+    g_ctx_kind = AssetContextKind.Folder
+    g_ctx_domain = domain
+    g_ctx_folder_idx = folder_idx
+    g_ctx_file_idx = -1
+    g_ctx_path = path
+    g_ctx_name = PathBase(path)
+    g_ctx_is_folder = true
+    g_ctx_is_root = is_root
+    g_ctx_target_folder = path
+    g_ctx_target_domain = domain
+    g_ctx_parent_path = PathParent(path)
+}
+
+def private SetFileContext(domain : StorageDomain; folder_idx : int; file_idx : int; path : string; name : string; folder_path : string) {
+    g_ctx_kind = AssetContextKind.File
+    g_ctx_domain = domain
+    g_ctx_folder_idx = folder_idx
+    g_ctx_file_idx = file_idx
+    g_ctx_path = path
+    g_ctx_name = name
+    g_ctx_is_folder = false
+    g_ctx_is_root = false
+    g_ctx_target_folder = folder_path
+    g_ctx_target_domain = domain
+    g_ctx_parent_path = folder_path
+}
+
+def private SetBackgroundContext(folder_path : string; domain : StorageDomain) {
+    g_ctx_kind = AssetContextKind.Background
+    g_ctx_domain = domain
+    g_ctx_folder_idx = current_folder_idx
+    g_ctx_file_idx = -1
+    g_ctx_path = folder_path
+    g_ctx_name = PathBase(folder_path)
+    g_ctx_is_folder = true
+    g_ctx_is_root = current_folder_idx == 0
+    g_ctx_target_folder = folder_path
+    g_ctx_target_domain = domain
+    g_ctx_parent_path = PathParent(folder_path)
+}
+
+def private UniqueAssetPath(folder : string; source_path : string) : string {
+    let base = PathBase(source_path)
+    let direct = "{folder}/{base}"
+    if (!FileSystemUtils::PathExists(direct)) {
+        return direct
+    }
+    var stem = base
+    var ext = ""
+    let dot = rfind(base, ".")
+    if (dot > 0) {
+        stem = slice(base, 0, dot)
+        ext = slice(base, dot, length(base))
+    }
+    for (i in range(1, 1000)) {
+        let candidate = "{folder}/{stem} ({i}){ext}"
+        if (!FileSystemUtils::PathExists(candidate)) {
+            return candidate
+        }
+    }
+    return direct
+}
+
+def private ProcessContextAction() {
+    if (empty(g_ctx_action)) {
+        return
+    }
+    let action = g_ctx_action
+    g_ctx_action = ""
+    if (action == "new_scene") {
+        OpenCreateAssetDialogForContext(AssetKind.Scene)
+    } elif (action == "new_prefab") {
+        OpenCreateAssetDialogForContext(AssetKind.Prefab)
+    } elif (action == "new_heightmap") {
+        OpenCreateAssetDialogForContext(AssetKind.Heightmap)
+    } elif (action == "new_material") {
+        OpenCreateAssetDialogForContext(AssetKind.Material)
+    } elif (action == "new_shader") {
+        OpenCreateAssetDialogForContext(AssetKind.Shader)
+    } elif (action == "new_folder") {
+        OpenNewFolderDialog(g_ctx_target_folder, g_ctx_target_domain)
+    } elif (action == "rename") {
+        OpenRenameDialog(g_ctx_path, g_ctx_name, g_ctx_is_folder, g_ctx_domain)
+    } elif (action == "copy") {
+        g_clip_path = g_ctx_path
+        g_clip_name = g_ctx_name
+        g_clip_domain = g_ctx_domain
+        g_clip_cut = false
+    } elif (action == "cut") {
+        g_clip_path = g_ctx_path
+        g_clip_name = g_ctx_name
+        g_clip_domain = g_ctx_domain
+        g_clip_cut = true
+    } elif (action == "paste") {
+        if (!empty(g_clip_path) && g_ctx_target_domain == g_clip_domain) {
+            if (g_clip_cut && PathParent(g_clip_path) == g_ctx_target_folder) {
+                g_clip_path = ""
+                g_clip_cut = false
+                return
+            }
+            let destination = UniqueAssetPath(g_ctx_target_folder, g_clip_path)
+            if (g_clip_cut) {
+                if (destination != g_clip_path) {
+                    if (asset_move_path(g_clip_path, destination)) {
+                        g_clip_path = ""
+                        g_clip_cut = false
+                        if (FileSystemUtils::IsDirectory(destination)) {
+                            SelectFolderPath(g_ctx_target_domain, destination)
+                        } else {
+                            SelectAssetPath(destination)
+                        }
+                    }
+                }
+            } else {
+                if (asset_copy_path(g_clip_path, destination)) {
+                    if (FileSystemUtils::IsDirectory(destination)) {
+                        SelectFolderPath(g_ctx_target_domain, destination)
+                    } else {
+                        SelectAssetPath(destination)
+                    }
+                }
+            }
+        }
+    } elif (action == "delete") {
+        if (!g_ctx_is_root) {
+            OpenDeleteDialog(g_ctx_path, g_ctx_name, g_ctx_is_folder ? PathParent(g_ctx_path) : g_ctx_target_folder,
+                             g_ctx_domain)
+        }
+    } elif (action == "reimport") {
+        RequestReimport(g_ctx_path)
+    } elif (action == "refresh") {
+        RefreshAssetTrees()
+        ResetSelection()
+    }
+}
+
+def private IsAssetStorageDomain(domain : StorageDomain) : bool {
+    if (domain == StorageDomain.Game || domain == StorageDomain.Engine || domain == StorageDomain.GameShaders) {
+        return true
+    }
+    return domain == StorageDomain.EngineShaders
+}
+
+def private DrawAssetContextMenuItems() {
+    let has_item = g_ctx_kind == AssetContextKind.Folder || g_ctx_kind == AssetContextKind.File
+    let can_modify = has_item && !g_ctx_is_root
+    var can_reimport = false
+    if (g_ctx_kind == AssetContextKind.File && IsAssetStorageDomain(g_ctx_domain)) {
+        can_reimport = FileSystemUtils::PathExists("{g_ctx_path}.meta")
+    }
+    if (BeginMenu("New", true)) {
+        if (MenuItem("Scene", "", false, true)) {
+            g_ctx_action = "new_scene"
+        }
+        if (MenuItem("Prefab", "", false, true)) {
+            g_ctx_action = "new_prefab"
+        }
+        if (MenuItem("Heightmap", "", false, true)) {
+            g_ctx_action = "new_heightmap"
+        }
+        if (MenuItem("Material", "", false, true)) {
+            g_ctx_action = "new_material"
+        }
+        if (MenuItem("Shader", "", false, true)) {
+            g_ctx_action = "new_shader"
+        }
+        EndMenu()
+    }
+    if (MenuItem("New Folder...", "", false, true)) {
+        g_ctx_action = "new_folder"
+    }
+    Separator()
+    if (MenuItem("Rename...", "F2", false, can_modify)) {
+        g_ctx_action = "rename"
+    }
+    if (MenuItem("Reimport", "", false, can_reimport)) {
+        g_ctx_action = "reimport"
+    }
+    if (MenuItem("Copy", "Ctrl+C", false, can_modify)) {
+        g_ctx_action = "copy"
+    }
+    if (MenuItem("Cut", "Ctrl+X", false, can_modify)) {
+        g_ctx_action = "cut"
+    }
+    if (MenuItem("Paste", "Ctrl+V", false, !empty(g_clip_path) && g_ctx_target_domain == g_clip_domain)) {
+        g_ctx_action = "paste"
+    }
+    Separator()
+    if (MenuItem("Delete", "Del", false, can_modify)) {
+        g_ctx_action = "delete"
+    }
+    if (MenuItem("Refresh", "", false, true)) {
+        g_ctx_action = "refresh"
+    }
+    if (!empty(g_ctx_action)) {
+        CloseCurrentPopup()
+    }
+}
+
+// The popup lives in the scope of the clicked row: opening it at the browser's top level
+// after the table lost the popup on the next frame. Actions still run after the walk.
+def private DrawRowContextMenu() {
+    if (BeginPopup(AB_CONTEXT_MENU)) {
+        DrawAssetContextMenuItems()
+        EndPopup()
+    }
+}
+
+// ---------------------------------------------------------------------
+// Выбор корня и пересборка деревьев
+// ---------------------------------------------------------------------
 def private DrawDomainButton(domain : StorageDomain; text : string) {
     with_id("domain_{int(domain)}") {
         AssetStyle(current_domain == domain, false) {
@@ -411,21 +909,74 @@ def private DrawRootSelector() {
     DrawDomainButton(StorageDomain.Content, "Content")
     same_line()
     DrawDomainButton(StorageDomain.Data, "Data")
-
+    same_line()
     DrawDomainButton(StorageDomain.GameShaders, "Game Shaders")
     same_line()
     DrawDomainButton(StorageDomain.EngineShaders, "Engine Shaders")
     same_line()
     DrawDomainButton(StorageDomain.Editor, "Editor")
-    same_line()
-    if (button(BT_CREATE_ASSET, (text = "Create"))) {
-        OpenCreateAssetDialog()
-    }
+}
 
-    // Полная пересборка деревьев: пока нет файлового вотчера, новые файлы видны только так.
-    if (button(BT_REFRESH_TREE, (text = "Refresh"))) {
-        RefreshAssetTrees()
-        ResetSelection()
+[profile]
+def public DrawAssetBrowser() {
+    with_style(
+        (ImGuiStyleVar.WindowPadding, AB_WINDOW_PADDING),
+        (ImGuiStyleVar.FramePadding, AB_FRAME_PADDING),
+        (ImGuiStyleVar.ItemSpacing, AB_ITEM_SPACING),
+        (ImGuiStyleVar.IndentSpacing, AB_INDENT)) {
+        EditorWindows::BeforeWindow(ASSET_BROWSER_WIN, "Asset Browser")
+        window(ASSET_BROWSER_WIN, (text = "Asset Browser", closable = true, flags = ImGuiWindowFlags.NoCollapse)) {
+            EditorWindows::AfterWindowBegin("Asset Browser")
+            DrawRootSelector()
+
+            assume folders = get_folders(current_domain)
+            if (length(folders) == 0) {
+                text("No folders under this root.")
+            } else {
+                if (current_folder_idx >= length(folders)) {
+                    current_folder_idx = 0
+                }
+
+                text_filter(W_SEARCH_FILTER, "Search", 200f)
+                separator(WI_SEP_0)
+
+                // Folders on the left, contents of the selected folder on the right. A table
+                // remembers the divider width in imgui.ini, unlike the old Columns block.
+                let body_h = max(1.0f, GetContentRegionAvail().y)
+                let pane_h = max(1.0f, body_h - 4.0f)
+                with_style((ImGuiStyleVar.ItemSpacing, float2(2.0f, 2.0f))) {
+                    data_table(AB_SPLIT_TABLE, "asset_browser_split", 2,
+                               ImGuiTableFlags.Resizable | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.NoPadOuterX | ImGuiTableFlags.NoPadInnerX,
+                               float2(0.0f, body_h), 0.0f) {
+                        table_setup_column("Folders", ImGuiTableColumnFlags.WidthFixed, 220.0f)
+                        table_setup_column("Contents", ImGuiTableColumnFlags.WidthStretch)
+                        table_next_row()
+                        if (table_set_column_index(0)) {
+                            child(FolderTreeRegion, (text = "FolderTreeRegion", size = float2(0.0f, pane_h), child_flags = ImGuiChildFlags.Borders, window_flags = ImGuiWindowFlags.None)) {
+                                with_style(
+                                    (ImGuiStyleVar.IndentSpacing, 12.0f),
+                                    (ImGuiStyleVar.FramePadding, float2(4.0f, 1.0f)),
+                                    (ImGuiStyleVar.ItemSpacing, float2(6.0f, 2.0f))
+                                ) {
+                                    DrawFolderTreeNode(0, folders)
+                                }
+                            }
+                        }
+                        if (table_set_column_index(1)) {
+                            // Содержимое выбранной папки (справа)
+                            child(FolderContentRegion, (text = "FolderContentRegion", size = float2(0.0f, pane_h), child_flags = ImGuiChildFlags.Borders, window_flags = ImGuiWindowFlags.None)) {
+                                DrawFolderContent(folders, current_folder_idx)
+                            }
+                        }
+                    }
+                }
+            }
+            ProcessContextAction()
+            DrawCreateAssetDialog()
+            DrawRenameDialog()
+            DrawNewFolderDialog()
+            DrawDeleteDialog()
+        }
     }
 }
 
@@ -442,7 +993,7 @@ def DrawFolderTreeNode(folder_idx : int; let folders) {
     let has_children = sub_count > 0
     let is_selected = (folder_idx == current_folder_idx)
 
-    var flags = ImGuiTreeNodeFlags.OpenOnArrow | ImGuiTreeNodeFlags.SpanAvailWidth
+    var flags = ImGuiTreeNodeFlags.OpenOnArrow | ImGuiTreeNodeFlags.SpanAvailWidth | ImGuiTreeNodeFlags.FramePadding
     if (!has_children) {
         flags |= ImGuiTreeNodeFlags.Leaf
     }
@@ -450,11 +1001,16 @@ def DrawFolderTreeNode(folder_idx : int; let folders) {
         flags |= ImGuiTreeNodeFlags.Selected
     }
 
-    with_id("folder_tree_{folder_idx}") {
+    with_id("folder_tree_{folders[folder_idx].path}") {
         let opened = tree_node_ex(FOLDER_TREE_NODE, (text = folder_name, flags = flags))
         if (IsItemClicked()) {
             current_folder_idx = folder_idx
         }
+        if (IsItemHovered() && IsMouseClicked(ImGuiMouseButton.Right, false)) {
+            SetFolderContext(current_domain, folder_idx, folders[folder_idx].path, folder_idx == 0)
+            OpenPopup(AB_CONTEXT_MENU)
+        }
+        DrawRowContextMenu()
 
         if (opened) {
             if (has_children) {
@@ -468,56 +1024,55 @@ def DrawFolderTreeNode(folder_idx : int; let folders) {
 }
 
 // ---------------------------------------------------------------------
-// Поиск по всему корню
+// Поиск по всем доменам
 // ---------------------------------------------------------------------
 def DrawSearchResults() {
-    // Обход идёт по кешу запросов: массив не копируется, дерево пересканируется только при
-    // смене ревизии. Строки берём из живого дерева, пока узел жив.
-    assume folders = get_folders(current_domain)
-
-    text("Search results across root:")
+    text("Search results across all roots:")
     separator(WI_SEP_1)
 
-    let avail_w = GetContentRegionAvail().x
-    let item_size = float2(avail_w, 22.0f)
     var visible_count = 0
 
-    ForEachFile(current_domain, EXT_ANY) $(r) {
-        assume folder = folders[r.folder]
-        assume file = folder.files[r.file]
-        if (!passes_filter(W_SEARCH_FILTER, file.name)) {
-            return
-        }
+    for (domain in g_domains) {
+        assume folders = get_folders(domain)
+        ForEachFile(domain, EXT_ANY) $(r) {
+            assume folder = folders[r.folder]
+            assume file = folder.files[r.file]
+            if (!passes_filter(W_SEARCH_FILTER, file.name)) {
+                return
+            }
 
-        let is_selected = (selected_file_folder_idx == r.folder && selected_file_idx == r.file)
-
-        with_id("file_{r.folder}_{r.file}") {
-            group(FILE_GRP) {
-                AssetStyle(is_selected, false) {
-                    let btn_text = "  [FILE] {file.name}  ({folder.name})"
-                    if (button(BT_GO, (text = btn_text, size = item_size))) {
-                        selected_file_folder_idx = r.folder
-                        selected_file_idx = r.file
-                        selection_serial++
+            let is_selected = (current_domain == domain && selected_file_folder_idx == r.folder && selected_file_idx == r.file)
+            with_id("search_{int(domain)}_{r.folder}_{r.file}") {
+                let btn_text = "  {file.name}  [{DomainTitle(domain)}]  {folder.path}"
+                if (selectable_label(AB_SEARCH_ROW, btn_text, is_selected, ImGuiSelectableFlags.None,
+                                     float2(GetContentRegionAvail().x, AB_ROW_HEIGHT))) {
+                    current_domain = domain
+                    current_folder_idx = r.folder
+                    selected_file_folder_idx = r.folder
+                    selected_file_idx = r.file
+                    selection_serial++
+                }
+                if (IsItemHovered() && IsMouseClicked(ImGuiMouseButton.Right, false)) {
+                    SetFileContext(domain, r.folder, r.file, file.path, file.name, folder.path)
+                    OpenPopup(AB_CONTEXT_MENU)
+                }
+                DrawRowContextMenu()
+                drag_drop_source(SOURCE_DD, (flags = ImGuiDragDropFlags.None)) {
+                    // Строки дерева принадлежат пайплайну; в payload копируем свои.
+                    PAYLOAD_VALUE.name = "{file.name}"
+                    PAYLOAD_VALUE.path = "{file.path}"
+                    PAYLOAD_VALUE.guid = file.guid
+                    PAYLOAD_VALUE.ext = file.ext
+                    unsafe {
+                        SetDragDropPayload("Asset", addr(PAYLOAD_VALUE),
+                            uint64(typeinfo sizeof(PAYLOAD_VALUE)),
+                            ImGuiCond.Once)
                     }
-
-                    drag_drop_source(SOURCE_DD, (flags = ImGuiDragDropFlags.None)) {
-                        // Строки дерева принадлежат пайплайну; в payload копируем свои.
-                        PAYLOAD_VALUE.name = "{file.name}"
-                        PAYLOAD_VALUE.path = "{file.path}"
-                        PAYLOAD_VALUE.guid = file.guid
-                        PAYLOAD_VALUE.ext = file.ext
-                        unsafe {
-                            SetDragDropPayload("Asset", addr(PAYLOAD_VALUE),
-                                uint64(typeinfo sizeof(PAYLOAD_VALUE)),
-                                ImGuiCond.Once)
-                        }
-                        text("Dragging asset: {PAYLOAD_VALUE.name}\nGUID: {PAYLOAD_VALUE.guid}\nPath: {PAYLOAD_VALUE.path}")
-                    }
+                    text("Dragging asset: {PAYLOAD_VALUE.name}\nGUID: {PAYLOAD_VALUE.guid}\nPath: {PAYLOAD_VALUE.path}")
                 }
             }
+            visible_count++
         }
-        visible_count++
     }
 
     if (visible_count == 0) {
@@ -541,7 +1096,7 @@ def DrawFolderContent(let folders; folder_idx : int) {
         selection_serial++
     }
 
-    // --- РЕЖИМ ГЛОБАЛЬНОГО ПОИСКА ПО ТЕКУЩЕМУ КОРНЮ ---
+    // --- РЕЖИМ ГЛОБАЛЬНОГО ПОИСКА ПО ВСЕМ ДОМЕНАМ ---
     if (is_active(W_SEARCH_FILTER)) {
         DrawSearchResults()
         return
@@ -556,70 +1111,83 @@ def DrawFolderContent(let folders; folder_idx : int) {
 
     if (file_count == 0 && sub_count == 0) {
         text("Folder is empty")
-        return
     }
 
-    let avail_w = GetContentRegionAvail().x
-    let item_size = float2(avail_w, 22.0f)
+    with_style((ImGuiStyleVar.ItemSpacing, float2(4.0f, 1.0f))) {
+        // 1. Подпапки текущей директории
+        for (i in range(sub_count)) {
+            let child_idx = int(folders[folder_idx].subfolders[i])
+            let child_name = folders[child_idx].name
+            let is_selected = (selected_file_folder_idx == child_idx && selected_file_idx == -1)
 
-    // 1. Подпапки текущей директории
-    for (i in range(sub_count)) {
-        let child_idx = int(folders[folder_idx].subfolders[i])
-        let child_name = folders[child_idx].name
-        let is_selected = (selected_file_folder_idx == child_idx && selected_file_idx == -1)
+            with_id("dir_{child_idx}") {
+                let btn_text = "  {child_name}/"
+                if (selectable_label(AB_ASSET_ROW, btn_text, is_selected, ImGuiSelectableFlags.None,
+                                     float2(GetContentRegionAvail().x, AB_ROW_HEIGHT))) {
+                    selected_file_folder_idx = child_idx
+                    selected_file_idx = -1
+                    selection_serial++
+                }
+                if (IsItemHovered() && IsMouseDoubleClicked(ImGuiMouseButton.Left)) {
+                    current_folder_idx = child_idx
+                }
+                if (IsItemHovered() && IsMouseClicked(ImGuiMouseButton.Right, false)) {
+                    SetFolderContext(current_domain, child_idx, folders[child_idx].path, false)
+                    OpenPopup(AB_CONTEXT_MENU)
+                }
+                DrawRowContextMenu()
+            }
+        }
 
-        with_id("dir_{child_idx}") {
-            group(DIR_GRP) {
-                AssetStyle(is_selected, true) {
-                    let btn_text = "  [DIR] {child_name}"
+        // 2. Файлы текущей директории
+        for (i in range(file_count)) {
+            assume file = folders[folder_idx].files[i]
 
-                    // Однократный клик выделяет папку
-                    if (button(BT_GO, (text = btn_text, size = item_size))) {
-                        selected_file_folder_idx = child_idx
-                        selected_file_idx = -1
-                        selection_serial++
+            let is_selected = (selected_file_folder_idx == folder_idx && selected_file_idx == i)
+
+            with_id("file_{folder_idx}_{i}") {
+                let btn_text = "  {file.name}"
+                if (selectable_label(AB_ASSET_ROW, btn_text, is_selected, ImGuiSelectableFlags.None,
+                                     float2(GetContentRegionAvail().x, AB_ROW_HEIGHT))) {
+                    selected_file_folder_idx = folder_idx
+                    selected_file_idx = i
+                    selection_serial++
+                }
+                if (IsItemHovered() && IsMouseClicked(ImGuiMouseButton.Right, false)) {
+                    SetFileContext(current_domain, folder_idx, i, file.path, file.name, folders[folder_idx].path)
+                    OpenPopup(AB_CONTEXT_MENU)
+                }
+                DrawRowContextMenu()
+                drag_drop_source(SOURCE_DD, (flags = ImGuiDragDropFlags.None)) {
+                    // Строки дерева принадлежат пайплайну; в payload копируем свои.
+                    PAYLOAD_VALUE.name = "{file.name}"
+                    PAYLOAD_VALUE.path = "{file.path}"
+                    PAYLOAD_VALUE.guid = file.guid
+                    PAYLOAD_VALUE.ext = file.ext
+                    unsafe {
+                        SetDragDropPayload("Asset", addr(PAYLOAD_VALUE),
+                            uint64(typeinfo sizeof(PAYLOAD_VALUE)),
+                            ImGuiCond.Once)
                     }
-
-                    // Двойной клик переходит внутрь папки
-                    if (IsItemHovered() && IsMouseDoubleClicked(ImGuiMouseButton.Left)) {
-                        current_folder_idx = child_idx
-                    }
+                    text("Dragging asset: {PAYLOAD_VALUE.name}\nGUID: {PAYLOAD_VALUE.guid}\nPath: {PAYLOAD_VALUE.path}")
                 }
             }
         }
     }
 
-    // 2. Файлы текущей директории
-    for (i in range(file_count)) {
-        assume file = folders[folder_idx].files[i]
-
-        let is_selected = (selected_file_folder_idx == folder_idx && selected_file_idx == i)
-
-        with_id("file_{folder_idx}_{i}") {
-            group(FILE_GRP) {
-                AssetStyle(is_selected, false) {
-                    let btn_text = "  [FILE] {file.name}"
-                    if (button(BT_GO, (text = btn_text, size = item_size))) {
-                        selected_file_folder_idx = folder_idx
-                        selected_file_idx = i
-                        selection_serial++
-                    }
-
-                    drag_drop_source(SOURCE_DD, (flags = ImGuiDragDropFlags.None)) {
-                        // Строки дерева принадлежат пайплайну; в payload копируем свои.
-                        PAYLOAD_VALUE.name = "{file.name}"
-                        PAYLOAD_VALUE.path = "{file.path}"
-                        PAYLOAD_VALUE.guid = file.guid
-                        PAYLOAD_VALUE.ext = file.ext
-                        unsafe {
-                            SetDragDropPayload("Asset", addr(PAYLOAD_VALUE),
-                                uint64(typeinfo sizeof(PAYLOAD_VALUE)),
-                                ImGuiCond.Once)
-                        }
-                        text("Dragging asset: {PAYLOAD_VALUE.name}\nGUID: {PAYLOAD_VALUE.guid}\nPath: {PAYLOAD_VALUE.path}")
-                    }
-                }
-            }
+    // Empty space under the rows: left click clears the selection, right click opens the
+    // folder-level menu (new file, new folder, paste). One invisible button owns that area.
+    let empty = GetContentRegionAvail()
+    if (empty.y > 1.0f) {
+        if (invisible_button(AB_CONTENT_EMPTY, "##asset_content_empty", float2(0.0f, empty.y))) {
+            selected_file_folder_idx = -1
+            selected_file_idx = -1
+            selection_serial++
         }
+        if (IsItemHovered() && IsMouseClicked(ImGuiMouseButton.Right, false)) {
+            SetBackgroundContext(folders[folder_idx].path, current_domain)
+            OpenPopup(AB_CONTEXT_MENU)
+        }
+        DrawRowContextMenu()
     }
 }

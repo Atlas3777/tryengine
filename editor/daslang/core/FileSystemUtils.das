@@ -5,6 +5,24 @@ module FileSystemUtils shared public
 
 require TryEditor
 
+// Обёртки диска для скриптов: сами панели не зовут fio. Проверка/чтение/запись идут через
+// платформенный слой C++ — сюда же будет подключён вотчер (fanotify/ReadDirectoryChangesW).
+def public PathExists(path : string) : bool {
+    return asset_path_exists(path)
+}
+
+def public IsDirectory(path : string) : bool {
+    return asset_path_is_dir(path)
+}
+
+def public ReadTextFile(path : string) : string {
+    return asset_read_text(path)
+}
+
+def public WriteTextFile(path : string; text : string) : bool {
+    return asset_write_text(path, text)
+}
+
 // Без фильтра по типу: все файлы корня.
 let EXT_ANY : uint64 = 0ul
 

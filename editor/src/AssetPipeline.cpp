@@ -1,7 +1,5 @@
 #include "editor/AssetPipeline.hpp"
 
-#include <fstream>
-
 #include "../../engine_source/resources/include/engine/resources/Json.hpp"
 #include "editor/UiTree.hpp"
 #include "editor/import/IAssetImporter.hpp"
@@ -55,30 +53,15 @@ eastl::string ToString(eastl::string_view text) {
 }
 
 bool ReadFileBytes(eastl::string_view path, eastl::vector<uint8_t>& out) {
-    std::ifstream file(ToString(path).c_str(), std::ios::binary);
-    if (!file.is_open())
-        return false;
-    file.seekg(0, std::ios::end);
-    const std::streamoff size = file.tellg();
-    if (size <= 0)
-        return false;
-    file.seekg(0, std::ios::beg);
-    out.resize(static_cast<size_t>(size));
-    file.read(reinterpret_cast<char*>(out.data()), size);
-    return file.good();
+    return tryengine::filesystem::ReadFile(path, out);
 }
 
 bool WriteFileBytes(eastl::string_view path, const void* data, size_t size) {
-    std::ofstream file(ToString(path).c_str(), std::ios::binary | std::ios::trunc);
-    if (!file.is_open())
-        return false;
-    file.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
-    return file.good();
+    return tryengine::filesystem::WriteFile(path, eastl::string_view(static_cast<const char*>(data), size));
 }
 
 bool FileExistsOnDisk(eastl::string_view path) {
-    std::ifstream file(ToString(path).c_str(), std::ios::binary);
-    return file.good();
+    return tryengine::filesystem::PathExists(path) && !tryengine::filesystem::IsDirectory(path);
 }
 
 bool FindStorageDomain(eastl::string_view path, StorageDomain& domain) {
@@ -90,6 +73,119 @@ bool FindStorageDomain(eastl::string_view path, StorageDomain& domain) {
         }
     }
     return false;
+}
+
+bool PathUnderRoot(eastl::string_view path, eastl::string_view root) {
+    return path.size() > root.size() && path.substr(0, root.size()) == root && path[root.size()] == '/';
+}
+
+eastl::string ParentPath(eastl::string_view path) {
+    const size_t slash = path.find_last_of('/');
+    if (slash == eastl::string_view::npos)
+        return {};
+    return ToString(path.substr(0, slash));
+}
+
+eastl::string FileNameOf(eastl::string_view path) {
+    const size_t slash = path.find_last_of('/');
+    if (slash == eastl::string_view::npos)
+        return ToString(path);
+    return ToString(path.substr(slash + 1));
+}
+
+bool CopyFileOnDisk(eastl::string_view source, eastl::string_view destination) {
+    eastl::vector<uint8_t> bytes;
+    if (!tryengine::filesystem::ReadFile(source, bytes))
+        return false;
+    return tryengine::filesystem::WriteFile(
+        destination, eastl::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+}
+
+//! .meta копии: сохраняем настройки импорта, но новый главный guid и пустой список
+//! суб-ассетов — импортёр построит их заново под новой идентичностью.
+bool WriteFreshMeta(eastl::string_view source_meta, eastl::string_view destination_meta, uint64_t guid) {
+    eastl::vector<uint8_t> bytes;
+    if (!ReadFileBytes(source_meta, bytes))
+        return false;
+    auto parsed = ParseConfig(eastl::span<const uint8_t>(bytes.data(), bytes.size()));
+    if (!parsed.has_value())
+        return false;
+    ConfigField* header_field = FindField(*parsed, "header");
+    if (!header_field)
+        return false;
+    ConfigObject* header = GetObject(header_field->value);
+    if (!header)
+        return false;
+    ConfigField* guid_field = FindField(*header, "guid");
+    if (!guid_field)
+        return false;
+    guid_field->value = guid;
+    if (ConfigField* sub_assets = FindField(*header, "sub_assets")) {
+        if (ConfigArray* array = GetArray(sub_assets->value))
+            array->elements.clear();
+    }
+    const eastl::string text = WriteConfig(*parsed);
+    return WriteFileBytes(destination_meta, text.data(), text.size());
+}
+
+bool WriteMetaHeader(eastl::string_view meta_path, const char* importer_type, uint64_t guid) {
+    AssetMetaHeader header;
+    header.guid = guid;
+    header.importer_type = importer_type;
+    ConfigObject root;
+    ConfigField header_field;
+    header_field.name = "header";
+    header_field.type_name = "AssetMetaHeader";
+    header_field.value = eastl::make_unique<ConfigObject>(meta::MakeHeader(header));
+    root.fields.push_back(eastl::move(header_field));
+    const eastl::string text = WriteConfig(root);
+    return WriteFileBytes(meta_path, text.data(), text.size());
+}
+
+struct TreePaths {
+    eastl::vector<eastl::string> files;
+    eastl::vector<eastl::string> directories;
+};
+
+TreePaths CollectTreePaths(eastl::string_view root) {
+    TreePaths paths;
+    if (!tryengine::filesystem::IsDirectory(root)) {
+        if (tryengine::filesystem::PathExists(root))
+            paths.files.push_back(ToString(root));
+        return paths;
+    }
+    paths.directories.push_back(ToString(root));
+
+    struct Visitor {
+        TreePaths& paths;
+
+        bool OnDirectoryEnter(eastl::string_view full, eastl::string_view) {
+            paths.directories.push_back(ToString(full));
+            return true;
+        }
+
+        void OnDirectoryLeave() {}
+
+        void OnFile(eastl::string_view full, eastl::string_view) {
+            paths.files.push_back(ToString(full));
+        }
+    } visitor{paths};
+
+    tryengine::filesystem::Walk(root, visitor);
+    return paths;
+}
+
+bool IsSidecarName(eastl::string_view name) {
+    return EndsWith(name, meta_ext) || EndsWith(name, ".uid");
+}
+
+uint64_t FreshGuid(AssetRegistry& registry) {
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        const uint64_t candidate = tryengine::core::random::GenerateInt64();
+        if (candidate != 0 && !registry.GetAssetLocation(candidate).has_value())
+            return candidate;
+    }
+    return 0;
 }
 
 }  // namespace
@@ -252,6 +348,278 @@ uint64_t AssetPipeline::RegisterCreatedAsset(eastl::string_view path) {
         LogError(LogCategory::Importer, "created asset '{}' has no tree folder", ToString(path).c_str());
         return 0;
     }
+    return id;
+}
+
+void AssetPipeline::MoveSourceBookkeeping(eastl::string_view old_path, eastl::string_view new_path) {
+    {
+        std::lock_guard lock(db_mutex_);
+        auto it = path_to_guid_.find(PathId(old_path));
+        if (it != path_to_guid_.end()) {
+            const uint64_t guid = it->second;
+            path_to_guid_.erase(it);
+            path_to_guid_[PathId(new_path)] = guid;
+            guid_to_path_[guid] = ToString(new_path);
+        }
+    }
+    registry_.NotifyPathMoved(old_path, new_path);
+}
+
+void AssetPipeline::DeleteSourceBookkeeping(eastl::string_view path) {
+    {
+        std::lock_guard lock(db_mutex_);
+        auto it = path_to_guid_.find(PathId(path));
+        if (it != path_to_guid_.end()) {
+            guid_to_path_.erase(it->second);
+            path_to_guid_.erase(it);
+        }
+    }
+    registry_.NotifyPathDeleted(path);
+}
+
+bool AssetPipeline::CreateAssetFolder(eastl::string_view path) {
+    StorageDomain domain;
+    if (path.empty() || !FindStorageDomain(path, domain)) {
+        LogError(LogCategory::Importer, "folder is outside the storage roots: '{}'", ToString(path).c_str());
+        return false;
+    }
+    if (tryengine::filesystem::PathExists(path)) {
+        LogError(LogCategory::Importer, "folder already exists: '{}'", ToString(path).c_str());
+        return false;
+    }
+    if (!tryengine::filesystem::CreateDirectories(path)) {
+        LogError(LogCategory::Importer, "cannot create folder '{}'", ToString(path).c_str());
+        return false;
+    }
+    BuildTreeFromDisk(domain);
+    return true;
+}
+
+bool AssetPipeline::MoveAssetPath(eastl::string_view old_path, eastl::string_view new_path) {
+    StorageDomain old_domain;
+    StorageDomain new_domain;
+    if (old_path.empty() || new_path.empty() || old_path == new_path || !FindStorageDomain(old_path, old_domain) ||
+        !FindStorageDomain(new_path, new_domain) || old_domain != new_domain) {
+        LogError(LogCategory::Importer, "move '{}' -> '{}': paths must be in the same storage domain",
+                 ToString(old_path).c_str(), ToString(new_path).c_str());
+        return false;
+    }
+    const bool is_directory = tryengine::filesystem::IsDirectory(old_path);
+    if (!is_directory && !tryengine::filesystem::PathExists(old_path)) {
+        LogError(LogCategory::Importer, "move source does not exist: '{}'", ToString(old_path).c_str());
+        return false;
+    }
+    if (tryengine::filesystem::PathExists(new_path)) {
+        LogError(LogCategory::Importer, "move destination already exists: '{}'", ToString(new_path).c_str());
+        return false;
+    }
+    if (is_directory && PathUnderRoot(new_path, old_path)) {
+        LogError(LogCategory::Importer, "cannot move folder '{}' into itself", ToString(old_path).c_str());
+        return false;
+    }
+    if (!tryengine::filesystem::CreateDirectories(ParentPath(new_path))) {
+        LogError(LogCategory::Importer, "cannot create destination folder for '{}'", ToString(new_path).c_str());
+        return false;
+    }
+
+    TreePaths source = CollectTreePaths(old_path);
+    if (!tryengine::filesystem::RenamePath(old_path, new_path)) {
+        LogError(LogCategory::Importer, "cannot move '{}' -> '{}'", ToString(old_path).c_str(),
+                 ToString(new_path).c_str());
+        return false;
+    }
+
+    if (!is_directory) {
+        const eastl::string_view sidecar_ext =
+            IsAssetDomain(old_domain) ? eastl::string_view(meta_ext) : eastl::string_view(".uid");
+        eastl::string old_sidecar(old_path.data(), old_path.size());
+        old_sidecar.append(sidecar_ext.data(), sidecar_ext.size());
+        eastl::string new_sidecar(new_path.data(), new_path.size());
+        new_sidecar.append(sidecar_ext.data(), sidecar_ext.size());
+        if (tryengine::filesystem::PathExists(old_sidecar) &&
+            !tryengine::filesystem::RenamePath(old_sidecar, new_sidecar)) {
+            LogError(LogCategory::Importer, "cannot move sidecar '{}'", old_sidecar.c_str());
+            return false;
+        }
+    }
+
+    for (const eastl::string& old_file : source.files) {
+        const eastl::string_view name = FileNameOf(old_file);
+        if (IsSidecarName(name))
+            continue;
+        eastl::string new_file(new_path.data(), new_path.size());
+        if (is_directory)
+            new_file.append(old_file.data() + old_path.size(), old_file.size() - old_path.size());
+        MoveSourceBookkeeping(ToView(old_file), ToView(new_file));
+    }
+
+    BuildTreeFromDisk(old_domain);
+    return true;
+}
+
+bool AssetPipeline::CopyAssetPath(eastl::string_view old_path, eastl::string_view new_path,
+                                  AsyncFileManager& file_manager) {
+    StorageDomain old_domain;
+    StorageDomain new_domain;
+    if (old_path.empty() || new_path.empty() || old_path == new_path || !FindStorageDomain(old_path, old_domain) ||
+        !FindStorageDomain(new_path, new_domain) || old_domain != new_domain) {
+        LogError(LogCategory::Importer, "copy '{}' -> '{}': paths must be in the same storage domain",
+                 ToString(old_path).c_str(), ToString(new_path).c_str());
+        return false;
+    }
+    const bool is_directory = tryengine::filesystem::IsDirectory(old_path);
+    if (!is_directory && !tryengine::filesystem::PathExists(old_path)) {
+        LogError(LogCategory::Importer, "copy source does not exist: '{}'", ToString(old_path).c_str());
+        return false;
+    }
+    if (tryengine::filesystem::PathExists(new_path)) {
+        LogError(LogCategory::Importer, "copy destination already exists: '{}'", ToString(new_path).c_str());
+        return false;
+    }
+    if (is_directory && PathUnderRoot(new_path, old_path)) {
+        LogError(LogCategory::Importer, "cannot copy folder '{}' into itself", ToString(old_path).c_str());
+        return false;
+    }
+    if (!tryengine::filesystem::CreateDirectories(ParentPath(new_path))) {
+        LogError(LogCategory::Importer, "cannot create destination folder for '{}'", ToString(new_path).c_str());
+        return false;
+    }
+
+    TreePaths source = CollectTreePaths(old_path);
+    eastl::vector<eastl::string> reimport_paths;
+
+    if (is_directory) {
+        for (const eastl::string& old_dir : source.directories) {
+            eastl::string new_dir(new_path.data(), new_path.size());
+            new_dir.append(old_dir.data() + old_path.size(), old_dir.size() - old_path.size());
+            if (!tryengine::filesystem::CreateDirectories(new_dir)) {
+                LogError(LogCategory::Importer, "cannot create copied folder '{}'", new_dir.c_str());
+                return false;
+            }
+        }
+    }
+
+    for (const eastl::string& old_file : source.files) {
+        const eastl::string_view file_name = FileNameOf(old_file);
+        if (IsSidecarName(file_name))
+            continue;
+        eastl::string new_file;
+        if (is_directory) {
+            new_file.assign(new_path.data(), new_path.size());
+            new_file.append(old_file.data() + old_path.size(), old_file.size() - old_path.size());
+        } else {
+            new_file.assign(new_path.data(), new_path.size());
+        }
+        if (!CopyFileOnDisk(ToView(old_file), ToView(new_file))) {
+            LogError(LogCategory::Importer, "cannot copy '{}' -> '{}'", old_file.c_str(), new_file.c_str());
+            return false;
+        }
+
+        if (IsAssetDomain(old_domain)) {
+            eastl::string source_meta(old_file.data(), old_file.size());
+            source_meta.append(meta_ext);
+            if (tryengine::filesystem::PathExists(source_meta)) {
+                eastl::string dest_meta(new_file.data(), new_file.size());
+                dest_meta.append(meta_ext);
+                const uint64_t guid = FreshGuid(registry_);
+                if (guid == 0 || !WriteFreshMeta(source_meta, dest_meta, guid)) {
+                    LogError(LogCategory::Importer, "cannot create meta for copied asset '{}'", new_file.c_str());
+                    return false;
+                }
+                if (RegisterCreatedAsset(ToView(new_file)) == 0)
+                    return false;
+                reimport_paths.push_back(eastl::string(new_file));
+            }
+        } else {
+            if (RegisterCreatedAsset(ToView(new_file)) == 0)
+                return false;
+        }
+    }
+
+    BuildTreeFromDisk(old_domain);
+    for (const eastl::string& new_file : reimport_paths)
+        RequestReimport(ToView(new_file), file_manager);
+    return true;
+}
+
+bool AssetPipeline::DeleteAssetPath(eastl::string_view path) {
+    StorageDomain domain;
+    if (path.empty() || !FindStorageDomain(path, domain)) {
+        LogError(LogCategory::Importer, "delete path is outside the storage roots: '{}'", ToString(path).c_str());
+        return false;
+    }
+    if (!tryengine::filesystem::PathExists(path)) {
+        LogError(LogCategory::Importer, "delete path does not exist: '{}'", ToString(path).c_str());
+        return false;
+    }
+    const bool is_directory = tryengine::filesystem::IsDirectory(path);
+    TreePaths source = CollectTreePaths(path);
+    for (const eastl::string& file : source.files) {
+        if (IsSidecarName(FileNameOf(file)))
+            continue;
+        DeleteSourceBookkeeping(ToView(file));
+    }
+    if (!is_directory) {
+        eastl::string meta(path.data(), path.size());
+        meta.append(meta_ext);
+        eastl::string uid(path.data(), path.size());
+        uid.append(".uid");
+        if (tryengine::filesystem::PathExists(meta))
+            tryengine::filesystem::RemoveFile(ToView(meta));
+        if (tryengine::filesystem::PathExists(uid))
+            tryengine::filesystem::RemoveFile(ToView(uid));
+    }
+    for (const eastl::string& file : source.files)
+        tryengine::filesystem::RemoveFile(ToView(file));
+    for (size_t i = source.directories.size(); i > 0; --i)
+        tryengine::filesystem::RemoveDirectory(ToView(source.directories[i - 1]));
+    BuildTreeFromDisk(domain);
+    return true;
+}
+
+uint64_t AssetPipeline::CreateImportedAsset(eastl::string_view path, AsyncFileManager& file_manager) {
+    StorageDomain domain;
+    if (path.empty() || !FindStorageDomain(path, domain) || !IsAssetDomain(domain)) {
+        LogError(LogCategory::Importer, "imported asset must be under an asset root: '{}'", ToString(path).c_str());
+        return 0;
+    }
+    if (!tryengine::filesystem::PathExists(path)) {
+        LogError(LogCategory::Importer, "imported asset source does not exist: '{}'", ToString(path).c_str());
+        return 0;
+    }
+    eastl::string meta_path(path.data(), path.size());
+    meta_path.append(meta_ext);
+    if (tryengine::filesystem::PathExists(meta_path)) {
+        LogError(LogCategory::Importer, "imported asset already has a .meta: '{}'", ToString(path).c_str());
+        return 0;
+    }
+    const size_t dot = path.find_last_of('.');
+    if (dot == eastl::string_view::npos) {
+        LogError(LogCategory::Importer, "imported asset has no extension: '{}'", ToString(path).c_str());
+        return 0;
+    }
+    const eastl::string_view ext_view = path.substr(dot);
+    eastl::string ext(ext_view.data(), ext_view.size());
+    IAssetImporter* importer = import_system_.GetImporterByExtension(ext.c_str());
+    if (!importer) {
+        LogError(LogCategory::Importer, "no importer for '{}'", ToString(path).c_str());
+        return 0;
+    }
+    const uint64_t guid = FreshGuid(registry_);
+    if (guid == 0) {
+        LogError(LogCategory::Importer, "no guid for imported asset '{}'", ToString(path).c_str());
+        return 0;
+    }
+    const eastl::string_view importer_name = importer->GetName();
+    eastl::string importer_text(importer_name.data(), importer_name.size());
+    if (!WriteMetaHeader(ToView(meta_path), importer_text.c_str(), guid)) {
+        LogError(LogCategory::Importer, "cannot write meta '{}'", meta_path.c_str());
+        return 0;
+    }
+    const uint64_t id = RegisterCreatedAsset(path);
+    if (id == 0)
+        return 0;
+    RequestReimport(path, file_manager);
     return id;
 }
 

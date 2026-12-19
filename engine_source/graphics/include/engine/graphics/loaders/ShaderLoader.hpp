@@ -24,7 +24,7 @@ public:
     explicit ShaderLoader(VkDevice device, bool ray_tracing = true) : device_(device), ray_tracing_(ray_tracing) {}
 
     async::Task<Shader> Parse(eastl::span<const uint8_t> data) const {
-        LogInfo(LogCategory::Importer, "Shader Load...");
+        LogTrace(LogCategory::Importer, "Shader Load...");
 
         co_await tryengine::async::ExecutorSwitch(tryengine::async::MainThread());
 
@@ -178,7 +178,7 @@ public:
                 co_return LogAndMakeError("Failed to create Compute VkShaderEXT");
             }
 
-            LogInfo(LogCategory::Importer, "End Shader Loading");
+            LogTrace(LogCategory::Importer, "End Shader Loading");
             co_return eastl::move(shader);
         }
 
@@ -216,7 +216,7 @@ public:
             co_return LogAndMakeError("Failed to create Fragment VkShaderEXT");
         }
 
-        LogInfo(LogCategory::Importer, "End Shader Loading");
+        LogTrace(LogCategory::Importer, "End Shader Loading");
 
         co_return eastl::move(shader);
     }

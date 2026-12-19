@@ -101,6 +101,21 @@ public:
     //! у импортируемого файла нет валидной меты.
     uint64_t RegisterCreatedAsset(eastl::string_view path);
 
+    //! Файловые операции Asset Browser. Пути repo-relative и обязаны лежать внутри одного
+    //! домена: переименование/перенос и копирование меняют дерево и реестр сразу, без
+    //! полного рескана всех доменов. sidecar (.meta/.uid) едет вместе с файлом; копия
+    //! импортируемого ассета получает новый guid и ставит импорт в очередь.
+    bool CreateAssetFolder(eastl::string_view path);
+    bool MoveAssetPath(eastl::string_view old_path, eastl::string_view new_path);
+    bool CopyAssetPath(eastl::string_view old_path, eastl::string_view new_path,
+                       tryengine::resources::AsyncFileManager& file_manager);
+    bool DeleteAssetPath(eastl::string_view path);
+
+    //! Файл исходника, который только что записал скрипт (например .slang): пишет ему
+    //! .meta с новым guid по расширению, вставляет узел дерева и ставит импорт в очередь.
+    //! 0 — файл не под asset-доменом, расширение без импортера или .meta уже есть.
+    uint64_t CreateImportedAsset(eastl::string_view path, tryengine::resources::AsyncFileManager& file_manager);
+
     //! Создаёт новый heightmap: 16-битный серый PNG с ровной высотой и текстовую мету
     //! `TextureImporter` (r16, без мипов, clamp). Guid известен сразу, узел дерева вставлен,
     //! импорт артефакта поставлен в очередь. 0 — файл уже есть, путь не из asset-домена или
@@ -154,6 +169,8 @@ private:
     void ApplyRenamed(eastl::string_view old_path, eastl::string_view new_path, UiTree::Changes& changes);
     void ApplyAssetReady(eastl::string_view path, uint64_t guid, UiTree::Changes& changes);
     void ApplyPathChanges(UiTree::Changes& changes);
+    void MoveSourceBookkeeping(eastl::string_view old_path, eastl::string_view new_path);
+    void DeleteSourceBookkeeping(eastl::string_view path);
 
     UiTree& Tree(StorageDomain domain);
     void BuildTreeFromDisk(StorageDomain domain);

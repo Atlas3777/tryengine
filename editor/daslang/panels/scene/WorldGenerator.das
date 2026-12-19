@@ -15,7 +15,6 @@ module WorldGenerator shared public
 
 require math
 require strings
-require daslib/fio
 require daslib/strings_boost
 require imgui
 require imgui/imgui_widgets_builtin
@@ -122,7 +121,7 @@ def private UniquePath(template_index : int; seed : uint) : string {
     let base = "world_{g_template_short[template_index]}_{seed:d}"
     var path = "{folder}/{base}.png"
     var suffix = 2
-    while (fio::stat(path).is_valid || fio::stat("{path}.meta").is_valid) {
+    while (FileSystemUtils::PathExists(path) || FileSystemUtils::PathExists("{path}.meta")) {
         path = "{folder}/{base}_{suffix}.png"
         suffix++
     }

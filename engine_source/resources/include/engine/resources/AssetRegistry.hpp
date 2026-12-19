@@ -161,6 +161,40 @@ public:
             miss_handler_->OnRegistered(id);
     }
 
+    // Файл переименован/перемещён на диске. Индекс старого пути снимается, новый путь
+    // получает тот же id; у авторитетного файла меняется и путь, по которому его читают.
+    void NotifyPathMoved(eastl::string_view old_path, eastl::string_view new_path) {
+        std::lock_guard lock(mutex_);
+        auto it = path_index_.find(old_path);
+        if (it == path_index_.end())
+            return;
+        const uint64_t id = it->second;
+        path_index_.erase(it);
+        IndexPath(new_path, id);
+        auto location = locations_.find(id);
+        if (location == locations_.end())
+            return;
+        auto* loose = eastl::get_if<LooseFileLocation>(&location->second);
+        if (loose && loose->origin == AssetOrigin::Authoritative)
+            loose->path = eastl::string(new_path.data(), new_path.size());
+    }
+
+    // Файл удалён с диска: путь больше не должен резолвиться в старый id.
+    void NotifyPathDeleted(eastl::string_view path) {
+        std::lock_guard lock(mutex_);
+        auto it = path_index_.find(path);
+        if (it == path_index_.end())
+            return;
+        const uint64_t id = it->second;
+        path_index_.erase(it);
+        auto location = locations_.find(id);
+        if (location == locations_.end())
+            return;
+        auto* loose = eastl::get_if<LooseFileLocation>(&location->second);
+        if (loose && loose->origin == AssetOrigin::Authoritative)
+            locations_.erase(location);
+    }
+
     // Авторский путь -> id. Единственный способ получить id из пути: редактор резолвит
     // ссылку из сцены, игра — путь из пак-таблицы.
     eastl::optional<uint64_t> ResolvePath(eastl::string_view path) const {

@@ -110,7 +110,7 @@ def public PrimitivesStart() {
         }
         if (!Model::IsReady(refs)) {
             if (!Model::Reserve(refs)) {
-                LogInfo("primitive '{entry.name}' assets are still loading")
+                LogTrace("primitive '{entry.name}' assets are still loading")
             }
         }
     }
