@@ -116,8 +116,25 @@ tools/agent/build.sh all                     # editor + game_client
   `options relaxed_assign = false`. Язык кода, комментариев и строк интерфейса — английский.
 - ECS — `tryengine/ecs/Ecs` и `EcsMacros`: `[Component]`, `[Script]`, `[Relationship]`,
   `[system]`, `query()`. DECS/%ecs больше нет. Дизайн — `engine_source/daslang/ECS.md`.
-- `var name : T` для value-типа — копия; выходной параметр — `var name : T&`. Для структур и
-  массивов голый `var` уже ссылка — форма зависит от типа.
+- Владение: `var` — изменяемость, не способ передачи; без `var` параметр const, `let` — то же
+  самое. Передача зависит от типа: scalar/string/pointer/vector — копия; struct/array/table/
+  tuple/variant/fixed array — const-ссылка (`var` — mutable ref). `var x : T` для скаляра —
+  копия, выходной параметр — `var x : T&`; struct/array уже ссылка, `&` не нужен. `let s : S` —
+  не копия; копию делать явно (`:=`/`=`). `T&` — ссылка, `T?` — nullable-указатель:
+  `var p : T?` пишет через `*p`, `var p : T?&` переприсваивает указатель вызывающего;
+  `T const?` и `T? const` — две позиции const.
+- Временное/заимствованное: `T#` (`array<T>#`, `string#`, `T?#`) нельзя копировать, хранить или
+  возвращать; `v : array<T>#` принимает только view, `implicit` — и owned, и view. Большие
+  table/array/struct не копировать: параметр без `var` уже const-ссылка; срез —
+  `array_view(arr, off, len) $(var slice : array<T>#) { ... }` (`daslib/array_boost`, живёт
+  только в блоке, блокирует источник). `temp_array` — низкоуровневый unsafe-хедер над чужой
+  памятью, не сохранять/не `delete`; для fixed-массивов и C++-векторов. Приоритет —
+  view/`#`/`implicit`.
+- Move: `var y <- x` обнуляет `x`, а `f(<- x)` в вызове — только маркер, владение не
+  переносит. Перенос делает callee: `var a : T` + `var owned <- a` внутри. Требовать move на
+  call site — `[consume(a)]` из `daslib/consume` (`take(arr)` не компилируется, `take(<- arr)` —
+  да; `@@`/`invoke` проверку обходят). `[expect_ref(a)]` — generic-контракт «аргумент —
+  ссылка»; `explicit` — точный тип без upcast наследника.
 - Текст сцен и префабов — только через `tryengine/ecs/EcsIO`; рантайм не читает диск.
   Контент — через `tryengine/content/*` (`Loader`, `AssetCache`, `Assets`, `Catalog`).
   Игровой код не называет файловые пути. Подробности — `LOADER.md`.
