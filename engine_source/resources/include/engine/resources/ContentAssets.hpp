@@ -18,9 +18,8 @@ struct ContentDependencies {
     //! Карты высот (текстурные артефакты, импортированные как r16/r32). Загрузчик
     //! поднимает CPU-поле для террейна, сборка кладёт его в пак как текстуру.
     eastl::vector<uint64_t> heightmaps;
-    //! Animation artifacts: baked clips of the rigs the document spawns. They are read by the
-    //! rig itself (`Anim::EnsureClips`), so the Loader does not preload them; packing them is
-    //! all the build has to do.
+    //! Animation artifacts: baked clips of the rigs the document spawns. The Loader waits for
+    //! them with the other resources; the build packs them into the same pak.
     eastl::vector<uint64_t> clips;
 };
 

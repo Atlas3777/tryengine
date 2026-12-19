@@ -8,7 +8,7 @@ module Loader shared public
 //! The caller builds a `LoaderRequest` naming **bundles** (`hud`, `level1`, ...), starts
 //! `Loader::Load(request, @@OnLoaded)` as a task and reads `GetProgress(phase)` while it
 //! runs. Mounting a bundle makes its catalog visible; the loader then parses every document
-//! the visible catalog lists, collects mesh/material/prefab dependencies and waits for the
+//! the visible catalog lists, collects mesh/material/clip/prefab dependencies and waits for the
 //! resources.
 //!
 //! The request has no paths: a bundle is named and a document is a uid. `AddDocument` is the
@@ -38,6 +38,7 @@ require tryengine/content/Assets
 require tryengine/content/Catalog
 require tryengine/content/Content
 require tryengine/core/Log
+require tryengine/animation/Anim
 require tryengine/world/Prefab
 require tryengine/core/Profiling
 require tryengine/world/Scene
@@ -113,6 +114,7 @@ enum private ResourceJobKind {
     Texture
     Font
     Heightmap
+    Clip
 }
 
 //! One additional resource a loaded resource names. A mesh names the material baked into its
@@ -146,7 +148,7 @@ struct private AssetJob {
     done  : bool
 }
 
-//! One mesh/material/texture/font the requested documents depend on.
+//! One mesh/material/texture/font/heightmap/clip the requested documents depend on.
 struct private ResourceJob {
     kind : ResourceJobKind
     ops  : ResourceOps
@@ -443,6 +445,26 @@ let private OPS_HEIGHTMAP = ResourceOps(
     failed = @(id : uint64) => ResourceIsFailedHeightmap(id),
     after_ready = @@NoResourceDeps)
 
+def private RequestClipResource(id : uint64) {
+    Anim::RequestClips(id)
+}
+
+def private ReadyClipResource(id : uint64) : bool {
+    return Anim::AdvanceClips(id) == AssetCache::AssetState.Ready
+}
+
+def private FailedClipResource(id : uint64) : bool {
+    return AssetCache::State(id) == AssetCache::AssetState.Failed
+}
+
+let private OPS_CLIP = ResourceOps(
+    name = "clip",
+    request = @(id : uint64) => RequestClipResource(id),
+    release = @(id : uint64) => Anim::CancelClips(id),
+    ready = @(id : uint64) => ReadyClipResource(id),
+    failed = @(id : uint64) => FailedClipResource(id),
+    after_ready = @@NoResourceDeps)
+
 def private ResourceOpsOf(kind : ResourceJobKind) : ResourceOps {
     if (kind == ResourceJobKind.Mesh) {
         return OPS_MESH
@@ -456,7 +478,10 @@ def private ResourceOpsOf(kind : ResourceJobKind) : ResourceOps {
     if (kind == ResourceJobKind.Font) {
         return OPS_FONT
     }
-    return OPS_HEIGHTMAP
+    if (kind == ResourceJobKind.Heightmap) {
+        return OPS_HEIGHTMAP
+    }
+    return OPS_CLIP
 }
 
 def private AddResourceJob(kind : ResourceJobKind; id : uint64; source : string = "") {
@@ -483,6 +508,9 @@ def private AddDependencies(deps : Dependencies; source : string) {
     }
     for (heightmap in deps.heightmaps) {
         AddResourceJob(ResourceJobKind.Heightmap, heightmap, source)
+    }
+    for (clip in deps.clips) {
+        AddResourceJob(ResourceJobKind.Clip, clip, source)
     }
 }
 

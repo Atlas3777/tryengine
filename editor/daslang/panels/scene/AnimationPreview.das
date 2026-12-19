@@ -10,8 +10,8 @@ module AnimationPreview shared public
 //! the same `AnimSet` and `AnimPlayer` a game would attach, and the joints are written by
 //! `Anim::AdvancePlayer`, so a clip that plays here plays in the game.
 //!
-//! Clips are read from the model's animation artifact by path, because an editor artifact is a
-//! file on disk. The game will take the same bytes from a pak chunk; the decoder is the same.
+//! Clips come from the cache the Loader filled from the model's animation artifact, the same
+//! path the game uses; the decoder is the same.
 //!
 //! The pose the rig had before the preview is captured once and restored when the panel moves to
 //! another rig or the preview is stopped: the joints are ordinary authored entities, and a
@@ -131,8 +131,8 @@ def private EnsurePlayer() {
     EcsSet(g_rig, AnimPlayer())
 }
 
-//! Asks the engine for the rig's clips. `Anim::EnsureClips` reads once and keeps the state on
-//! the rig, so polling it every frame is what "load the clips" means here.
+//! Attaches the Loader-preloaded clips to the rig. `Loading` only means the Loader is still
+//! finishing; this poll never starts a read.
 def private PollClips() {
     g_clips_state = Anim::EnsureClips(g_rig)
     if (g_clips_state == AnimClipsState.Ready) {

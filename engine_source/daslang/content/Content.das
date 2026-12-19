@@ -59,8 +59,8 @@ def public Stem(path : string) : string {
     return name
 }
 
-// Resource ids one content document needs before it can be shown: meshes and materials are
-// the heavy, asynchronous part of loading. Scenes and prefabs fill this from
+// Resource ids one content document needs before it can be shown: meshes, materials and
+// animation clips are the asynchronous part of loading. Scenes and prefabs fill this from
 // `EcsIO::EcsTemplateDeps`, the same typed reader that builds the spawn plan.
 struct public Dependencies {
     //! Prefab documents a scene or prefab instantiates, addressed by uid. The loader queues
@@ -69,4 +69,7 @@ struct public Dependencies {
     meshes     : array<uint64>
     materials  : array<uint64>
     heightmaps : array<uint64>
+    //! Baked animation artifacts of the rigs the document names. They are binary reads
+    //! through the same asset layer as the other resources; the Loader waits for them.
+    clips      : array<uint64>
 }

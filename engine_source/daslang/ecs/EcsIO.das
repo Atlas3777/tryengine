@@ -93,6 +93,7 @@ struct public EcsTemplateDeps {
     meshes     : array<uint64>
     materials  : array<uint64>
     heightmaps : array<uint64>
+    clips      : array<uint64>
 }
 
 //! One component type that names resources: its reader fills the dependency set. `Model` uses

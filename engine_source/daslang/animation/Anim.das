@@ -10,22 +10,25 @@ module Anim shared public
 //! channels, times and values already in engine units. One artifact holds every clip of one
 //! model and is addressed by `Skeleton.clips`; the model's other artifacts are not involved.
 //!
-//! Loading is lazy and idempotent: `EnsureClips` starts one read per rig and attaches `AnimSet`
-//! when it lands, so the editor preview and the game use the same path. Bytes come from the
-//! asset layer, which is why the artifact is a *runtime* artifact of the model and travels in
-//! the bundle pak.
+//! The Loader reads and decodes the artifact during the Resources phase; `EnsureClips` attaches
+//! that cached `AnimSet` to a rig and never starts a read itself. The editor preview and the
+//! game use the same path, and the bytes come from the asset layer because the artifact is a
+//! *runtime* artifact of the model and travels in the bundle pak.
 //!
 //! A corrupt or truncated artifact decodes to nothing: a model without animation is reported,
 //! and nothing panics on a bad file.
 
 require math
 require strings
+require daslib/linq
 require tryengine/ecs/Ecs
 require tryengine/ecs/EcsMacros
 require tryengine/ecs/Types
 require tryengine/ecs/TransformSystem
 require tryengine/render/Skinning
-require tryengine/content/Assets
+require tryengine/content/AssetCache
+require tryengine/content/Content
+require tryengine/ecs/EcsIO
 require tryengine/core/Log
 
 //! One animated property of one joint.
@@ -363,19 +366,44 @@ def public AdvancePlayers(dt : float; var out_changed : array<EntityId>) {
 //! What `EnsureClips` found for this rig.
 enum public AnimClipsState {
     None,     //!< the model was imported without clips
-    Loading,  //!< one read is in flight
+    Loading,  //!< the Loader's read is still in flight
     Ready,    //!< `AnimSet` is attached and the rig can play
-    Failed,   //!< the read or the decode failed, and was logged
+    Failed,   //!< the artifact was not preloaded or did not decode, and was logged
 }
 
-//! One read per rig. Transient and hidden: a rig that dies takes its request with it, so
-//! nothing has to be invalidated on a scene swap.
-[Component(hidden, transient)]
-struct AnimLoad {
-    handle : uint64 = 0ul
-    //! A failed request stays failed: without this every call would start a new read and log
-    //! the same error each frame. Remove the component to retry.
-    failed : bool = false
+// One decoded clip artifact per uid. Written while the Loader polls clip resources, read by
+// `EnsureClips` when a rig is spawned. The value stays cached like a compiled scene or prefab.
+var private g_clips : table<uint64; AnimSet?>
+
+[unused_argument(deps)]
+def private CompileClips(id : uint64; var bytes : array<uint8>;
+                         var deps : Content::Dependencies) : AnimSet? {
+    var clips : array<AnimClip>
+    if (!DecodeClips(bytes, clips) || length(clips) == 0) {
+        LogWarn("clip artifact {id:d} did not decode")
+        return null
+    }
+    return new AnimSet(clips <- clips)
+}
+
+//! Starts loading one clip artifact by uid. The Loader calls this in its Resources phase.
+def public RequestClips(id : uint64) : bool {
+    return AssetCache::Request("clip", id)
+}
+
+//! One step of the clip resource: bytes are taken and decoded when they land.
+def public AdvanceClips(id : uint64) : AssetCache::AssetState {
+    return AssetCache::AdvanceBytes(g_clips, id, @@CompileClips)
+}
+
+//! Abandons a clip that is still loading; a decoded artifact stays cached.
+def public CancelClips(id : uint64) {
+    AssetCache::Cancel(g_clips, id)
+}
+
+//! Drops every decoded clip artifact, ready or failed.
+def public ClearClips() {
+    AssetCache::Clear(g_clips, "clip")
 }
 
 //! Index of a clip by name, -1 when the rig has no such clip.
@@ -388,11 +416,9 @@ def public ClipIndex(clips : AnimSet&; name : string) : int {
     return -1
 }
 
-//! Reads and decodes the rig's clip artifact once, then attaches `AnimSet`.
-//!
-//! Call it each frame: a `Loading` answer becomes `Ready` when the read lands, and `Failed` is
-//! logged once. The rig gets the same clips in the editor and in the game, because the bytes
-//! come from the asset layer rather than from a file path.
+//! Attaches the Loader-preloaded clip set to a rig. Never reads the asset layer itself: a
+//! `Loading` answer means the Loader is still working, and `Failed` means the artifact was not
+//! preloaded or did not decode. The rig gets the same clips in the editor and in the game.
 def public EnsureClips(eid : EntityId) : AnimClipsState {
     if (EcsHas(eid, type<AnimSet>)) {
         return AnimClipsState.Ready
@@ -405,43 +431,36 @@ def public EnsureClips(eid : EntityId) : AnimClipsState {
         return AnimClipsState.None
     }
 
-    var load := AnimLoad()
-    if (!EcsTryGet(eid, type<AnimLoad>, load) || (load.handle == 0ul && !load.failed)) {
-        // The asset request is the only call that resolves a loose file in the editor and a
-        // pak chunk in the game the same way; the bytes are taken as an array, never as text.
-        let handle = Assets::RequestTextById(skeleton.clips)
-        if (handle == 0ul) {
-            LogWarn("rig {eid}: clip artifact {skeleton.clips} is unknown to the asset registry")
-            EcsSet(eid, AnimLoad(failed = true))
-            return AnimClipsState.Failed
-        }
-        EcsSet(eid, AnimLoad(handle = handle))
+    let state = AssetCache::State(skeleton.clips)
+    if (state == AssetCache::AssetState.Loading) {
         return AnimClipsState.Loading
     }
-    if (load.failed) {
+    if (state != AssetCache::AssetState.Ready || !key_exists(g_clips, skeleton.clips) ||
+        g_clips[skeleton.clips] == null) {
+        LogWarn("rig {eid}: clip artifact {skeleton.clips} is not preloaded or failed to load")
         return AnimClipsState.Failed
     }
 
-    if (!Assets::TextIsReady(load.handle)) {
-        if (Assets::TextIsFailed(load.handle)) {
-            LogWarn("rig {eid}: clip artifact {skeleton.clips} failed to load")
-            Assets::CancelText(load.handle)
-            EcsSet(eid, AnimLoad(failed = true))
-            return AnimClipsState.Failed
-        }
-        return AnimClipsState.Loading
-    }
-
-    var bytes <- Assets::TakeBytes(load.handle)
-    var clips : array<AnimClip>
-    if (!DecodeClips(bytes, clips) || length(clips) == 0) {
-        LogWarn("rig {eid}: clip artifact {skeleton.clips} did not decode")
-        EcsSet(eid, AnimLoad(failed = true))
-        return AnimClipsState.Failed
-    }
-    EcsRemove(eid, type<AnimLoad>)
+    let source = g_clips[skeleton.clips]
+    var clips := clone(unsafe(*source).clips)
     EcsSet(eid, AnimSet(clips <- clips))
     return AnimClipsState.Ready
+}
+
+//! The text layer learns the animation artifact a scene or prefab names without spawning it.
+[init]
+def RegisterSkeletonTextDeps() {
+    EcsIO::RegisterComponentDeps(Ecs::ecs_hash(type<Skeleton>),
+        @(var cfg : ConfigFormat::StructField?; var deps : EcsIO::EcsTemplateDeps) : void {
+            if (cfg == null) {
+                return
+            }
+            var skeleton : Skeleton = Skeleton()
+            EcsIO::ReadInto(cfg, skeleton)
+            if (skeleton.clips != 0ul && !deps.clips.contains(skeleton.clips)) {
+                deps.clips |> push(skeleton.clips)
+            }
+        })
 }
 
 // --- Playback ---------------------------------------------------------------------------

@@ -85,7 +85,7 @@ def public Request(kind : string; id : uint64) : bool {
 //! `text` is an output, so it must be a reference (`string&`): a plain `var text : string`
 //! parameter is a *copy* in daslang, and the assignment below would be silently dropped —
 //! every document then reported "the storage returned an empty text".
-def private TakeText(id : uint64; var text : string&) : AssetState {
+def private TakeReady(id : uint64) : AssetState {
     if (!key_exists(g_meta, id)) {
         return AssetState.Failed
     }
@@ -102,8 +102,25 @@ def private TakeText(id : uint64; var text : string&) : AssetState {
     if (!Assets::TextIsReady(g_meta[id].handle)) {
         return AssetState.Loading
     }
+    return AssetState.Ready
+}
 
+def private TakeText(id : uint64; var text : string&) : AssetState {
+    let state = TakeReady(id)
+    if (state != AssetState.Ready) {
+        return state
+    }
     text = Assets::TakeText(g_meta[id].handle)
+    g_meta[id].handle = 0ul
+    return AssetState.Ready
+}
+
+def private TakeBytes(id : uint64; var bytes : array<uint8>&) : AssetState {
+    let state = TakeReady(id)
+    if (state != AssetState.Ready) {
+        return state
+    }
+    bytes <- Assets::TakeBytes(g_meta[id].handle)
     g_meta[id].handle = 0ul
     return AssetState.Ready
 }
@@ -149,6 +166,42 @@ def public AdvanceText(var values : table<uint64; auto(TT)?>; id : uint64;
     return AssetState.Ready
 }
 
+//! The binary form of `AdvanceText`: an imported artifact is decoded from bytes, not from a
+//! string. The state machine, request, retry and cache rules are the same. The compile callback
+//! borrows `bytes`; the buffer is freed after it returns, so the value must own its data.
+def public AdvanceBytes(var values : table<uint64; auto(TT)?>; id : uint64;
+                        compile : function<(id : uint64; var bytes : array<uint8>;
+                          var deps : Content::Dependencies) : TT?>) : AssetState {
+    if (key_exists(g_meta, id) && g_meta[id].state == AssetState.Ready) {
+        return AssetState.Ready
+    }
+
+    var bytes : array<uint8>
+    let state = TakeBytes(id, bytes)
+    if (state != AssetState.Ready) {
+        return state
+    }
+    if (length(bytes) == 0) {
+        LogError("asset {id:d}: the storage returned an empty artifact")
+        g_meta[id].state = AssetState.Failed
+        return AssetState.Failed
+    }
+
+    var deps : Content::Dependencies
+    var value = invoke(compile, id, bytes, deps)
+    delete bytes
+    if (value == null) {
+        g_meta[id].state = AssetState.Failed
+        return AssetState.Failed
+    }
+
+    g_meta[id].deps <- deps
+
+    values[id] <- value
+    g_meta[id].state = AssetState.Ready
+    return AssetState.Ready
+}
+
 //! Stores a value that was just produced synchronously (editor save paths), so a following
 //! read sees it without a read. `value` is moved into the table.
 def public Store(var values : table<uint64; auto(TT)?>; kind : string; id : uint64; var value : TT?;
@@ -179,6 +232,7 @@ def public Dependencies(id : uint64) : Content::Dependencies {
         clone(deps.meshes, g_meta[id].deps.meshes)
         clone(deps.materials, g_meta[id].deps.materials)
         clone(deps.heightmaps, g_meta[id].deps.heightmaps)
+        clone(deps.clips, g_meta[id].deps.clips)
     }
     return <- deps
 }

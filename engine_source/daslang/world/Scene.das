@@ -115,6 +115,7 @@ def public CompileScene(id : uint64; var text : string; var deps : Content::Depe
     deps.meshes <- tplDeps.meshes
     deps.materials <- tplDeps.materials
     deps.heightmaps <- tplDeps.heightmaps
+    deps.clips <- tplDeps.clips
     return new Ecs::EcsTemplate(nodes <- tpl.nodes, relations <- tpl.relations)
 }
 
