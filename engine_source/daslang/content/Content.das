@@ -24,6 +24,7 @@ require daslib/linq
 require daslib/strings_boost
 require tryengine/content/Assets
 require tryengine/core/Log
+require tryengine/ecs/EcsIO
 require tryResources
 
 enum public DocumentKind {
@@ -59,17 +60,8 @@ def public Stem(path : string) : string {
     return name
 }
 
-// Resource ids one content document needs before it can be shown: meshes, materials and
-// animation clips are the asynchronous part of loading. Scenes and prefabs fill this from
-// `EcsIO::EcsTemplateDeps`, the same typed reader that builds the spawn plan.
-struct public Dependencies {
-    //! Prefab documents a scene or prefab instantiates, addressed by uid. The loader queues
-    //! them before it applies the plan; they are not resources held by the scene.
-    prefabs    : array<uint64>
-    meshes     : array<uint64>
-    materials  : array<uint64>
-    heightmaps : array<uint64>
-    //! Baked animation artifacts of the rigs the document names. They are binary reads
-    //! through the same asset layer as the other resources; the Loader waits for them.
-    clips      : array<uint64>
-}
+// Resource ids one content document needs before it can be shown: meshes, materials,
+// heightmaps and animation clips are the asynchronous part of loading. This is the same type
+// the reader fills while it builds a spawn plan, so a compiler cannot forget a new channel in
+// one of the two places.
+typedef public Dependencies = EcsIO::EcsTemplateDeps

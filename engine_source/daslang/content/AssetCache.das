@@ -226,15 +226,10 @@ def public Has(id : uint64) : bool {
 }
 
 def public Dependencies(id : uint64) : Content::Dependencies {
-    var deps : Content::Dependencies
-    if (key_exists(g_meta, id)) {
-        clone(deps.prefabs, g_meta[id].deps.prefabs)
-        clone(deps.meshes, g_meta[id].deps.meshes)
-        clone(deps.materials, g_meta[id].deps.materials)
-        clone(deps.heightmaps, g_meta[id].deps.heightmaps)
-        clone(deps.clips, g_meta[id].deps.clips)
+    if (!key_exists(g_meta, id)) {
+        return <- default<Content::Dependencies>
     }
-    return <- deps
+    return <- clone(g_meta[id].deps)
 }
 
 //! Drops a record (loaded or not). A pending text request is cancelled.

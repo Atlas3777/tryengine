@@ -104,18 +104,12 @@ def private ScenePath(path : string) : string {
 //! Reads a scene text into its spawn plan and the resource ids it names. One place that
 //! turns text into a template; the loader calls it once per file.
 def public CompileScene(id : uint64; var text : string; var deps : Content::Dependencies) : Ecs::EcsTemplate? {
-    var tplDeps : EcsIO::EcsTemplateDeps
-    var tpl <- EcsIO::ReadTemplateDeps(text, tplDeps)
+    var tpl <- EcsIO::ReadTemplateDeps(text, deps)
     let error = EcsIO::TakeReadError()
     if (!empty(error)) {
         LogError("scene {id:d}: {error}")
         return null
     }
-    deps.prefabs <- tplDeps.prefabs
-    deps.meshes <- tplDeps.meshes
-    deps.materials <- tplDeps.materials
-    deps.heightmaps <- tplDeps.heightmaps
-    deps.clips <- tplDeps.clips
     return new Ecs::EcsTemplate(nodes <- tpl.nodes, relations <- tpl.relations)
 }
 

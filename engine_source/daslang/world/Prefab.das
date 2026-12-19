@@ -43,18 +43,12 @@ typedef public PrefabTemplate = Ecs::EcsTemplate
 //! Reads a prefab text into its spawn plan and the resource ids it names.
 def public CompilePrefab(id : uint64; var text : string;
                          var deps : Content::Dependencies) : Ecs::EcsTemplate? {
-    var tplDeps : EcsIO::EcsTemplateDeps
-    var tpl <- EcsIO::ReadTemplateDeps(text, tplDeps)
+    var tpl <- EcsIO::ReadTemplateDeps(text, deps)
     let error = EcsIO::TakeReadError()
     if (!empty(error)) {
         LogError("prefab {id:d}: {error}")
         return null
     }
-    deps.prefabs <- tplDeps.prefabs
-    deps.meshes <- tplDeps.meshes
-    deps.materials <- tplDeps.materials
-    deps.heightmaps <- tplDeps.heightmaps
-    deps.clips <- tplDeps.clips
     return new Ecs::EcsTemplate(nodes <- tpl.nodes, relations <- tpl.relations)
 }
 
