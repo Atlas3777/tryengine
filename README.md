@@ -6,7 +6,7 @@
 ## Технологический стек
 
 * **Core:** C++23, EASTL (контейнеры и строки), `Result<T>`/`Error` вместо исключений.
-* **ECS:** [DECS](https://github.com/borisbat/daslang) (`daslib/decs`) — ECS внутри
+* **ECS:** собственный слой типизированных архетипов (`tryengine/ecs/*`) внутри
   daslang: сущности и компоненты живут в скриптах.
 * **Graphics:** [Vulkan](https://www.vulkan.org/) 1.4 напрямую: [volk](https://github.com/zeux/volk)
   (загрузчик), [vk-bootstrap](https://github.com/charles-lunarg/vk-bootstrap) (инициализация),
@@ -34,9 +34,9 @@
 * **Рендер:** Vulkan-граф `RenderGraph` (узел = pass + scope), swapchain и кадровая
   синхронизация — плюс ImGui на Vulkan backend.
 * **Scripting/ECS:** логика игры и редактора — на daslang. Компоненты (`Transform`,
-  `Camera`, `PointLight`, ...) описаны в `engine_source/daslang/ecs/Types.das`, доступ к ECS —
-  через макросы `create_entity`, `update_entity`, `apply_decs_template` из
-  `engine_source/daslang/EcsMacro.das`.
+  `Camera`, `PointLight`, ...) описаны в `engine_source/daslang/ecs/Types.das`; ECS —
+  `tryengine/ecs/Ecs` + `EcsMacros` (`[Component]`, `[Script]`, `[Relationship]`, `query`,
+  `[system]`), текст сцен и префабов — `EcsIO`. Дизайн — `engine_source/daslang/ECS.md`.
 * **Tooling:** редактор интегрирован в общую систему через ImGui Dockspace, включая
   Inspector, Hierarchy и Viewports.
 
@@ -44,11 +44,11 @@
 
 ```text
 ├── engine_source/          # ядро: core, async, resources, graphics (Vulkan), platform (SDL3)
-├── engine_source/daslang/  # API движка для .das: Engine, Render, Input, Scene, Types, EcsMacro
+├── engine_source/daslang/  # API движка для .das: core, ecs, content, world, render, physics, ui
 ├── editor/                 # редактор: C++ (ImGui, импортеры) и editor/daslang
 ├── game_client/            # клиент: читает script_pak, .das не компилирует
 ├── game_server/            # headless-заглушка, в сборку пока не входит
-├── game/                   # игровые скрипты, ассеты и артефакты
+├── game/                   # проект игры (отдельный репозиторий; шаблон — game.example/)
 ├── engine_content/         # базовые ресурсы движка и их артефакты
 ├── modules/                # по папке на биндинг: .das_module (в git) + shared_module
 ├── tools/agent/            # скрипты сборки и проверки для агентов
@@ -69,7 +69,7 @@
 
 ### Сборка
 
-Каталоги сборки — `build-debug` (Debug) и `build-release` (Release). Оба делят кеш исходников `3rdpatry/` (CPM) и `ccache`.
+Каталоги сборки — `build-debug` (Debug) и `build-release` (Release). Оба делят кеш исходников `3rdparty/` (CPM) и `ccache`.
 
 ```bash
 # Сборка приложений (Debug по умолчанию)
@@ -84,13 +84,13 @@ cmake --build build-release --target das_modules -j "$(nproc)"
 ```
 
 Те же команды через обёртку: `tools/agent/build.sh editor`, `tools/agent/build.sh modules`.
-Биндинги собираются только в Release: каждый C++-модуль (`tryRenderer`, `tryResources`,
-`tryInput`, `tryAsyncFile`, `tryeditor`, `tryPhysics`) — это отдельная библиотека
+Биндинги собираются только в Release: каждый C++-модуль — отдельная библиотека
 `modules/<имя>/<имя>.shared_module`, и обе конфигурации пишут её в один и тот же файл,
-поэтому Debug-сборка затирает Release-модуль. Цель `das_modules` собирает их все.
+поэтому Debug-сборка затирает Release-модуль. Цель `das_modules` собирает их все; список
+модулей — `DAS_MODULES` в `tools/agent/config.sh`.
 
 `script_pak` собирается в редакторе в окне `BuildSettings` (кнопка `Build Scripts` или
-`Z`) и кладётся в корень выбранной папки билда — рядом с `content/`, а не в корень
+`Z`) и кладётся в корень выбранной папки билда — рядом с `bundles/`, а не в корень
 репозитория. Тест-компиляция — `Test Compile Scripts` или `X`. `game_client` читает
 готовый пак и `.das` не компилирует.
 
@@ -117,6 +117,7 @@ debug-прохода пока нет.
 ## Для агентов
 
 Правила, команды и границы — в [AGENTS.md](AGENTS.md). Скрипты — `tools/agent/`
-(`verify.sh`, `das-check.sh`, `build.sh`, `doctor.sh`), скиллы — `.dsh/skills/`.
+(`config.sh` — данные, `env.sh` — общие функции, `verify.sh`, `test.sh`, `build.sh`,
+`doctor.sh`), скиллы — `.dsh/skills/`.
 
 <img alt="Image" height="1011" src="https://github.com/user-attachments/assets/5471e19d-585d-407a-908f-0a3ff5a34fc9" width="1920"/>

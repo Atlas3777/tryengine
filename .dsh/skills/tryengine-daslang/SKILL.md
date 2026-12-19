@@ -1,202 +1,137 @@
 ---
 name: tryengine-daslang
-description: 'Мост C++ ↔ daslang в tryengine: DECLARE_MODULE/PULL_MODULE, .das_module, project.das_project, [export]-точки входа, DECS как ECS, как добавить биндинг и проверить его; какие MCP-инструменты работают.'
+description: 'Мост C++ и daslang в tryengine: модули, .das_module, project.das_project, точки входа, ECS на типизированных архетипах, контент и сцены, как добавить биндинг и проверить его.'
 ---
 
 # tryengine: C++ ↔ daslang
 
-Читай перед правкой любого `.das`, перед добавлением типа/функции в `.das`-API и перед
+Читай перед правкой любого `.das`, перед добавлением типа/функции в API движка и перед
 изменением регистрации модулей.
 
-## Как устроен мост
+## Мост
 
-1. C++-модуль daScript (`Module_Renderer`, `Module_Resources`, `Module_Input`,
-   `Module_AsyncFileManager`, `Module_TryEditor`) регистрирует handled-типы и функции.
-   Первые четыре объявлены в одном файле — `engine_source/graphics/src/Module_Renderer.cpp`;
-   `Module_TryEditor` — в `editor/src/Module_TryEditor.cpp`.
-2. Хост (редактор/игра) в `ScriptSystemConfig.register_modules` делает
-   `PULL_MODULE(...)` — статически слинкованные модули.
-3. `daslang` CLI и подсветка в редакторе берут те же модули из `modules/<имя>/*.shared_module`
-   через дескриптор `.das_module`.
-4. `.das`-файлы движка оборачивают C++ API: `require tryengine/core/Engine`, `tryengine/render/Render` и т.д.
+1. C++-модуль (`Module_*.cpp`) регистрирует handled-типы и функции для daScript.
+2. Приложение-потребитель (редактор/игра) в `ScriptSystemConfig.register_modules` тянет
+   статически слинкованные модули через `PULL_MODULE` из setup-файла
+   (`GameScriptSetup.hpp`, `EditorScriptSetup.hpp`). `DECLARE_MODULE` и функции
+   регистрации должны быть в глобальном namespace.
+3. Внешний `daslang` (CLI-гейт, редактор скриптов) грузит те же модули из
+   `modules/<имя>/<имя>.shared_module` по дескриптору `modules/<имя>/.das_module`.
+4. `.das`-обёртки движка лежат в `engine_source/daslang` и подключаются как
+   `require tryengine/...`; редакторские — в `editor/daslang` (`tryeditor/...`).
 
-Важно: `DECLARE_MODULE` и функции регистрации должны быть в **глобальном** namespace,
-иначе `NEED_ALL_DEFAULT_MODULES` не найдёт символы:
+Список модулей — один: `DAS_MODULES` в `tools/agent/config.sh`. Не дублируй его в командах.
+`modules/<имя>/.das_module` хранится в git; `.shared_module` и `.das_module.manifest`
+генерируются. Собираются только в Release (`tools/agent/build.sh modules`).
 
-- `engine_source/core/include/engine/core/GameScriptSetup.hpp` — `RegisterGameScriptModules`;
-- `editor/include/editor/EditorScriptSetup.hpp` — `RegisterEditorScriptModules`.
+## Точки входа и загрузка
 
-`ScriptSystemConfig` собирается designated initializers — **порядок полей менять нельзя**
-(`register_modules`, `create_file_access`, `prepare_file_access`, `create_context`, `policies`).
-
-## Где что лежит
-
-| Путь | Что |
-| --- | --- |
-| `engine_source/daslang/*.das` | API движка: `Engine`, `Render`, `Input`, `Scene`, `Types`, `EcsMacro`, `Serializable`, `QuadTree`, `ConfigFormat` |
-| `editor/daslang/*.das` | редактор: `EntryPoint`, `Editor`, `EditorUI`, `Hierarchy`, `Inspector`, `SceneViewPort`, `AssetBrowser`, `BuildManager`, `EditorActions` |
-| `game/scripts/Game.das` | игра: `GameStart`, `GameUpdate`, спавн сущностей |
-| `modules/<имя>/.das_module` | дескриптор нативного модуля для CLI/редактора: `tryRenderer`, `tryResources`, `tryInput`, `tryAsyncFile`, `tryeditor`, `tryPhysics`, `tryUi`, `tryLog` (live-хост — SDK-модуль `dasLiveHost`, не наш) |
-| `project.das_project` | резолвер модулей (`module_get`) и абсолютный `DAS_PAK_ROOT` |
-
-## Точки входа и вызовы
-
-- Редактор грузит `./editor/daslang/EntryPoint.das`; тот требует `tryeditor/core/EditorUI`,
-  `game/Game` и т.д. То есть при старте редактора компилируется и игра.
-- Игра грузит `./game/scripts/Game.das` **из `script_pak`**, а не с диска.
-- C++ вызывает функции по имени: `EngineStart`, `GameStart`, `EngineUpdate`, `GameUpdate`
-  (игра), `EditorStart`, `EditorUpdate` (редактор) — через
+- Редактор грузит `./editor/daslang/EntryPoint.das`; тот требует редакторские модули и
+  `game/Game`, поэтому редактор компилирует и игру.
+- Игра грузит `./game/scripts/Game.das` из `script_pak` (не с диска); пак собирается в
+  редакторе.
+- `bench` читает `tools/bench/EntryPoint.das` с диска.
+- C++ вызывает `[export]`-функции по имени:
   `ScriptSystem::InvokeFunctionFast<"Name">()` / `InvokeFunctionSafe<"Name">()`.
-- `ReloadMainScript` собирает поколение в новой `ModuleGroup` с AST-кешем и свежим
-  `FileAccess`; `ignore_shared_modules` включается на разборе и снимается перед
-  `simulate`, иначе поздний `llvm_macro` не находит shared-модуль.
-- Экспортируй через `[export] def Name()`. Переименование `[export]`-функции ломает C++
-  молча — это публичный контракт.
+  `EngineStart`, `GameStart`, `EngineUpdate`, `GameUpdate`, `EditorStart`, `EditorUpdate` —
+  публичный контракт; переименование ломает C++ молча.
+- Первая загрузка и reload компилируются на `ThreadPool`; до готовности
+  `ScriptSystem::IsReady()` ложно, вызовы скриптов отклоняются. Экран загрузки/ошибки
+  рисует C++, а не скрипт. Ошибка reload оставляет старое поколение, но Play запрещён до
+  успешного F5.
+- `daScriptEnvironment` thread-local: воркер привязывает окружение главного потока
+  (`getBound`/`exchangeBound`) и держит `ReuseCacheGuard`; новое окружение на воркере не
+  создаётся.
+- `@live` — аннотация upstream live-хоста; модуль требует оба guarded-модуля
+  (`live_host` и `live/live_vars`). Live-хост линкует только редактор/пробы, игра — нет.
+  Что переживает reload, описано в `editor/daslang/core/ReloadSession.das`,
+  `editor/daslang/core/PlayMode.das` и `engine_source/daslang/ecs/LiveEcs.das`;
+  `[export]`-контракты и уровни не меняй.
 
-## Сборка скриптов
+## ECS
 
-`tryengine::core::ScriptBuildSystem` (в `engine_source/core`):
+`tryengine/ecs/Ecs` — типизированные архетипы, компонент адресуется хэшем типа.
+`EcsMacros` даёт `[Component]`, `[Script]`, `[Relationship]`, `[system]`, `query()`;
+`EcsIO` — текст сцен и префабов. **DECS, `%ecs`, `DecsSerializable` и `EntitySet` удалены** —
+не пиши их и не ищи старые примеры.
 
-- `BuildPak(path)` — компилирует `.das` с диска через `project.das_project`, собирает все
-  прочитанные файлы в пак и сериализует его (`ScriptPakBinary`).
-- `TestCompile(bytes)` — компилирует уже собранный пак и симулирует контекст.
+- `[Component]` — структура-компонент; флаги `hidden` (Inspector пропускает) и `transient`
+  (не пишется в сцену/префаб). GC-владеющие поля (string/array/table) хранятся в
+  типизированной side-table объявляющего модуля; `EcsHas/EcsGet/EcsSet/EcsAdd/EcsRemove` сами
+  выбирают хранилище.
+- `[Script]` — приватная логика на сущности: каждое поле становится отдельным компонентом
+  `<Script>__field`, `self.field` не компилируется; `Attach/Detach/HasScript` и
+  `MakeRef(eid, type<T>)` генерируются. Методы работают через handle `Ref(type<Script>)`.
+- `[Relationship]` — пара `(Rel, target)`; встроенные `ChildOf`, `IsA`, `Prefab`.
+- Системы: `[system] def F(eid : EntityId; h : Health)` — аргументы и есть запрос; макрос
+  добавляет нуль-аргументную перегрузку того же имени, её зовут явно. Порядок — порядок
+  вызовов, каденция — цикл. `query()` — то же в теле функции; `return` пропускает строку.
+  `REQUIRE_NOT(A, B)` исключает сущности с компонентами на уровне архетипа.
+- Сцена/префаб: только `EcsIO` (`ReadTemplate`, `WriteTemplate`, `SpawnTemplate`).
+  `ConfigFormat` — транспорт, не API сцены. На невалидный файл — `TakeReadError()`, не паника.
+- Каталог компонентов для редактора — `g_ecs_catalog`; Inspector рисует по `read`+`schema`
+  из `tryengine/inspect/Inspect`, «Add component» — по `addable`.
+- Живой мир: `ecs_snapshot`/`ecs_restore` + чанки side-table (`SaveStateChunks`/
+  `LoadStateChunks`); `LiveEcs` — для reload, `PlayMode` — для Play/Stop. Сырые указатели
+  (`MeshRef`/`MaterialRef`) после восстановления перерезолвливаются.
 
-В редакторе они вызываются по клавишам: `Z` — `BuildPak("./game/scripts/Game.das")`,
-`X` — `TestCompile("script_pak")`. Гарантии, что пак свежий, нет: это ручное действие.
+Полный контракт — `engine_source/daslang/ECS.md` (источник правды для деталей).
 
-## Как добавить биндинг (чек-лист)
+## Контент, сцена, физика
 
-1. Определи C++-тип/функцию в нужной библиотеке; для handled-типов используй существующие
-   паттерны `MAKE_TYPE_FACTORY`/`addExtern` из соседних `Module_*.cpp`.
-2. Добавь модуль в `DECLARE_MODULE`/`PULL_MODULE` в глобальном namespace оба setup-файла
-   (игровой и редакторский), если он нужен обоим хостам.
-3. Заведи папку `modules/<имя>/.das_module` — `register_dynamic_module` с тем же именем
-   класса, что в `DECLARE_MODULE`, плюс `tryengine_add_das_module()` в CMake и имя папки в
-   `DAS_MODULES` (`tools/agent/env.sh`). Логика в приложении статическая: файл модуля всё
-   равно собирается в `engine_graphics`/`editor_core`.
-4. Собери модули **в Release**: `tools/agent/build.sh modules`.
-5. Напиши/поправь `.das`-обёртку в `engine_source/daslang` или `editor/daslang`.
-6. Проверь: `tools/agent/das-check.sh <файл.das>` (компиляция + симуляция).
-7. Если добавил новый префикс модулей или каталог — обнови `project.das_project`.
-8. Если тип виден в игре — не забудь, что `script_pak` пересобирается только в редакторе.
+- Идентичность — `uint64` (uid/guid), имя — виртуальный путь каталога бандла. Игровой код
+  путей не называет: `Catalog::Texture("ui/logo.png")`, `Catalog::Scene(...)`,
+  `UiStyle(font = "ui/body.ttf")`. Рантайм читает только паки/кеш, диск — загрузчик.
+- `Loader::Load(request, callback)` — `[async]`-задача; `request` собирается из имён
+  бандлов (`AddBundle`) или редакторских документов (`AddDocument`). Прогресс по фазам,
+  `CurrentItem()`, `IsActive()/IsFailed()/Error()`. Загрузчик не применяет сцену: это
+  делает callback через `Scene::Load`/`Scene::LoadText`. Детали — `LOADER.md`.
+- `Scene::Load(key)`/`Scene::LoadPath(path)` применяет готовый `Ecs::EcsTemplate` и
+  синхронно создаёт мир; диск не читает. `Prefab::Spawn(key, origin)` — cache-hit.
+- Физика: `tryengine/physics/Physics`; фиксированный шаг и аккумулятор — там же. Игра
+  сама вызывает `Physics::Step()` на тике; `PhysicsWorld::Step(dt)` делает ровно один шаг.
+- UI: retained-дерево, объявляется каждый кадр, геометрию строит C++. Виджеты — в
+  `tryengine/ui/Ui`, экраны — по файлу `def public Draw()`, тема — `UiTheme`. Детали —
+  `UI.md`.
+- Журнал: `tryengine/core/Log`, категории; `print` в движке/редакторе/игре запрещён.
 
-## DECS (ECS в скриптах)
+## Язык и стиль
 
-DECS (`daslib/decs`) — **единственная ECS проекта**. EnTT не используется и добавлять его
-не нужно: все сущности, компоненты и запросы живут в daslang.
-
-`engine_source/daslang/EcsMacro.das` даёт макросы `create_entity`, `update_entity`,
-`apply_decs_template`, `EcsRegister` и **единственный** способ объявить компонент —
-reader-макрос `%ecs`. Возможность *типа* быть записанным — отдельная аннотация
-`[DecsSerializable]` на структуре одного значения (`tryengine/Serializable`): она
-регистрирует ConfigFormat adder и writer. Типы компонентов приходят из `tryengine/ecs/Types`:
-
-- `Types.das` — структура `Transform` (она же компонент `_world` — мировая поза того же
-  типа), `Relationship`,
-  `[decs_template]`-структуры `Camera`/`PointLight` и один список `%ecs` в конце файла;
-- `game/scripts/Game.das` — живой пример `create_entity`, `query`, `commit`.
-
-Синтаксис:
-
-```das
-%ecs~("transform", type<Transform>) %%                 // одно значение, имя явное
-%ecs~("_world", type<Transform>, hidden = true, transient = true) %%
-%ecs_template~(type<PointLight>) %%                    // [decs_template], имя = тип
-%ecs~("tag", type<string>) %%
-```
-
-Правила:
-
-- Создание/изменение — внутри `create_entity`/`update_entity` с последующим `commit()`.
-- Чтение — через `query()$(...)`; не тащи C++-реестр сущностей, его нет.
-- Компонент объявляется только `%ecs`. `hidden = true` — Inspector не рисует и «Add
-  component» не предлагает; `transient = true` — сцена/префаб не пишут и не читают. По
-  умолчанию и то и другое false.
-- `[decs_template]`-компонент: `%ecs_template~(type<Camera>) %%`; имени нет, потому что
-  префикс полей (`Camera_fov`) — это тип. Поля регистрируются и проверяются поштучно.
-  Флаги (`hidden`, `transient`) пишутся после типа и действуют на все поля.
-- Одиночной структуре, которая не `transient`, нужен `[DecsSerializable]` — иначе
-  `EcsValidateRegistry` в `EngineStart` напечатает `[ECS ERROR]` про отсутствующий writer.
-  Модулю с такой структурой нужны свои `require tryengine/Serializable` и
-  `require tryengine/content/ConfigFormatBoost`; объявляющему компонент — `require
-  tryengine/EcsMacro` (require не транзитивен).
-- Тип из объявления попадает в `decsState.componentTypeCheck`, поэтому компонент с тем же
-  именем, но другим типом паникует при создании сущности. Новые архетипы раз в кадр
-  проверяет `EcsValidateArchetypes` (из начала `EngineUpdate`): необъявленное имя печатает
-  `[ECS ERROR]`. Имена в `query` при этом не проверяются — опечатка по-прежнему молча
-  находит ноль сущностей.
-
-## Стиль `.das`
-
-- gen2 (фигурные скобки), первый непустой `options gen2`.
-- Заголовок модуля: `module Game shared public` (или `module XXX private` для внутренних).
+- gen2 (фигурные скобки); новые файлы начинаются с `options gen2` и
+  `options relaxed_assign = false`.
+- Язык кода, комментариев и строк интерфейса — английский.
+- `var name : T` для value-типов — копия; выходной параметр — `var name : T&`. Структуры и
+  массивы с голым `var` уже ссылка — форма зависит от типа. Держит
+  `tools/tests/value_param.das`.
+- Дженерики выводятся из значений: `def f(a : auto(T); b : T)`; тип без значения — тег
+  `type<T>` (`get(e, type<T>)`). Запись `foo<T>(...)` — gen1, в новом коде не пиши.
+- `return` внутри `query()`/системы — «пропустить строку», не выход из функции.
 - Имена: функции/типы `PascalCase`, переменные/поля `snake_case`, константы `UPPER_CASE`.
-- Комментарии — по-русски, как в остальном репозитории; без комментариев-заглушек и
-  отладочных `print` (кроме осознанных логов).
-- Форматирование: `tools/agent/fmt.sh --write <файл.das>` (`das-fmt`).
-- `require` — в начале файла, по одному на строку, без неиспользуемых.
+- `require` — в начале файла, без неиспользуемых; require не транзитивен.
+- Формат — `das-fmt`; линт — MCP `lint`. Внутри generic-библиотек пользовательские
+  перегрузки зовут через `_::`.
 
-## MCP-инструменты (сервер `tryengine-daslang`)
+## Добавить биндинг
 
-Подключён бандлом `tools/agent/dsh-mcp-tryengine/` (stdio:
-`/opt/daslang/bin/daslang /opt/daslang/utils/mcp/main.das`, cwd — корень репозитория).
-Проверено 2026-11-14: 46 инструментов, `serverInfo.name = "daslang"`.
+1. C++-тип/функция в нужной библиотеке; handled-типы — по образцу соседних `Module_*.cpp`.
+2. `DECLARE_MODULE`/`PULL_MODULE` в глобальном namespace нужных setup-файлов.
+3. Дескриптор `modules/<имя>/.das_module`, `tryengine_add_das_module()` в CMake, имя в
+   `DAS_MODULES` (`tools/agent/config.sh`).
+4. Собери модули: `tools/agent/build.sh modules` (Release).
+5. Обёртка в `engine_source/daslang` или `editor/daslang`; новый префикс — в
+   `project.das_project`.
+6. Проверь `tools/agent/das-check.sh <файл>`; сюита — `tools/agent/test.sh --changed`.
+7. Если тип нужен игре, помни: `script_pak` пересобирается только в редакторе.
 
-Работают: `lint` (единственный способ линтовать этот проект), `find_symbol`, `discover`
-(поиск по дайджесту stdlib), `outline`, `grep_usage`/`cpp_grep_usage` (при установленном
-ast-grep), `cpp_compile_check`, `cpp_build_info`, `cpp_status`.
+## MCP
 
-Работают на «листовых» скриптах, которые не тянут `daslib/just_in_time` (`Types.das`):
-`compile_check`, `list_types`.
+Сервер `tryengine-daslang` (бандл `tools/agent/dsh-mcp-tryengine/`) даёт `lint`,
+`find_symbol`, `discover`, `outline`, `grep_usage`, `cpp_*`, `format_file`. На точках
+входа, тянущих `just_in_time` (`EntryPoint.das`, `Game.das`), `compile_check`/`list_*`
+падают на LLVM-эмиттере — для компиляции используй CLI-гейт
+(`tools/agent/das-check.sh`). `eval_expression`/`run_script` требуют записи в
+`/opt/daslang`; если недоступны — не трать на них время. Аргументы `project` и
+`load_modules` бери из `project.das_project` и `DAS_MODULES`.
 
-Не работают на точках входа (`editor/daslang/EntryPoint.das`, `game/scripts/Game.das`):
-`compile_check`, `list_functions`, `list_types`, `program_log` — они симулируют программу и
-падают на LLVM-эмиттере (`just_in_time` → `llvm_macro`). Для компиляции используй только
-`tools/agent/das-check.sh`.
-
-Не работают вовсе в этом окружении: `eval_expression`, `run_script`, `list_module_api`,
-`describe_type` — им нужен временный стаб-файл, а он пишется в `get_das_root()`, то есть в
-`/opt/daslang` (владелец `nobody`, пользователю писать нельзя). Ответ —
-`Cannot write temp file: /opt/daslang/_mcp_stub_*.das`. Лечится записываемым `dasroot`:
-`sudo chown artem /opt/daslang` или запуск сервера с `-dasroot` на копию SDK во владении
-пользователя (частично проверено).
-
-Аргументы MCP, которые всегда надо передавать:
-
-```json
-{
-  "project": "/home/artem/tryengine/project.das_project",
-  "load_modules": [
-    "/home/artem/tryengine/modules/tryRenderer",
-    "/home/artem/tryengine/modules/tryResources",
-    "/home/artem/tryengine/modules/tryInput",
-    "/home/artem/tryengine/modules/tryAsyncFile",
-    "/home/artem/tryengine/modules/tryeditor",
-    "/home/artem/tryengine/modules/tryPhysics",
-    "/home/artem/tryengine/modules/tryUi",
-    "/home/artem/tryengine/modules/tryLog",
-    "/opt/daslang/modules/dasLLVM",
-    "/opt/daslang/modules/dasLiveHost"
-  ]
-}
-```
-
-## Внешние справочники daslang (читать по необходимости)
-
-SDK лежит в `/opt/daslang`. Полезные файлы:
-
-- `/opt/daslang/skills/cpp_integration.md` — как биндить типы/функции/перечисления;
-- `/opt/daslang/skills/dynamic_modules.md` — `.das_module`, `register_dynamic_module`;
-- `/opt/daslang/skills/decs.md` — DECS-макросы;
-- `/opt/daslang/skills/das_formatting.md` — правила оформления;
-- `/opt/daslang/skills/external_module_debugging.md` — почему «модуль не найден»;
-- `/opt/daslang/skills/daslang/SKILL.md` + `references/*.md` — язык, generics, macros.
-
-Языковой бандл daslang лежит в репозитории: `.dsh/skills/daslang/` — копия апстримного
-`skills/daslang` (ревизия `3e6d2da`), `SKILL.md` + `references/*.md`, включая
-`references/everything.md` (дайджест всех модулей). DSH подхватывает его сам: вызывай
-`skill({name: "daslang"})`. В шапке бандла написано «verified against 0.6.4», у нас 0.6.5 —
-расхождение мелкое, но при споре верь локальному `daslang`.
-
-Остальные файлы `/opt/daslang/skills/*.md` (`cpp_integration`, `decs`, `dynamic_modules`, ...)
-— не скиллы (без frontmatter), DSH их не видит; читай через `read`.
+Языковой справочник daslang — скилл `daslang` (`.dsh/skills/daslang`), локальная версия
+проекта — 0.6.5; при расхождении верь `/opt/daslang` и локальному компилятору.

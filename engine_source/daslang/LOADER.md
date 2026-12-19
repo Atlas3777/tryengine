@@ -217,8 +217,8 @@ if (Loader::IsFailed()) {
 
 ## Редактор
 
-Play использует тот же путь: `PlayMode.BeginPlay` снимает снимок DECS-heap/`SceneState`/
-selection, зовёт `ReloadLooseBundles()` (C++ разбирает `game/bundles/*.bundle` и
+Play использует тот же путь: `PlayMode.BeginPlay` снимает снимок ECS-мира, сцены и
+выделения, зовёт `ReloadLooseBundles()` (C++ разбирает `game/bundles/*.bundle` и
 регистрирует их в каталоге), затем `GameStart` запускает `Loader::Load`. `EditorUpdate`
 вызывает `GameUpdate`, который не знает про загрузку. Stop не вызывает игру: `EndPlay` делает
 `Loader::Abort` и восстанавливает снимок.

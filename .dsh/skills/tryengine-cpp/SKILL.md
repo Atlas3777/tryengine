@@ -1,44 +1,42 @@
 ---
 name: tryengine-cpp
-description: 'Правила C++ в tryengine: слои и раскладка файлов, Engine/системы, Result/Error/Log, EASTL без исключений и RTTI, async-задачи, ресурсы и pak, рендер-граф Vulkan, стиль и проверка.'
+description: 'Правила C++ в tryengine: слои и зоны ответственности, Engine/системы, Result/Error/Log, EASTL без исключений и RTTI, async, ресурсы, рендер-граф, стиль и проверка.'
 ---
 
 # tryengine: C++
 
-Читай перед правкой любого `.cpp/.hpp` и перед добавлением системы/зависимости.
+Читай перед правкой любого `.cpp/.hpp` и перед добавлением системы или зависимости.
 
-## Слои и зависимости
+## Слои
 
-```
-engine_source/core        Engine, Result/Error, Log, ScriptSystem, ScriptPak   (без Vulkan/SDL/ImGui)
-engine_source/async       Task<T>, ThreadPool, MainThread, pollable-хендлы
-engine_source/resources   PakManager, ResourceManager, AsyncFileManager (io_uring), артефакты
-engine_source/graphics    VulkanDevice, VulkanSwapchain, RenderGraph, проходы, загрузчики (Vulkan)
-engine_source/platform    окно SDL3, события, InputService
-engine_source/physics     PhysicsWorld на Jolt: тела, коллайдеры, контакты, debug-линии
-editor                    редактор, ImGui (Vulkan backend), импорт ассетов, пайплайн
-game_client               игровое приложение
-```
+| Слой | Отвечает | Не знает |
+| --- | --- | --- |
+| `engine_source/core`, `async` | `Engine`, `Result`/`Error`, логи, `ScriptSystem`, `Task<T>` | Vulkan, SDL, ImGui, editor, game |
+| `engine_source/platform` | окно SDL3, события, ввод, файловая система | editor, game |
+| `engine_source/resources` | pak, `ResourceManager`, `AsyncFileManager`, артефакты | editor, game |
+| `engine_source/graphics` | Vulkan, RenderGraph, проходы, загрузчики, UI | editor, game |
+| `engine_source/physics` | Jolt, коллайдеры, контакты, рейкасты | editor, game |
+| `editor` | приложение редактора, панели, импортёры | — |
+| `game_client`, `bench` | приложения-потребители | — |
 
-Правила:
-
-- `engine_core` не должен тянуть Vulkan, SDL или ImGui — headless-сервер линкует его.
-- SDL3 используется только для окна, ввода и Vulkan-поверхности; SDL GPU и SDL Renderer
-  в проекте выключены (`SDL_GPU OFF`, `SDL_RENDER OFF`).
-- Новая зависимость — только через `CPMAddPackage` в `CMakeLists.txt` соответствующей
-  библиотеки; это изменение уровня сборки, согласуй его.
-- Кросс-слойные знания — через интерфейсы в `core`/`resources`, а не включением заголовков
-  «сверху вниз».
-- ECS в C++ нет: сущности и компоненты живут в daslang/DECS. `SlotMap` и `TypeRegistry` в
-  `core` — утилиты, а не реестр сущностей; не заводи второй ECS на C++.
+- Зависимости только вниз. Модуль движка не включает заголовки редактора и не спрашивает,
+  кто его вызвал; место расширения даёт интерфейс/колбэк/система, настроенные наверху.
+- `EditorApp::Init` / `GameApp::Init` / `BenchApp` — точки сборки. Они выбирают системы,
+  политики и скрипты; ниже шаг выполняется безусловно. Вариант поведения — параметр
+  конфигурации, а не `if` по вызывающему внутри оркестратора.
+- `engine_core` не тянет Vulkan, SDL, ImGui: headless-сервер линкует его.
+- Новая зависимость — только через `CPMAddPackage` в CMake нужной библиотеки; это
+  изменение уровня сборки, согласуй.
+- ECS в C++ нет: сущности и компоненты живут в daslang (`tryengine/ecs/*`). `SlotMap` и
+  `TypeRegistry` в `core` — утилиты, не реестр сущностей.
 
 ## Раскладка и имена
 
-- `<lib>/include/engine/<lib>/Name.hpp` — заголовки, `<lib>/src/Name.cpp` — реализация.
-- Include пишутся от корня include-каталога: `#include "engine/core/Engine.hpp"`.
-- Типы и методы — `PascalCase`, поля — `snake_case_` (с подчёркиванием), свободные
-  функции — `PascalCase`, константы — `UPPER_CASE` или `static constexpr`.
-- `#pragma once`; forward declaration предпочтительнее include, если хватает.
+- `<lib>/include/engine/<lib>/Name.hpp` — заголовок, `<lib>/src/Name.cpp` — реализация.
+- Include от корня include-каталога: `#include "engine/core/Engine.hpp"`.
+- Типы и методы — `PascalCase`, поля — `snake_case_`, свободные функции — `PascalCase`,
+  константы — `UPPER_CASE` или `static constexpr`.
+- `#pragma once`; forward declaration, если хватает.
 
 ## Engine и системы
 
@@ -46,93 +44,66 @@ game_client               игровое приложение
 class MySystem { public: explicit MySystem(Args...); ... };
 
 auto& system = engine.RegisterSystem<MySystem>(args...);
-auto& again = engine.Get<MySystem>();      // TRY_ASSERT, если не зарегистрирована
+auto& again = engine.Get<MySystem>();       // assert, если не зарегистрирована
 MySystem* maybe = engine.TryGet<MySystem>();
 ```
 
-- Лимит систем — `Engine::MAX_SYSTEMS` (32), регистрация дважды — assert.
-- Порядок регистрации задаёт зависимости; системы получают друг друга через `engine.Get<>()`.
-- Регистрация живёт в `EditorApp::Init` / `GameApp::Init` — не выдумывай второй контейнер.
+Порядок регистрации задаёт зависимости; системы получают друг друга через `engine.Get<>()`.
+Регистрация — в точке сборки приложения, второго контейнера не заводи.
 
 ## Ошибки и логи
 
-- `tryengine::Result<T>` = `std::expected<T, core::Error>`; `Error` — `[[nodiscard]]`, хранит
-  `ErrorCode` + сообщение и в Debug ругается, если его не проверили.
-- Возврат ошибки: `return LogAndMakeError("... {}", value);` — пишет лог и отдаёт `Error`.
-- Проверяй результат: `if (!r.has_value()) { ... }`, `TRY_ASSERT(r.has_value(), "...")` во
-  внутренних инвариантах.
-- Логи: `LogInfo/LogWarning/LogError(LogCategory::X, "...")`; `LogCategory` расширяется
-  осознанно (компилятор ловит опечатки).
-- Исключений нет: код не бросает и не ловит. Всё через `Result`, `TRY_ASSERT`, ранний возврат.
+- `tryengine::Result<T>` = `std::expected<T, core::Error>`; `Error` помечен
+  `[[nodiscard]]`. Возврат ошибки — `return LogAndMakeError("... {}", value);`.
+- Проверяй результат явно или `TRY_ASSERT` для внутренних инвариантов; выходные параметры
+  под коды ошибок не заводи.
+- Логи: `LogInfo/LogWarn/LogError/LogCritical(LogCategory::X, "...")`; категория
+  расширяется осознанно. Исключений нет: `Result`, ранний возврат, assert.
 
 ## EASTL и std
 
-- Контейнеры/строки — EASTL (`eastl::vector`, `eastl::string`, `eastl::unique_ptr`,
-  `eastl::function`). Не смешивай с `std`-контейнерами в одном типе.
+- Контейнеры и строки — EASTL (`eastl::vector`, `eastl::string`, `eastl::function`,
+  `eastl::unique_ptr`). Не смешивай `std`-контейнеры с EASTL в одном типе.
 - Из `std` разрешено то, что уже используется: `std::expected`, `std::move`,
-  `std::forward`, `std::unique_ptr` (вместе с EASTL), `std::source_location`, `std::format`,
+  `std::forward`, `std::unique_ptr`, `std::source_location`, `std::format`,
   `std::chrono`, `std::atomic`.
-- RTTI и исключения выключены (`-fno-rtti -fno-exceptions`): никаких `dynamic_cast`,
-  `typeid`, `throw`.
+- RTTI и исключения выключены (`-fno-rtti -fno-exceptions`): без `dynamic_cast`, `typeid`,
+  `throw`, `try`.
 
-## Async
+## Async и ресурсы
 
-- `Task<T>` + корутины; запуск `RunAndForget(ThreadPool(), Task)` или
-  `RunPollable(ThreadPool(), Task)` (даёт `IsReady()`/`GetResult()` для опроса).
+- `Task<T>` и корутины; запуск — `RunAndForget(ThreadPool(), task)` или
+  `RunPollable(ThreadPool(), task)` для опроса `IsReady()`/`GetResult()`.
 - Переключение на главный поток — `co_await ExecutorSwitch{MainThread()};`.
-- Файловые операции — через `AsyncFileManager` (io_uring), не блокируй главный поток
-  синхронным чтением.
-- Кадровый цикл вручную «крутит» `fm.Pull()`, `MainThread().Pull()`, `fm.Submit()` — не
-  блокируй главный поток ожиданием задач.
+- Файловый ввод-вывод — `AsyncFileManager` (io_uring), не блокируй главный поток.
+  Кадровый цикл крутит `fm.Pull()`, `MainThread().Pull()`, `fm.Submit()`.
+- Ассеты не читаются «как есть»: импортёр делает артефакты, `PakManager`/`ResourceManager`
+  грузят по id. Файловая система — через `engine/platform/Directory.hpp` и
+  `AsyncFileManager`; новый `std::filesystem` не появляется.
 
-## Ресурсы и pak
+## Рендер и редактор
 
-- Ассеты не читаются «как есть»: импортер превращает их в артефакты (`game/artifacts`,
-  `engine_content/artifacts`), `PakManager`/`ResourceManager` грузят по id (`uint64_t`).
-- `script_pak` — бинарный пак `.das`-файлов (`ScriptPakBinary`), читается `game_client`.
-
-## Рендер
-
-- Vulkan 1.4 напрямую: `VulkanDevice` (volk + vk-bootstrap + VMA), `VulkanSwapchain`,
-  dynamic rendering. SDL GPU не используется.
-- `RenderGraph` — узел = pass + scope. Новый проход регистрируется в графе и получает
-  ресурсы через него, а не напрямую.
-- ImGui рендерится через `imgui_impl_vulkan` (docking branch).
-- Шейдеры пишутся на Slang и компилируются в SPIR-V при импорте ассета; бинарники шейдеров
-  пакуются в артефакты, `*.spv` в git не коммитятся.
-
-## Редактор
-
-- `EditorApp` создаёт `VulkanDevice`, `VulkanSwapchain`, `FrameSync`, системы,
-  `ScriptSystem`, `ScriptBuildSystem`, `EditorRender`.
-- ImGui-панели — в `editor/src/render`, ui-логика в `editor/daslang`; состояние окна в
-  `editor/imgui.ini` (путь относительный, поэтому запуск только из корня репо).
-- `Z` собирает `script_pak`, `X` — тест-компиляция (`EditorApp::Run`).
-
-## Скриптовый контракт
-
-- Имена `[export]`-функций (`EngineStart`, `GameStart`, `EngineUpdate`, `GameUpdate`,
-  `EditorStart`, `EditorUpdate`) — публичный API для C++; переименование ломает вызовы
-  `InvokeFunctionFast<"Name">()/InvokeFunctionSafe<"Name">()`.
-- `DECLARE_MODULE`/`PULL_MODULE` и функции регистрации — только в глобальном namespace.
-- Меняешь биндинги — пересобери модули в Release (`tools/agent/build.sh modules`).
-
-## Конвенция осей
-
-В скриптах и математике движка: `X` — вправо, `Y` — вперёд, `Z` — вверх (см. `Game.das`,
-`float3 right_raw/front_raw/up_raw`). Не путай с Y-up конвенцией других движков.
+- Vulkan 1.4 напрямую: `VulkanDevice`, `VulkanSwapchain`, dynamic rendering; SDL GPU не
+  используется. `RenderGraph` — узел = pass + scope; проход получает ресурсы через граф.
+- ImGui — `imgui_impl_vulkan`; панели в `editor/daslang`, C++-часть в `editor/src`.
+- `EditorApp` и `GameApp` конфигурируют `ScriptSystem`, `ScriptBuildSystem`,
+  `EditorRender`/`GameRender`; имена `[export]`-функций (`EngineStart`, `GameStart`,
+  `EngineUpdate`, `GameUpdate`, `EditorStart`, `EditorUpdate`) — контракт с C++.
+- Live-хост (`DAS::LiveHost`) линкует только редактор и пробы, не игра.
+- Сменил биндинг/тип для `.das` — пересобери модули в Release
+  (`tools/agent/build.sh modules`).
 
 ## Стиль и проверка
 
-- `.clang-format`: Google, 120 колонок, 4 пробела, указатель влево; `.clang-tidy`:
-  `bugprone-*` + `performance-*`, readability выключен.
-- Комментарии — по-русски, по делу; без закомментированного кода и отладочных `print`.
-- Перед ответом: `tools/agent/verify.sh` (формат + синтакс + сборка затронутых таргетов),
+- `.clang-format`: Google, 120 колонок, 4 пробела, указатель слева. `.clang-tidy`:
+  `bugprone-*` + `performance-*`.
+- Комментарии — по языку файла, по делу; без закомментированного кода, `print` и TODO-заглушек.
+- Перед ответом — `tools/agent/verify.sh` (формат, синтакс, гейт, сюита, сборка затронутого),
   при необходимости `--tidy`.
 
 ## Грабли
 
-- Не добавляй `std::mutex`/`std::thread` там, где уже есть `ThreadPool`/`Task`.
-- Не храни указатели на системы между кадрами, если система может быть уничтожена.
-- Не меняй порядок полей в `ScriptSystemConfig` (designated initializers).
-- Не трогай `third_party_src/` и `build-*`; не пересобирай весь проект без нужды.
+- Не заводи `std::mutex`/`std::thread` там, где есть `ThreadPool`/`Task`.
+- Не держи указатели на системы между кадрами, если система может быть уничтожена.
+- `ScriptSystemConfig` собирается designated initializers — порядок полей не меняй.
+- Не трогай `3rdparty/`, `build-*`, `.cache/`.
