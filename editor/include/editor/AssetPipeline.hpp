@@ -105,8 +105,10 @@ public:
     //! `TextureImporter` (r16, без мипов, clamp). Guid известен сразу, узел дерева вставлен,
     //! импорт артефакта поставлен в очередь. 0 — файл уже есть, путь не из asset-домена или
     //! размеры вне допустимых границ.
+    //! Если `heights` не null, это `width * height` нормированных высот для PNG; иначе каждый
+    //! отсчёт — ровная середина диапазона.
     uint64_t CreateHeightmapAsset(eastl::string_view path, uint32_t width, uint32_t height,
-                                  tryengine::resources::AsyncFileManager& file_manager);
+                                  tryengine::resources::AsyncFileManager& file_manager, const float* heights = nullptr);
 
     tryengine::async::Task<void> ImportEngineContent(tryengine::resources::AsyncFileManager& file_manager);
     tryengine::async::Task<void> ImportGameContent(tryengine::resources::AsyncFileManager& file_manager);

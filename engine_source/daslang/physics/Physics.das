@@ -174,6 +174,22 @@ struct PhysicsBodyDesc {
     sensor : bool = false
 }
 
+//! Static Jolt heightfield. `heights` is a square `samples x samples` grid of normalized
+//! 0..1 heights, row-major with row 0 at the minimum Y and column 0 at the minimum X. `position`
+//! is the world center of the field on XY; height is `height_offset + height_scale * sample`
+//! along Z. Used by TerrainPhysics to build the terrain collider.
+struct HeightFieldDesc {
+    position : float3 = float3(0.0f, 0.0f, 0.0f)
+    size : float2 = float2(100.0f, 100.0f)
+    height_scale : float = 1.0f
+    height_offset : float = 0.0f
+    samples : uint = 0u
+    friction : float = 0.5f
+    restitution : float = 0.0f
+    entity : EntityId = INVALID_ENTITY_ID
+    sensor : bool = false
+}
+
 //! Virtual character: a capsule moved by collision queries, not a rigid body. `position` is
 //! the point under the capsule (the feet), not its center, so a character stands on a floor
 //! without a manual offset. The controller owns vertical motion: SetCharacterInput takes
@@ -360,6 +376,26 @@ def Reset() {
     commit()
 }
 
+//! One hook run at the beginning of every fixed step, before physics reconciles bodies. A
+//! module owns its own component-to-body bridge through it (TerrainPhysics builds heightfields)
+//! without making Physics know about that component.
+struct public PhysicsStepHook {
+    name : string
+    run  : lambda<() : void>
+}
+
+var private g_step_hooks : array<PhysicsStepHook>
+
+def public RegisterStepHook(hook : PhysicsStepHook) {
+    for (i in range(length(g_step_hooks))) {
+        if (g_step_hooks[i].name == hook.name) {
+            g_step_hooks[i] = hook
+            return
+        }
+    }
+    g_step_hooks |> push(hook)
+}
+
 //! One simulation step of `kFixedStep`. The game calls it from the fixed loop after
 //! `ControlBody()`, once per tick yielded by `NextFixedStep`. The pass reconciles ECS
 //! components into bodies and characters, pushes entity poses into static/kinematic bodies
@@ -367,6 +403,9 @@ def Reset() {
 //! into Transform.
 [profile]
 def Step() {
+    for (hook in g_step_hooks) {
+        hook.run()
+    }
     ReconcileComponents()
     ReconcileCharacters()
     PhysicsPushPoses()
@@ -736,6 +775,9 @@ def private PhysicsPushPoses() {
             continue
         }
         let managed = physicsBody.managed
+        if (PhysicsBodyIsHeightField(body)) {
+            continue
+        }
         var transform : Transform = Transform()
         if (!EcsTryGet(eid, type<Transform>, transform)) {
             continue
@@ -916,6 +958,30 @@ def CreateBodyForEntity(desc : PhysicsBodyDesc; eid : EntityId) : uint64 {
     return CreateBody(owned)
 }
 
+//! Creates a static heightfield body from a square sample grid and remembers `desc.entity` as
+//! its owner. `signature` is stored on the PhysicsBody bridge; the caller (TerrainPhysics) uses
+//! it to recreate the body when the surface changes. The heightfield pose is owned by its data,
+//! not by the entity Transform, and PhysicsPushPoses leaves it alone.
+def CreateHeightFieldBody(desc : HeightFieldDesc; heights : array<float>; signature : uint64 = 0ul) : uint64 {
+    if (desc.entity != INVALID_ENTITY_ID) {
+        let existing = FindBody(desc.entity)
+        if (existing != 0ul) {
+            DestroyBody(existing)
+        }
+    }
+    var entity = 0ul
+    if (desc.entity != INVALID_ENTITY_ID) {
+        entity = EntityRaw(desc.entity)
+    }
+    let body = PhysicsCreateHeightField(desc.samples, heights, desc.position, desc.size, desc.height_scale,
+                                         desc.height_offset, desc.friction, desc.restitution, entity, desc.sensor)
+    if (body != 0ul && desc.entity != INVALID_ENTITY_ID && Ecs::EcsIsAlive(desc.entity)) {
+        SetPhysicsBodyComponent(desc.entity, PhysicsBody(handle = body, signature = signature, managed = false))
+        commit()
+    }
+    return body
+}
+
 //! Destroys a body and drops the matching PhysicsBody component. Commits pending DECS
 //! actions: call it from gameplay, not from inside a query.
 def DestroyBody(body : uint64) {
@@ -940,6 +1006,12 @@ def DestroyBodyForEntity(eid : EntityId) {
     if (body != 0ul) {
         DestroyBody(body)
     }
+}
+
+//! True when the body was created by `CreateHeightFieldBody`. The physics bridge uses it to
+//! keep the terrain pose out of the entity Transform sync and to find terrain bodies on cleanup.
+def IsHeightFieldBody(body : uint64) : bool {
+    return PhysicsBodyIsHeightField(body)
 }
 
 // --- Character controller ---------------------------------------------------------

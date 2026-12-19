@@ -6,10 +6,10 @@
 // fine grain that the procedural field cannot, while the scattering terms keep the terminator
 // bright and let a low sun make the field glow toward the light.
 //
-// This is the light variant used by terrain and ordinary snow surfaces. The optional look-dev
-// layers — parallax occlusion, height-field micro-shadowing and sparkle — live in `SnowFull`,
-// which imports the same helpers from `engine.snow`. Splitting them into separate shader
-// programs keeps the pixels that only need the base snow from paying for those loops.
+// This is the variant used by terrain and ordinary snow surfaces. Both snow shaders share the
+// grain, cavity, height-field micro-shadow and sparkle helpers from `engine.snow`; `SnowFull`
+// adds only the parallax occlusion march through the Snow005 height field. The split keeps the
+// twelve-layer search out of the pixels that do not need its depth.
 
 import engine.common;
 import engine.color;
@@ -51,6 +51,24 @@ cbuffer SnowUBO
     //! Maps the mid-grey Snow005 albedo scan to fresh-snow reflectance.
     [range(0.0, 8.0)]
     float color_gain;
+    //! Strength of the grain cavity and broad drift occlusion; 0 turns both off.
+    [range(0.0, 2.0)]
+    float cavity;
+    //! Strength of the glitter layer; 0 turns the grains off.
+    [range(0.0, 2.0)]
+    float sparkle;
+    //! Grain cells per metre. A cell is one crystal-like micro-facet.
+    [range(1.0, 128.0)]
+    float sparkle_scale;
+    //! Height amplitude of the displacement map in metres; its slope feeds the sun micro-shadow.
+    [range(0.0, 2.0)]
+    float displacement_scale;
+    //! Height scale of the coarse drift sampling in metres; 0 keeps only the fine sastrugi.
+    [range(0.0, 1.5)]
+    float drift;
+    //! Strength of the coarse parallax march; 0 keeps the drift normal-only.
+    [range(0.0, 1.0)]
+    float parallax;
 };
 
 // The Snow005 detail maps. They are sampled through a world-space X/Y projection scaled by
@@ -64,6 +82,9 @@ Sampler2D roughness_map;
 
 [[vk::binding(3, 1)]]
 Sampler2D normal_map;
+
+[[vk::binding(4, 1)]]
+Sampler2D displacement_map;
 
 // ============================================================================
 // ENTRY POINTS
@@ -101,10 +122,19 @@ SnowFragOutput fsMain(PBRVSOutput input)
     // absent map falls back to the tint without the snow-brightness multiplier.
     bool hasColorMap = !(color_sample.r > 0.999 && color_sample.g > 0.999 && color_sample.b > 0.999);
     float3 albedo = color_sample * tint * (hasColorMap ? color_gain : 1.0);
-    float surfaceRoughness = roughness * roughness_map.SampleBias(uv, pc.fragment->mipBias).r;
+    float surfaceRoughness = SnowRoughness(roughness, roughness_map.SampleBias(uv, pc.fragment->mipBias).r);
     Surface surface = MakeSurface(albedo, surfaceRoughness, 0.0, 0.0, 1.0);
 
-    float3 Nrelief = SnowNormal(input.outFragPos, N, wind, detail_scale, detail, 0.0);
+    // The coarse drift layer is a second sampling of the same scan, much larger and rotated by
+    // the wind. It supplies the massing that a normal map alone cannot; the fine procedural
+    // sastrugi still perturb the normal on top of it. `drift` is its height in metres and the
+    // coarse parallax march gives those banks apparent depth, not only a changed normal.
+    float2 uvMacro = SnowMacroUV(input.outFragPos.xy, wind, uv_scale * 0.28);
+    if (parallax > 0.0)
+        uvMacro = SnowParallaxUV(displacement_map, uvMacro, input.outFragPos, N, V, drift * uv_scale * 0.28,
+                                 parallax, pc.fragment->mipBias + 2.0, 6);
+    float macroHeight = SnowDisplacement(displacement_map, uvMacro, pc.fragment->mipBias, drift);
+    float3 Nrelief = SnowNormal(input.outFragPos, N, wind, detail_scale, detail, macroHeight);
     float3 Nmap = SnowNormalMap(normal_map, input.outFragPos, uv, uv, N, normal_strength, pc.fragment->mipBias);
     float3 Ndetail = normalize(Nrelief + (Nmap - N));
 
@@ -124,7 +154,23 @@ SnowFragOutput fsMain(PBRVSOutput input)
     float3 ambient = AmbientDiffuse(surface, skyIrradiance) +
                      AmbientSpecularRadiance(surface, Ndetail, V, SampleEnvironment(reflect(-V, Ndetail)),
                                              skyIrradiance);
-    float3 color = ambient * ao;
+    // Loose snow hides its grains from the sky inside the pits. The grain cavity reads the
+    // Snow005 height field (four extra taps); the broad drift field supplies a second, softer
+    // form occlusion. Both only shade the ambient term: this is the overcast/grain look, not a
+    // sun shadow.
+    float cavityAO = 1.0;
+    if (cavity > 0.0)
+    {
+        float grainAO = SnowCavity(displacement_map, uv, uv_scale * 0.03, pc.fragment->mipBias, 0.18);
+        // The coarse layer has its own four-tap cavity at the scale of the drift; it is the same
+        // scan as the grain, so its hollows are irregular instead of radial noise bands.
+        float formAO = SnowCavity(displacement_map, uvMacro, uv_scale * 0.28 * 0.75,
+                                  pc.fragment->mipBias + 2.0, 0.30);
+        cavityAO = lerp(1.0, grainAO * formAO, saturate(cavity));
+    }
+    // Snow absorbs red more than blue, so a pore lit only by scattering reads bluish, not grey.
+    float3 cavityTint = lerp(float3(0.78, 0.86, 1.0), float3(1.0), cavityAO);
+    float3 color = ambient * ao * cavityAO * cavityTint;
 
     // ---- 3. Point lights ----
     DirectTerms terms = MakeDirectTerms(surface, Ndetail, V);
@@ -156,11 +202,25 @@ SnowFragOutput fsMain(PBRVSOutput input)
         // The wrap reaches below the geometric terminator; the rays there still run, because a
         // crest lit from behind is the snow's brightest edge rather than a black one. Beyond
         // the wrap the surface is unlit and neither the scatter nor the glitter can fire.
-        const float wrap = 0.45;
+        const float wrap = 0.55;
         bool needsShadow = ndl > 0.0 || (scatter > 0.0 && ndl > -wrap);
         float visibility = needsShadow ? sunShadow(input.outFragPos, N, L) : 0.0;
+        // The displaced snow relief is not in the TLAS: a short march through the height field
+        // restores the dark grain inside the lit face that the flat mesh cannot cast.
+        if (visibility > 0.0 && displacement_scale > 0.0)
+            visibility *= SnowMicroShadow(displacement_map, uv, uv, input.outFragPos, N, L,
+                                          displacement_scale * uv_scale, pc.fragment->mipBias);
 
         color += EvaluateDirect(terms, L, sun, ndl > 0.0 ? visibility : 0.0);
+
+        if (sparkle > 0.0)
+        {
+            float3 H = normalize(L + V);
+            float glints = SnowSparkleLayer(input.outFragPos, Ndetail, H, sparkle_scale, visibility) +
+                           SnowSparkleLayer(input.outFragPos + float3(0.37, 0.19, 0.53), Ndetail, H,
+                                            sparkle_scale * 0.63, visibility);
+            color += sun * glints * sparkle * 5.0;
+        }
 
         if (scatter > 0.0)
         {
@@ -171,8 +231,8 @@ SnowFragOutput fsMain(PBRVSOutput input)
             // Light entering the surface behind the line of sight and leaving toward the eye.
             // The phase is strongest when the view and the sun are on opposite sides of the
             // surface normal, which is the backlit field.
-            float forward = pow(saturate(dot(-L, V)), 4.0);
-            float phase = wrapGlow + forward * wrapped * 0.35;
+            float forward = pow(saturate(dot(-L, V)), 3.0);
+            float phase = wrapGlow + forward * wrapped * 0.45;
             color += albedo * sun * (phase * scatter / PI_VALUE) * visibility;
         }
     }

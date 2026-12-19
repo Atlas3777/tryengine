@@ -11,6 +11,7 @@
 #include "engine/graphics/RenderFeatures.hpp"
 #include "engine/graphics/RenderSettings.hpp"
 #include "engine/graphics/RuntimeTypes.hpp"
+#include "engine/graphics/SnowMeshBuilder.hpp"
 #include "engine/graphics/TerrainMeshBuilder.hpp"
 #include "engine/graphics/UiSystem.hpp"
 #include "engine/resources/ResourceManager.hpp"
@@ -208,6 +209,32 @@ tryengine::graphics::Mesh* CreateTerrainChunkMesh(const tryengine::graphics::Hei
     return tryengine::graphics::BuildTerrainChunkMesh(*cache, *heightmap, key, origin_x, origin_y, size_x, size_y,
                                                       height_scale, height_offset, chunk_size, chunk_cells, cx, cy, lod,
                                                       skirt);
+}
+
+//! Снежный слой поверх того же чанка: параметры покрова приходят из отдельного компонента,
+//! а геометрия живёт в SnowMeshBuilder.cpp. Базовая терраса о снеге не знает.
+tryengine::graphics::Mesh* CreateTerrainSnowChunkMesh(const tryengine::graphics::Heightmap* heightmap, uint64_t key,
+                                                      float origin_x, float origin_y, float size_x, float size_y,
+                                                      float height_scale, float height_offset, float chunk_size,
+                                                      uint32_t chunk_cells, int cx, int cy, int lod, float skirt,
+                                                      float snow_depth, float snow_wind_x, float snow_wind_y,
+                                                      float snow_wind_strength, uint32_t snow_wind_seed,
+                                                      bool snow_wind_generated, das::Context* ctx) {
+    auto* try_ctx = static_cast<TryengineContext*>(ctx);
+    auto* cache = try_ctx ? try_ctx->engine.TryGet<tryengine::graphics::ProceduralMeshCache>() : nullptr;
+    if (cache == nullptr || heightmap == nullptr)
+        return nullptr;
+    const tryengine::graphics::TerrainSnowLayer snow{
+        .depth = snow_depth,
+        .wind_x = snow_wind_x,
+        .wind_y = snow_wind_y,
+        .wind_strength = snow_wind_strength,
+        .wind_seed = snow_wind_seed,
+        .wind_generated = snow_wind_generated,
+    };
+    return tryengine::graphics::BuildTerrainSnowChunkMesh(*cache, *heightmap, key, origin_x, origin_y, size_x, size_y,
+                                                          height_scale, height_offset, chunk_size, chunk_cells, cx, cy,
+                                                          lod, skirt, snow);
 }
 
 //! Wireframe display mode: the editor's View menu mirrors it and the opaque pass reads it.
@@ -800,6 +827,8 @@ public:
                                                            das::SideEffects::accessGlobal, "CreateProceduralMesh");
         das::addExtern<DAS_BIND_FUN(CreateTerrainChunkMesh)>(*this, lib, "CreateTerrainChunkMesh",
                                                              das::SideEffects::accessGlobal, "CreateTerrainChunkMesh");
+        das::addExtern<DAS_BIND_FUN(CreateTerrainSnowChunkMesh)>(
+            *this, lib, "CreateTerrainSnowChunkMesh", das::SideEffects::accessGlobal, "CreateTerrainSnowChunkMesh");
 
         das::addExtern<DAS_BIND_FUN(ProceduralMeshKey)>(*this, lib, "ProceduralMeshKey", das::SideEffects::accessGlobal,
                                                         "ProceduralMeshKey");

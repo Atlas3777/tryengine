@@ -37,6 +37,17 @@ struct public BenchConfig {
     terrain_lods : int = 6
     terrain_near : float = 15.0
     terrain_skirt : float = 0.5
+    //! Generated snow cover on the runtime terrain (opt-in TerrainSnow component): mean thickness
+    //! in metres, prevailing wind
+    //! in world XY and how strongly slopes bend the wind and build drifts. Depth zero measures
+    //! the bare heightmap; the same terrain with another wind is another set of dunes.
+    terrain_snow_depth : float = 0.0
+    terrain_snow_wind_x : float = 1.0
+    terrain_snow_wind_y : float = 0.0
+    terrain_snow_strength : float = 1.0
+    //! Grow the self-organizing dune field from `terrain_snow_seed` on top of the analytic cover.
+    terrain_snow_generated : bool = false
+    terrain_snow_seed : uint = 1u
     //! Wall-clock seconds of the measured window. The scene runs at 1x, so this is the real
     //! duration of the run and the frame count falls out of the machine's speed.
     seconds    : float = 20.0
@@ -158,6 +169,27 @@ def public Parse() : BenchConfig {
     if (!empty(terrain_skirt)) {
         cfg.terrain_skirt = max(0.0f, to_float(terrain_skirt))
     }
+    let terrain_snow_depth = EnvText("TRY_BENCH_TERRAIN_SNOW_DEPTH")
+    if (!empty(terrain_snow_depth)) {
+        cfg.terrain_snow_depth = clamp(to_float(terrain_snow_depth), 0.0f, 1.5f)
+    }
+    let terrain_snow_wind_x = EnvText("TRY_BENCH_TERRAIN_SNOW_WIND_X")
+    if (!empty(terrain_snow_wind_x)) {
+        cfg.terrain_snow_wind_x = to_float(terrain_snow_wind_x)
+    }
+    let terrain_snow_wind_y = EnvText("TRY_BENCH_TERRAIN_SNOW_WIND_Y")
+    if (!empty(terrain_snow_wind_y)) {
+        cfg.terrain_snow_wind_y = to_float(terrain_snow_wind_y)
+    }
+    let terrain_snow_strength = EnvText("TRY_BENCH_TERRAIN_SNOW_STRENGTH")
+    if (!empty(terrain_snow_strength)) {
+        cfg.terrain_snow_strength = clamp(to_float(terrain_snow_strength), 0.0f, 2.0f)
+    }
+    cfg.terrain_snow_generated = EnvFlag("TRY_BENCH_TERRAIN_SNOW_GENERATED", cfg.terrain_snow_generated)
+    let terrain_snow_seed = EnvText("TRY_BENCH_TERRAIN_SNOW_SEED")
+    if (!empty(terrain_snow_seed)) {
+        cfg.terrain_snow_seed = uint(max(to_int(terrain_snow_seed), 1))
+    }
     cfg.sun = EnvFlag("TRY_BENCH_SUN", cfg.sun)
     let sun_time = EnvText("TRY_BENCH_SUN_TIME")
     if (!empty(sun_time)) {
@@ -210,7 +242,7 @@ def public Parse() : BenchConfig {
 //! One line for the log: the report is compared across runs, so the settings a run used must
 //! be recoverable from its own log.
 def public Describe(cfg : BenchConfig) : string {
-    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} snow={cfg.snow} terrain={cfg.terrain} terrain_size={cfg.terrain_size} terrain_height_scale={cfg.terrain_height_scale} terrain_height_offset={cfg.terrain_height_offset} terrain_chunk={cfg.terrain_chunk} terrain_cells={cfg.terrain_cells} terrain_lods={cfg.terrain_lods} terrain_near={cfg.terrain_near} terrain_skirt={cfg.terrain_skirt} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} sun_time={cfg.sun_time} aurora={cfg.aurora} overcast={cfg.overcast} clouds={cfg.clouds} shadows={cfg.shadows} camera={cfg.camera} camera_height={cfg.camera_height} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao} csm={cfg.csm} bloom={cfg.bloom} bloom_intensity={cfg.bloom_intensity} bloom_threshold={cfg.bloom_threshold}"
+    return "seconds={cfg.seconds} warmup_s={cfg.warmup_s} frames={cfg.frames} warmup={cfg.warmup} snow={cfg.snow} terrain={cfg.terrain} terrain_size={cfg.terrain_size} terrain_height_scale={cfg.terrain_height_scale} terrain_height_offset={cfg.terrain_height_offset} terrain_chunk={cfg.terrain_chunk} terrain_cells={cfg.terrain_cells} terrain_lods={cfg.terrain_lods} terrain_near={cfg.terrain_near} terrain_skirt={cfg.terrain_skirt} terrain_snow_depth={cfg.terrain_snow_depth} terrain_snow_wind_x={cfg.terrain_snow_wind_x} terrain_snow_wind_y={cfg.terrain_snow_wind_y} terrain_snow_strength={cfg.terrain_snow_strength} terrain_snow_generated={cfg.terrain_snow_generated} terrain_snow_seed={cfg.terrain_snow_seed} spawn={cfg.spawn} bodies={cfg.bodies} basin={cfg.basin} lights={cfg.lights} sun={cfg.sun} sun_time={cfg.sun_time} aurora={cfg.aurora} overcast={cfg.overcast} clouds={cfg.clouds} shadows={cfg.shadows} camera={cfg.camera} camera_height={cfg.camera_height} steps={cfg.steps} exposure={cfg.exposure} ssao={cfg.ssao} csm={cfg.csm} bloom={cfg.bloom} bloom_intensity={cfg.bloom_intensity} bloom_threshold={cfg.bloom_threshold}"
 }
 
 //! What was actually built, in one line: defaults fill in what the command line did not say, and
@@ -219,6 +251,10 @@ def public DescribeScene(cfg : BenchConfig) : string {
     if (cfg.terrain) {
         var text = "runtime terrain {cfg.terrain_size} m, chunk {cfg.terrain_chunk} m x {cfg.terrain_cells} cells"
         text += ", {cfg.terrain_lods} LODs near {cfg.terrain_near} m, Snow material"
+        text += ", snow depth {cfg.terrain_snow_depth * 100.0} cm, wind ({cfg.terrain_snow_wind_x}, {cfg.terrain_snow_wind_y}), strength {cfg.terrain_snow_strength}"
+        if (cfg.terrain_snow_generated) {
+            text += ", generated dunes seed {cfg.terrain_snow_seed}"
+        }
         if (cfg.sun) {
             let path = cfg.csm ? "cascaded shadow maps" : "ray-query shadows"
             text += cfg.shadows ? ", sun with {path}" : ", sun without shadows"

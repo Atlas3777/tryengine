@@ -133,6 +133,18 @@ def public CreateHeightmap(path : string; width : uint; height : uint) : uint64 
     return id
 }
 
+//! Writes a generated height field (normalized 0..1, row-major) as a 16-bit PNG with the same
+//! meta and queued import as the flat creation. The source file must not exist yet.
+def public CreateHeightmapFromHeights(path : string; width, height : uint; heights : array<float>) : uint64 {
+    let id = create_heightmap_asset_from_heights(path, width, height, heights)
+    if (id == 0ul) {
+        LogError("heightmap '{path}' was not created")
+        return 0ul
+    }
+    LogInfo("heightmap '{path}' created from generated heights")
+    return id
+}
+
 //! Gives any file the editor just wrote its uid and tree node (used after a scene or prefab
 //! save writes an existing-but-unregistered path).
 def public RegisterCreatedAsset(path : string) : uint64 {

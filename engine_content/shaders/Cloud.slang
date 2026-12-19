@@ -92,7 +92,7 @@ FSOutput fsMain(float4 position : SV_Position)
     }
 
     SkyCloudSample cloud =
-        SkyCloudVolume(sky, origin, direction, toLight, sunRadiance, pc.camera->view, 40, seed);
+        SkyCloudVolume(sky, origin, direction, toLight, sunRadiance, pc.camera->view, 28, seed);
 
     float4 current = float4(cloud.color, cloud.transmittance);
     if (pc.historyValid > 0.5)

@@ -18,6 +18,7 @@
 #   tools/bench.sh --snow                        # snow valley look-dev scene instead of the body basin
 #   tools/bench.sh --terrain                     # runtime heightmap terrain instead of the body basin
 #   tools/bench.sh --terrain --sweep terrain_cells=32,64,128   # price the chunk grid
+#   tools/bench.sh --terrain --terrain-snow-depth 0.4          # thinner wind-shaped snow cover
 #   tools/bench.sh --camera-height 2000          # camera at cloud altitude (inside the low deck)
 #   tools/bench.sh --ray-trace                   # the reference tracer instead of the raster path
 #   tools/bench.sh --camera north                 # stand still and look at the northern sky
@@ -107,6 +108,12 @@ terrain_cells=""
 terrain_lods=""
 terrain_near=""
 terrain_skirt=""
+terrain_snow_depth=""
+terrain_snow_wind_x=""
+terrain_snow_wind_y=""
+terrain_snow_strength=""
+terrain_snow_generated=""
+terrain_snow_seed=""
 steps="${TRY_BENCH_STEPS:-1}"
 spawn=""
 bodies=""
@@ -170,6 +177,12 @@ while [[ $# -gt 0 ]]; do
         --terrain-lods) terrain_lods="${2:?}"; shift ;;
         --terrain-near) terrain_near="${2:?}"; shift ;;
         --terrain-skirt) terrain_skirt="${2:?}"; shift ;;
+        --terrain-snow-depth) terrain_snow_depth="${2:?}"; shift ;;
+        --terrain-snow-wind-x) terrain_snow_wind_x="${2:?}"; shift ;;
+        --terrain-snow-wind-y) terrain_snow_wind_y="${2:?}"; shift ;;
+        --terrain-snow-strength) terrain_snow_strength="${2:?}"; shift ;;
+        --terrain-snow-generated) terrain_snow_generated="${2:?}"; shift ;;
+        --terrain-snow-seed) terrain_snow_seed="${2:?}"; shift ;;
         --shadows) shadows="${2:?}"; shift ;;
         --upscaler) upscaler="${2:?}"; shift ;;
         --dlss-preset) preset="${2:?}"; shift ;;
@@ -368,6 +381,12 @@ run_once() {
     [[ -n "$terrain_lods" ]] && env_args+=("TRY_BENCH_TERRAIN_LODS=$terrain_lods")
     [[ -n "$terrain_near" ]] && env_args+=("TRY_BENCH_TERRAIN_NEAR=$terrain_near")
     [[ -n "$terrain_skirt" ]] && env_args+=("TRY_BENCH_TERRAIN_SKIRT=$terrain_skirt")
+    [[ -n "$terrain_snow_depth" ]] && env_args+=("TRY_BENCH_TERRAIN_SNOW_DEPTH=$terrain_snow_depth")
+    [[ -n "$terrain_snow_wind_x" ]] && env_args+=("TRY_BENCH_TERRAIN_SNOW_WIND_X=$terrain_snow_wind_x")
+    [[ -n "$terrain_snow_wind_y" ]] && env_args+=("TRY_BENCH_TERRAIN_SNOW_WIND_Y=$terrain_snow_wind_y")
+    [[ -n "$terrain_snow_strength" ]] && env_args+=("TRY_BENCH_TERRAIN_SNOW_STRENGTH=$terrain_snow_strength")
+    [[ -n "$terrain_snow_generated" ]] && env_args+=("TRY_BENCH_TERRAIN_SNOW_GENERATED=$terrain_snow_generated")
+    [[ -n "$terrain_snow_seed" ]] && env_args+=("TRY_BENCH_TERRAIN_SNOW_SEED=$terrain_snow_seed")
     [[ -n "$camera_height" ]] && env_args+=("TRY_BENCH_CAMERA_HEIGHT=$camera_height")
     [[ -n "$shadows" ]] && env_args+=("TRY_BENCH_SHADOWS=$shadows")
     [[ -n "$ssao" ]] && env_args+=("TRY_SSAO=$ssao")

@@ -1,11 +1,10 @@
 // SnowFull: the snow-cover look-dev material.
 //
-// The engine's PBR material plus the three things that make a snow surface read as snow:
-// multiple scattering, forward scattering and sparkle. On top of the base `Snow` material it
-// adds the expensive surface layers: parallax occlusion through the Snow005 displacement map,
-// height-field micro-shadowing for the sun and the ice-grain glints. Those are separate shader
-// programs from the base snow so a terrain chunk does not pay for them; both import the shared
-// surface helpers from `engine.snow` and keep the same look.
+// The same snow shading as the base material — multiple scattering, forward scattering, the
+// height-field cavity, micro-shadow and sparkle — plus the expensive surface layer that the
+// terrain variant skips: a parallax occlusion march through the Snow005 displacement map. It is
+// a separate shader from the base snow so a terrain chunk does not pay for that search; both
+// import the shared surface helpers from `engine.snow` and keep the same look.
 //
 // The surface has two scales. The broad wind-shaped relief is a procedural height field sampled
 // in world space, so any snow mesh gets the same sastrugi regardless of UVs. On top of it sits
@@ -65,6 +64,12 @@ cbuffer SnowFullUBO
     //! Maps the mid-grey Snow005 albedo scan to fresh-snow reflectance.
     [range(0.0, 8.0)]
     float color_gain;
+    //! Strength of the grain cavity and broad drift occlusion; 0 turns both off.
+    [range(0.0, 2.0)]
+    float cavity;
+    //! Height of the broad wind-shaped drifts in metres; 0 keeps only the fine sastrugi.
+    [range(0.0, 1.5)]
+    float drift;
 };
 
 // The Snow005 detail maps. They are sampled through a world-space X/Y projection scaled by
@@ -113,18 +118,23 @@ SnowFragOutput fsMain(PBRVSOutput input)
     float3 N = normalize(input.outNormal);
     float3 V = normalize(pc.fragment->viewPos.xyz - input.outFragPos);
     float2 uv = SnowParallaxUV(displacement_map, uvBase, input.outFragPos, N, V, displacement_scale * uv_scale,
-                               parallax, pc.fragment->mipBias);
+                               parallax, pc.fragment->mipBias, 12);
     float3 tint = UnpackColor(albedo_color).rgb;
     float3 color_sample = color_map.SampleBias(uv, pc.fragment->mipBias).rgb;
     // White is the engine's unbound sampler default, not a colour the scan can contain, so an
     // absent map falls back to the tint without the snow-brightness multiplier.
     bool hasColorMap = !(color_sample.r > 0.999 && color_sample.g > 0.999 && color_sample.b > 0.999);
     float3 albedo = color_sample * tint * (hasColorMap ? color_gain : 1.0);
-    float surfaceRoughness = roughness * roughness_map.SampleBias(uv, pc.fragment->mipBias).r;
+    float surfaceRoughness = SnowRoughness(roughness, roughness_map.SampleBias(uv, pc.fragment->mipBias).r);
     Surface surface = MakeSurface(albedo, surfaceRoughness, 0.0, 0.0, 1.0);
 
+    float2 uvMacro = SnowMacroUV(input.outFragPos.xy, wind, uv_scale * 0.28);
+    if (parallax > 0.0)
+        uvMacro = SnowParallaxUV(displacement_map, uvMacro, input.outFragPos, N, V, drift * uv_scale * 0.28,
+                                 parallax, pc.fragment->mipBias + 2.0, 6);
+    float macroHeight = SnowDisplacement(displacement_map, uvMacro, pc.fragment->mipBias, drift);
     float3 Nrelief = SnowNormal(input.outFragPos, N, wind, detail_scale, detail,
-                                SnowDisplacement(displacement_map, uv, pc.fragment->mipBias, displacement_scale));
+                                SnowDisplacement(displacement_map, uv, pc.fragment->mipBias, displacement_scale) + macroHeight);
     float3 Nmap = SnowNormalMap(normal_map, input.outFragPos, uvBase, uv, N, normal_strength,
                                 pc.fragment->mipBias);
     float3 Ndetail = normalize(Nrelief + (Nmap - N));
@@ -145,7 +155,17 @@ SnowFragOutput fsMain(PBRVSOutput input)
     float3 ambient = AmbientDiffuse(surface, skyIrradiance) +
                      AmbientSpecularRadiance(surface, Ndetail, V, SampleEnvironment(reflect(-V, Ndetail)),
                                              skyIrradiance);
-    float3 color = ambient * ao;
+    float cavityAO = 1.0;
+    if (cavity > 0.0)
+    {
+        float grainAO = SnowCavity(displacement_map, uv, uv_scale * 0.03, pc.fragment->mipBias, 0.18);
+        float formAO = SnowCavity(displacement_map, uvMacro, uv_scale * 0.28 * 0.75,
+                                  pc.fragment->mipBias + 2.0, 0.30);
+        cavityAO = lerp(1.0, grainAO * formAO, saturate(cavity));
+    }
+    // Snow absorbs red more than blue, so a pore lit only by scattering reads bluish, not grey.
+    float3 cavityTint = lerp(float3(0.78, 0.86, 1.0), float3(1.0), cavityAO);
+    float3 color = ambient * ao * cavityAO * cavityTint;
 
     // ---- 3. Point lights ----
     DirectTerms terms = MakeDirectTerms(surface, Ndetail, V);
@@ -177,7 +197,7 @@ SnowFragOutput fsMain(PBRVSOutput input)
         // The wrap reaches below the geometric terminator; the rays there still run, because a
         // crest lit from behind is the snow's brightest edge rather than a black one. Beyond
         // the wrap the surface is unlit and neither the scatter nor the glitter can fire.
-        const float wrap = 0.45;
+        const float wrap = 0.55;
         bool needsShadow = ndl > 0.0 || (scatter > 0.0 && ndl > -wrap);
         float visibility = needsShadow ? sunShadow(input.outFragPos, N, L) : 0.0;
         if (visibility > 0.0)
@@ -195,8 +215,8 @@ SnowFragOutput fsMain(PBRVSOutput input)
             // Light entering the surface behind the line of sight and leaving toward the eye.
             // The phase is strongest when the view and the sun are on opposite sides of the
             // surface normal, which is the backlit field.
-            float forward = pow(saturate(dot(-L, V)), 4.0);
-            float phase = wrapGlow + forward * wrapped * 0.35;
+            float forward = pow(saturate(dot(-L, V)), 3.0);
+            float phase = wrapGlow + forward * wrapped * 0.45;
             color += albedo * sun * (phase * scatter / PI_VALUE) * visibility;
         }
 

@@ -13,6 +13,10 @@ module Terrain shared public
 //! halve the grid each step. Nothing is streamed from disk: the whole heightmap stays resident
 //! and only the chunk meshes are regenerated when the LOD changes.
 //!
+//! Optional surface layers are separate runtime components: their module registers a
+//! `TerrainLayer` callback and the base picks the first active layer for the entity. The snow
+//! cover (`TerrainSnow`) is one such layer; the base itself only knows the bare heightmap.
+//!
 //! The editor's terrain brushes live in a separate editor-only layer (the `tryTerrainEditor`
 //! module and `TerrainTool.das`): this module stays runtime and only offers
 //! `InvalidateArea`/`InvalidateHeightmap` so the editor can ask for the touched chunks.
@@ -36,7 +40,7 @@ struct Terrain {
     @asset = "game:png"
     heightmap : uint64 = 0ul
     //! Material of every chunk. Terrain does not own a shader of its own yet, so any opaque
-    //! material works; the snow material is the first intended consumer.
+    //! material works.
     @asset = "game:mat"
     material : uint64 = 0ul
     //! World extent in metres (x, y); the heightmap covers this rectangle centered on the
@@ -69,6 +73,48 @@ struct public TerrainDraw {
     entity_id : uint64
 }
 
+//! One chunk request handed to an optional surface layer. The base computed the chunk grid and
+//! the heightmap resource; the layer supplies the final mesh (the snow layer adds its cover).
+struct public TerrainLayerRequest {
+    eid : EntityId
+    heightmap : TryHeightmap?
+    key : uint64
+    origin_x : float
+    origin_y : float
+    size_x : float
+    size_y : float
+    height_scale : float
+    height_offset : float
+    chunk_size : float
+    chunk_cells : uint
+    cx : int
+    cy : int
+    lod : int
+    skirt : float
+}
+
+//! Runtime layer over the bare terrain. `signature` returns zero when the entity lacks the
+//! layer, otherwise a key of everything that changes its geometry; `build` returns the chunk
+//! mesh with the layer applied. Terrain uses the first registered active layer.
+struct public TerrainLayer {
+    name : string
+    signature : lambda<(eid : EntityId) : uint64>
+    build : lambda<(request : TerrainLayerRequest) : TryMesh?>
+}
+
+var private g_layers : array<TerrainLayer>
+
+//! Registers a runtime terrain layer; a later registration with the same name replaces it.
+def public RegisterLayer(layer : TerrainLayer) {
+    for (i in range(length(g_layers))) {
+        if (g_layers[i].name == layer.name) {
+            g_layers[i] = layer
+            return
+        }
+    }
+    g_layers |> push(layer)
+}
+
 struct private TerrainChunk {
     cx : int
     cy : int
@@ -93,6 +139,8 @@ struct private TerrainState {
     heightmap : TryHeightmap?
     material : TryMat?
     config_key : uint64 = 0ul
+    layer_index : int = -1
+    layer_signature : uint64 = 0ul
     focus : float3 = float3(0.0f, 0.0f, 0.0f)
     focus_valid : bool = false
     desired_valid : bool = false
@@ -123,7 +171,7 @@ def private SizeKey(h : uint64; value : float2) : uint64 {
 
 //! Fields that change the set or the geometry of chunks. The material is deliberately absent:
 //! swapping it only changes the pointer each chunk draws with.
-def private ConfigKey(t : Terrain; origin : float2) : uint64 {
+def private ConfigKey(t : Terrain; origin : float2; layer_signature : uint64) : uint64 {
     var h = 1469598103934665603ul
     h = Mix(h, t.heightmap)
     h = SizeKey(h, t.size)
@@ -132,6 +180,7 @@ def private ConfigKey(t : Terrain; origin : float2) : uint64 {
     h = Mix(h, Quantize(t.chunk_size))
     h = Mix(h, uint64(t.chunk_cells))
     h = Mix(h, Quantize(t.skirt))
+    h = Mix(h, layer_signature)
     h = SizeKey(h, origin)
     return h != 0ul ? h : 1ul
 }
@@ -139,8 +188,9 @@ def private ConfigKey(t : Terrain; origin : float2) : uint64 {
 //! Key of one generated chunk mesh. Chunk coordinates, LOD, every source parameter and the
 //! heightmap's load revision take part, so neither a changed scale nor a reimported heightmap
 //! reuses the previous upload.
-def private MeshKey(t : Terrain; origin : float2; cx, cy, lod : int; revision : uint64) : uint64 {
-    var h = ConfigKey(t, origin)
+def private MeshKey(t : Terrain; origin : float2; layer_signature : uint64; cx, cy, lod : int;
+                    revision : uint64) : uint64 {
+    var h = ConfigKey(t, origin, layer_signature)
     h = Mix(h, revision)
     h = Mix(h, uint64(uint(cx) | (uint(cy) << 16u)))
     h = Mix(h, uint64(uint(lod)))
@@ -189,9 +239,25 @@ def private TerrainCount(t : Terrain) : float2 {
     return float2(float(max(1, int(ceil(nx)))), float(max(1, int(ceil(ny)))))
 }
 
+struct private ResolvedLayer {
+    index : int = -1
+    signature : uint64 = 0ul
+}
+
+def private ResolveLayer(eid : EntityId) : ResolvedLayer {
+    for (i in range(length(g_layers))) {
+        let signature = g_layers[i].signature(eid)
+        if (signature != 0ul) {
+            return ResolvedLayer(index = i, signature = signature)
+        }
+    }
+    return ResolvedLayer()
+}
+
 def private SyncTerrain(var state : TerrainState&; t : Terrain; origin : float2; focus : float3;
                         have_focus : bool) {
-    let config_key = ConfigKey(t, origin)
+    let layer = ResolveLayer(state.eid)
+    let config_key = ConfigKey(t, origin, layer.signature)
     var rebuild = false
     if (t.heightmap != state.heightmap_guid) {
         if (state.requested_heightmap && state.heightmap_guid != 0ul) {
@@ -212,6 +278,8 @@ def private SyncTerrain(var state : TerrainState&; t : Terrain; origin : float2;
     }
     if (config_key != state.config_key) {
         state.config_key = config_key
+        state.layer_index = layer.index
+        state.layer_signature = layer.signature
         state.chunks.clear()
         state.ready = false
         state.focus_valid = false
@@ -321,10 +389,21 @@ def private SyncTerrain(var state : TerrainState&; t : Terrain; origin : float2;
             if (!chunk.dirty && chunk.lod == target && chunk.mesh != null) {
                 continue
             }
-            let key = MeshKey(t, origin, chunk.cx, chunk.cy, target, HeightmapRevision(state.heightmap))
-            var mesh = CreateTerrainChunkMesh(state.heightmap, key, origin.x, origin.y, t.size.x, t.size.y,
+            let key = MeshKey(t, origin, state.layer_signature, chunk.cx, chunk.cy, target,
+                              HeightmapRevision(state.heightmap))
+            var mesh : TryMesh? = null
+            if (state.layer_index >= 0) {
+                let request = TerrainLayerRequest(
+                    eid = state.eid, heightmap = state.heightmap, key = key, origin_x = origin.x,
+                    origin_y = origin.y, size_x = t.size.x, size_y = t.size.y, height_scale = t.height_scale,
+                    height_offset = t.height_offset, chunk_size = t.chunk_size, chunk_cells = t.chunk_cells,
+                    cx = chunk.cx, cy = chunk.cy, lod = target, skirt = t.skirt)
+                mesh = g_layers[state.layer_index].build(request)
+            } else {
+                mesh = CreateTerrainChunkMesh(state.heightmap, key, origin.x, origin.y, t.size.x, t.size.y,
                                               t.height_scale, t.height_offset, t.chunk_size, t.chunk_cells, chunk.cx,
                                               chunk.cy, target, t.skirt)
+            }
             chunk.dirty = false
             chunk.failed = mesh == null
             if (mesh != null || chunk.mesh == null) {
@@ -495,8 +574,9 @@ def public InvalidateHeightmap(heightmap_guid : uint64) {
     }
 }
 
-//! Height in metres at a world point, for gameplay and future physics. Returns zero when the
-//! heightmap is not resident yet. Bilinear, edge to edge, matching the mesh builder.
+//! Height in metres of the bare heightmap at a world point, for the editor brush and base
+//! queries. Returns zero when the heightmap is not resident yet. Bilinear, edge to edge,
+//! matching the mesh builder's ground surface.
 def public HeightAtWorld(t : Terrain; origin : float2; x, y : float) : float {
     let heightmap = GetHeightmapPointer(t.heightmap)
     if (heightmap == null) {

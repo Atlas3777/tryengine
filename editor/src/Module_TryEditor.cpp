@@ -79,6 +79,23 @@ uint64_t CreateHeightmapAsset(const char* path, uint32_t width, uint32_t height,
                                                                          width, height, file_manager);
 }
 
+//! Heightmap из сгенерированного поля: алгоритм живёт в скрипте, C++ только кодирует
+//! нормированные отсчёты в тот же 16-битный PNG + .meta + импорт, что и ровная карта.
+uint64_t CreateHeightmapAssetFromHeights(const char* path, uint32_t width, uint32_t height,
+                                         const das::TArray<float>& heights, das::Context* ctx) {
+    if (!ctx || !path || !*path)
+        return 0;
+    if (heights.size != static_cast<uint32_t>(width * height) || heights.data == nullptr) {
+        LogError(LogCategory::Importer, "heightmap data is invalid: {} samples for {}x{}", heights.size, width, height);
+        return 0;
+    }
+    auto try_ctx = static_cast<tryeditor::TryEditorContext*>(ctx);
+    auto& file_manager = try_ctx->engine.Get<tryengine::resources::AsyncFileManager>();
+    const auto* samples = reinterpret_cast<const float*>(heights.data);
+    return try_ctx->editor.GetAssetSourceDatabase().CreateHeightmapAsset(eastl::string_view(path, std::strlen(path)),
+                                                                         width, height, file_manager, samples);
+}
+
 // Ключ расширения (8 байт) — тот же, что лежит в узле дерева: скрипт ищет файлы по типу,
 // не трогая строки.
 uint64_t AssetExtKey(const char* name) {
@@ -889,6 +906,10 @@ public:
 
         das::addExtern<DAS_BIND_FUN(CreateHeightmapAsset)>(*this, lib, "create_heightmap_asset",
                                                            das::SideEffects::accessGlobal, "CreateHeightmapAsset");
+
+        das::addExtern<DAS_BIND_FUN(CreateHeightmapAssetFromHeights)>(*this, lib, "create_heightmap_asset_from_heights",
+                                                                      das::SideEffects::accessGlobal,
+                                                                      "CreateHeightmapAssetFromHeights");
 
         das::addExtern<DAS_BIND_FUN(AssetExtKey)>(*this, lib, "asset_ext_key", das::SideEffects::none, "AssetExtKey");
 

@@ -22,6 +22,7 @@ require tryeditor/panels/assets/AssetPicker
 require tryengine/core/Profiling
 require tryengine/content/AssetKind
 require tryengine/render/Model
+require tryeditor/panels/scene/TerrainSnowUI
 require tryeditor/panels/scene/UndoRedo
 require daslib/rtti
 require TryEditor
@@ -45,6 +46,9 @@ var private g_pending_remove : string = ""
 var private g_component_nodes : table<string; TreeNodeState>
 var private g_component_same_line : table<string; EmptyMarkerState>
 var private g_component_separator : table<string; EmptyMarkerState>
+// One ClickState per declared component button; the rows are drawn in a loop, so their state
+// lives in an explicit table keyed by entity, component and action id.
+var private g_component_buttons : table<string; ClickState>
 
 // Last entity the panel drew, so per-entity widget state is dropped when the selection moves.
 var last_selected_eid : EntityId = INVALID_ENTITY_ID
@@ -55,6 +59,7 @@ def clear_inspector_states() {
     clear(g_component_nodes)
     clear(g_component_same_line)
     clear(g_component_separator)
+    clear(g_component_buttons)
     clear(g_row_label)
     clear(g_row_same)
     clear(g_row_value_same)
@@ -109,6 +114,22 @@ def private DrawCatalogComponent(index : int; eid : EntityId) {
         DrawMeshInfo(eid)
     }
     info.write(eid)
+    // Declared buttons are drawn after the generic write, so an action that changes the
+    // component in place cannot be overwritten by the field buffer read before the click.
+    for (i in range(length(g_ecs_component_buttons))) {
+        let action & = unsafe(g_ecs_component_buttons[i])
+        if (action.component_hash != info.hash) {
+            continue
+        }
+        let key = "{Ecs::EcsRaw(eid)}_{info.name}_{action.id}"
+        if (button(g_component_buttons[key], (text = action.text))) {
+            action.run(eid)
+        }
+    }
+    // The snow controls need state-dependent labels and status text, so they keep a real panel.
+    if (info.name == "TerrainSnow") {
+        TerrainSnowUI::DrawTerrainSnowActions(eid)
+    }
 }
 
 // Helper to initialize InputTextState safely.

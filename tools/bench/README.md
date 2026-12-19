@@ -86,6 +86,11 @@ exit: 0  wall: 25.8 s
 | `--terrain-lods N` | `TRY_BENCH_TERRAIN_LODS` | `6` | число ступеней LOD |
 | `--terrain-near M` | `TRY_BENCH_TERRAIN_NEAR` | `15` | расстояние, на котором действует LOD 0 |
 | `--terrain-skirt M` | `TRY_BENCH_TERRAIN_SKIRT` | `0.5` | глубина юбки между уровнями |
+| `--terrain-snow-depth M` | `TRY_BENCH_TERRAIN_SNOW_DEPTH` | `0` | средняя толщина снега, метры; `0` — без компонента `TerrainSnow` |
+| `--terrain-snow-wind-x V` / `-y V` | `TRY_BENCH_TERRAIN_SNOW_WIND_X/Y` | `1` / `0` | господствующий ветер в мире |
+| `--terrain-snow-strength V` | `TRY_BENCH_TERRAIN_SNOW_STRENGTH` | `1` | сила ветрового рельефа: 0 — ровный слой, 2 — предельные наносы |
+| `--terrain-snow-generated V` | `TRY_BENCH_TERRAIN_SNOW_GENERATED` | `0` | вырастить самоорганизующееся поле барханов поверх аналитического покрова |
+| `--terrain-snow-seed N` | `TRY_BENCH_TERRAIN_SNOW_SEED` | `1` | seed поля барханов |
 | `--camera M` | `TRY_BENCH_CAMERA` | `orbit` | `orbit` — камера по спирали, `fixed` — стоит |
 | `--size WxH` | `TRY_BENCH_SIZE` | `1280x720` | разрешение окна и картинки |
 | `--offscreen` | `TRY_BENCH_OFFSCREEN` | `0` | без swapchain: кадр не ждёт композитора |
@@ -110,11 +115,17 @@ tools/bench.sh --terrain --sweep terrain_cells=32,64,128 --offscreen  # цена
 ```
 
 `--terrain` кладёт в сцену один `Terrain` с `game/assets/heightmaps/Ebathmap.png` и
-материалом Snow. Замер начинается только после `Terrain::IsSettled`, то есть все чанки уже
+материалом Default. Замер начинается только после `Terrain::IsSettled`, то есть все чанки уже
 построены; `--camera fixed` меряет чистую отрисовку, `orbit` — перестройку LOD при движении
 камеры. В отчёте стоимость CPU-части видна отдельными зонами `Terrain.Update`,
 `Terrain.Geometry` и `Terrain.Upload`; GPU-цена террейна в этом сценарии — почти весь
-`Opaque` (другой геометрии в сцене нет).
+`Opaque` (другой геометрии в сцене нет). Снег теперь опционален и живёт в отдельном
+компоненте `TerrainSnow`: `--terrain-snow-depth 0` (по умолчанию) оставляет голый heightmap,
+а положительная глубина добавляет компонент; `--terrain-snow-wind-*` и
+`--terrain-snow-strength` меняют ветровые волны и наносы, `--terrain-snow-generated 1`
+добавляет поле самоорганизующихся барханов (seed — `--terrain-snow-seed`), а
+`--terrain-lods 1` с большим `--terrain-near` убирает LOD-швы, чтобы оценивать сам снежный
+рельеф.
 
 ## Фиксированный режим
 

@@ -1,12 +1,20 @@
 // The Snow005 surface detail shared by the snow shaders.
 //
-// The base `Snow` shader uses the cheap part (procedural relief, the normal map and the
-// scattering lobe); `SnowFull` adds the parallax march, the micro-shadow and the sparkle. Both
-// entry points call these functions so the two variants cannot drift into two different snow
-// looks. The texture bindings stay in each shader: the base one does not have to carry the
-// displacement map it never samples.
+// Both `Snow` and `SnowFull` call these functions, so the two variants cannot drift into two
+// different snow looks. The variants differ in depth only: `SnowFull` marches the Snow005 height
+// field for parallax while the base snow keeps the flat mesh and relies on its normals. Both
+// sample the displacement map (cavity and micro-shadow), so the bindings stay in each shader.
 
 import engine.common;
+
+//! The roughness the BRDF sees. The scan's roughness map averages ~0.3 (a wet, icy reference):
+//! multiplying the slider by it made a 0.7 setting render at 0.2 and look like glazed ice. The
+//! slider is the surface roughness; the scan only moves it around that by its own deviation
+//! from the mean, so the grain still varies without overriding the material parameter.
+public float SnowRoughness(float roughness, float mapRoughness)
+{
+    return saturate(roughness + (mapRoughness - 0.3) * 0.5);
+}
 
 // Integer lattice hash. The coordinate is already an integer lattice point; truncation of a
 // negative value wraps into the same 32-bit domain, which is exactly the repeat the noise
@@ -44,12 +52,32 @@ public float SnowValueNoise(float2 p)
     return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
 }
 
+//! Rotate a 2D coordinate. The per-octave rotations keep the value-noise lattice from lining
+//! up into the long straight bands a stretched, axis-aligned fbm shows on a snow field.
+public float2 SnowRotate(float2 p, float angle)
+{
+    float s = sin(angle);
+    float c = cos(angle);
+    return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+//! Domain warp in height-field units. A pure fbm still repeats its cell rhythm and its
+//! stretched axes read as stripes; bending the coordinate with a second noise breaks both
+//! without changing the layer's scale or the cost of a sample by much.
+public float2 SnowWarp(float2 q)
+{
+    float2 p = SnowRotate(q * 0.37, 0.71);
+    float2 w = float2(SnowValueNoise(p + float2(17.9, 4.3)),
+                      SnowValueNoise(p + float2(-8.6, 23.1)));
+    return (w - 0.5) * 2.0;
+}
+
 //! Relief height in the range 0..1 before the material scales it into metres.
 //!
 //! The wind direction is the x axis of a rotated frame and the x coordinate is compressed, so
 //! the ridges are long along the wind and close together across it: sastrugi, not isotropic
-//! bumps. The octaves are deliberately not on the same lattice multiples, or they would line
-//! up into a visible grid.
+//! bumps. Every octave is rotated, the coordinate is warped once, and the ridged octave is
+//! weak: the old prominent ridge owned the pattern and made the surface look combed.
 public float SnowRelief(float2 p, float2 wind, float scale)
 {
     float2 w = wind;
@@ -57,25 +85,41 @@ public float SnowRelief(float2 p, float2 wind, float scale)
         w = float2(1.0, 0.0);
     w = normalize(w);
     float2 q = float2(dot(p, w), dot(p, float2(-w.y, w.x)));
-    q.x *= 0.42;
+    q.x *= 0.40;
     q *= scale;
+    q += SnowWarp(q) * 0.45;
 
-    float h = 0.0;
-    h += SnowValueNoise(q) * 0.45;
-    h += SnowValueNoise(q * 2.17 + float2(13.7, 4.1)) * 0.22;
-    // A ridged octave turns the smooth fbm into the sharp crests of wind-cut sastrugi: the
-    // surface normal changes quickly across a crest and slowly in the trough between two, which
-    // is what makes the drift readable even when its height is only a few centimetres.
-    h += (1.0 - abs(2.0 * SnowValueNoise(q * 3.9 + float2(23.3, -11.7)) - 1.0)) * 0.25;
-    h += SnowValueNoise(q * 10.1 + float2(-3.9, 17.2)) * 0.08;
+    float h = SnowValueNoise(q + float2(4.7, -2.3)) * 0.40;
+    h += SnowValueNoise(SnowRotate(q * 2.11, 0.73) + float2(-13.1, 8.7)) * 0.24;
+    h += (1.0 - abs(2.0 * SnowValueNoise(SnowRotate(q * 3.93, 1.91) + float2(21.4, -7.6)) - 1.0)) * 0.20;
+    h += SnowValueNoise(SnowRotate(q * 8.37, 2.77) + float2(-5.6, 14.2)) * 0.16;
     return h;
+}
+
+//! Macro detail coordinates: the same Snow005 scan, sampled much larger and rotated so the
+//! coarse variation is not the fine texture enlarged in place. The wind axis is compressed so
+//! the banks stretch along the wind; rotating the result afterwards keeps both the fine and the
+//! coarse set from sharing an obvious grid. This is a second sampling of the scan, not a
+//! procedural height field: a value-noise lattice has a cell rhythm that reads as combed rows
+//! on a field this large, while the scan does not.
+public float2 SnowMacroUV(float2 p, float2 wind, float scale)
+{
+    float2 w = wind;
+    if (dot(w, w) < 1.0e-6)
+        w = float2(1.0, 0.0);
+    w = normalize(w);
+    float2 q = float2(dot(p, w), dot(p, float2(-w.y, w.x)));
+    q.x *= 0.35;
+    q = SnowRotate(q, 0.63);
+    return q * scale + float2(0.37, 0.11);
 }
 
 //! Perturbs the interpolated normal by the relief slope. The height is sampled once and its
 //! screen-space derivatives, together with the derivatives of world position, build the
 //! tangent frame: the bump then follows the camera in a resolution-independent way and needs
 //! no tangents or UVs. The result is a height in metres, so `detail` reads the same on a
-//! terrain chunk and on a small prop.
+//! terrain chunk and on a small prop. `extraHeight` carries the coarse drift sample, which is
+//! scaled by the material's `drift` before it reaches the normal.
 public float3 SnowNormal(float3 worldPos, float3 normal, float2 wind, float scale, float strength, float extraHeight)
 {
     float height = SnowRelief(worldPos.xy, wind, scale) * 0.12 * strength + extraHeight;
@@ -129,9 +173,9 @@ public float3 SnowNormalMap(Sampler2D normal_map, float3 worldPos, float2 frameU
 //! layers. The height is sampled with explicit gradients because the UVs change inside the
 //! loop, where implicit derivatives would be undefined.
 public float2 SnowParallaxUV(Sampler2D displacement_map, float2 uv, float3 worldPos, float3 normal, float3 view,
-                             float heightUV, float strength, float mipBias)
+                             float heightUV, float strength, float mipBias, int layers)
 {
-    if (strength <= 0.0 || heightUV <= 0.0)
+    if (strength <= 0.0 || heightUV <= 0.0 || layers <= 0)
         return uv;
 
     float3 tangent;
@@ -147,15 +191,14 @@ public float2 SnowParallaxUV(Sampler2D displacement_map, float2 uv, float3 world
     float2 gradDx = duvdx * exp2(mipBias);
     float2 gradDy = duvdy * exp2(mipBias);
 
-    const int kLayers = 12;
-    float layerStep = 1.0 / float(kLayers);
+    float layerStep = 1.0 / float(layers);
     float z = 1.0;
     float2 rayUV = uv + fullStep;
     float height = displacement_map.SampleGrad(rayUV, gradDx, gradDy).r;
     float2 prevUV = rayUV;
     float prevHeight = height;
     float prevZ = z;
-    for (int i = 0; i < kLayers && z > height; ++i)
+    for (int i = 0; i < layers && z > height; ++i)
     {
         prevUV = rayUV;
         prevHeight = height;
@@ -222,6 +265,25 @@ public float SnowMicroShadow(Sampler2D displacement_map, float2 uv, float2 frame
     float footprint = max(length(duvdx), length(duvdy));
     float fade = saturate(1.0 - footprint / max(heightUV, 1.0e-5));
     return lerp(1.0, visibility, fade);
+}
+
+//! Sky visibility of loose grains from the Snow005 height field. The centre is compared with
+//! four neighbours a grain radius away: a point sitting in a pit sees less sky than its rims,
+//! a crest sees all of it. The result is a cheap cavity term for the ambient light, which is
+//! what makes the grain read when the sun is weak; it does not replace the sun micro-shadow.
+//! `maxLoss` is the most this layer may darken the ambient light; the caller sets it per scale.
+public float SnowCavity(Sampler2D displacement_map, float2 uv, float radiusUV, float mipBias, float maxLoss)
+{
+    float h = displacement_map.SampleBias(uv, mipBias).r;
+    float2 r = float2(radiusUV, 0.0);
+    float neighbours = displacement_map.SampleBias(uv + r, mipBias).r +
+                       displacement_map.SampleBias(uv - r, mipBias).r +
+                       displacement_map.SampleBias(uv + r.yx, mipBias).r +
+                       displacement_map.SampleBias(uv - r.yx, mipBias).r;
+    // Only a lower centre than its surroundings is occluded: the difference is the pit depth.
+    // The loss is capped by the caller: grain shading must stay blue and shallow, while the
+    // broad drift layer can carry the deeper (still soft) hollows.
+    return saturate(1.0 - min(max(neighbours * 0.25 - h, 0.0) * 2.0, maxLoss));
 }
 
 //! Height of the Snow005 displacement map in metres. A coarse mip keeps the broad shape and

@@ -1,9 +1,13 @@
 name: string = "Default"
 shader: u64 = 13732156250205846749
 params: Params = {
-	albedo_color: u8x4 = [229 229 231 255]
+	albedo_color: u8x4 = [23 23 74 255]
 	roughness: f32 = 0.6
 	metallic: f32 = 0
+	transmission: f32 = 0
+	ior: f32 = 0
 }
 textures: Textures = {
+	albedo_map: u64 = 0
+	metallic_roughness_map: u64 = 0
 }

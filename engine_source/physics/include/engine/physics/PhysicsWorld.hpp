@@ -15,6 +15,7 @@ enum class ShapeType : uint8_t {
     Capsule,
     Cylinder,
     Plane,
+    HeightField,
 };
 
 enum class MotionType : uint8_t {
@@ -111,6 +112,22 @@ struct PhysicsDebugLine {
     uint32_t pad = 0;
 };
 
+//! Описание статического heightfield-коллайдера террейна. `samples` — квадратная сетка
+//! `sample_count x sample_count` нормированных высот 0..1 в порядке строк: строка 0 — минимум
+//! Y, столбец 0 — минимум X. `position` — мировая позиция центра поля; высота считается как
+//! `height_offset + height_scale * sample` и прибавляется к Z (движок Z-вверх).
+struct HeightFieldDesc {
+    das::float3 position = das::float3(0.0f, 0.0f, 0.0f);
+    das::float2 size = das::float2(100.0f, 100.0f);
+    float height_scale = 1.0f;
+    float height_offset = 0.0f;
+    float friction = 0.5f;
+    float restitution = 0.0f;
+    //! EntityId, упакованный в uint64: тело привязывается к сущности для рейкастов и prune.
+    uint64_t entity = 0;
+    bool sensor = false;
+};
+
 struct PhysicsWorldConfig {
     das::float3 gravity = das::float3(0.0f, 0.0f, -9.81f);
     uint32_t max_bodies = 65536;
@@ -136,6 +153,8 @@ public:
     //! Создаёт тело и возвращает стабильную ручку (0 при ошибке). Ручка переживает
     //! удаление других тел и не совпадает с ручкой нового тела на том же слоте.
     uint64_t CreateBody(const BodyDesc& desc);
+    //! Статический heightfield из квадратной сетки высот. Возвращает 0 при ошибке Jolt.
+    uint64_t CreateHeightField(const float* samples, uint32_t sample_count, const HeightFieldDesc& desc);
     bool DestroyBody(uint64_t handle);
 
     //! Удаляет все тела и персонажей, не пересоздавая сам PhysicsSystem.
@@ -156,6 +175,7 @@ public:
 
     uint64_t BodyEntity(uint64_t handle) const;
     MotionType BodyMotion(uint64_t handle) const;
+    bool BodyIsHeightField(uint64_t handle) const;
 
     bool GetBodyPosition(uint64_t handle, das::float3& out) const;
     bool GetBodyRotation(uint64_t handle, das::float4& out) const;

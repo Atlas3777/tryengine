@@ -1,7 +1,6 @@
 #include "engine/graphics/TerrainMeshBuilder.hpp"
 
 #include <EASTL/algorithm.h>
-#include <EASTL/vector.h>
 #include <cmath>
 #include <daScript/misc/vectypes.h>
 
@@ -65,7 +64,8 @@ void AddSkirt(eastl::vector<das::float3>& positions, eastl::vector<das::float3>&
 
 Mesh* BuildTerrainChunkMesh(ProceduralMeshCache& cache, const Heightmap& heightmap, uint64_t key, float origin_x,
                             float origin_y, float size_x, float size_y, float height_scale, float height_offset,
-                            float chunk_size, uint32_t chunk_cells, int32_t cx, int32_t cy, int32_t lod, float skirt) {
+                            float chunk_size, uint32_t chunk_cells, int32_t cx, int32_t cy, int32_t lod, float skirt,
+                            const TerrainVertexModifier* modifier) {
     if (!heightmap.Valid() || size_x <= 0.0f || size_y <= 0.0f || chunk_cells == 0u)
         return nullptr;
 
@@ -102,16 +102,14 @@ Mesh* BuildTerrainChunkMesh(ProceduralMeshCache& cache, const Heightmap& heightm
                 const float u = (x + half_x) / size_x;
                 const float v = (y + half_y) / size_y;
                 const Heightmap::SampleSlope sample = heightmap.SampleWithSlope(u, v);
-                const float z = sample.height * height_scale + height_offset;
-                float nx = -sample.du * height_scale / eastl::max(size_x, 0.0001f);
-                float ny = -sample.dv * height_scale / eastl::max(size_y, 0.0001f);
-                float nz = 1.0f;
-                const float length = std::sqrt(nx * nx + ny * ny + nz * nz);
-                nx /= length;
-                ny /= length;
-                nz /= length;
-                PushVertex(positions, normals, uvs, das::float3(origin_x + x, origin_y + y, z), das::float3(nx, ny, nz),
-                           das::float2(u, v));
+                float z = sample.height * height_scale + height_offset;
+                float gx = sample.du * height_scale / eastl::max(size_x, 0.0001f);
+                float gy = sample.dv * height_scale / eastl::max(size_y, 0.0001f);
+                if (modifier != nullptr && modifier->apply != nullptr)
+                    modifier->apply(modifier->context, x, y, sample, z, gx, gy);
+                const float length = std::sqrt(gx * gx + gy * gy + 1.0f);
+                PushVertex(positions, normals, uvs, das::float3(origin_x + x, origin_y + y, z),
+                           das::float3(-gx / length, -gy / length, 1.0f / length), das::float2(u, v));
             }
         }
 

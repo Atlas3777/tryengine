@@ -68,6 +68,33 @@ struct public EcsComponentInfo {
 let public ECS_KIND_COMPONENT : uint8 = uint8(0)
 let public ECS_KIND_SCRIPT : uint8 = uint8(1)
 
+//! One button shown under a component's fields in the Inspector. The component module declares
+//! it with the `[ComponentButton]` function annotation; the action receives the selected entity.
+struct public EcsComponentButton {
+    component_hash : uint64
+    id             : string
+    text           : string
+    run            : lambda<(eid : EntityId) : void>
+}
+
+var public g_ecs_component_buttons : array<EcsComponentButton>
+
+//! Registers one component button; a later registration with the same component and id replaces
+//! the previous action (hot reload and re-init stay idempotent).
+def public RegisterEcsComponentButton(component_hash : uint64; id : string; text : string;
+                                      run : lambda<(eid : EntityId) : void>) {
+    for (i in range(length(g_ecs_component_buttons))) {
+        if (g_ecs_component_buttons[i].component_hash == component_hash &&
+            g_ecs_component_buttons[i].id == id) {
+            g_ecs_component_buttons[i].text = text
+            g_ecs_component_buttons[i].run = run
+            return
+        }
+    }
+    g_ecs_component_buttons |> push(EcsComponentButton(component_hash = component_hash, id = id, text = text,
+                                                       run = run))
+}
+
 var public g_ecs_catalog : array<EcsComponentInfo>
 var private g_ecs_catalog_by_hash : table<uint64; int>
 
@@ -1211,6 +1238,82 @@ class OnMacro : AstFunctionAnnotation {
         }
         errors := "ecs: [on] '{fname}' declares no event type"
         return false
+    }
+}
+
+[function_macro(name="ComponentButton")]
+class ComponentButtonMacro : AstFunctionAnnotation {
+    //! Declares a button inside a component row: `[ComponentButton(component = "Terrain",
+    //! text = "Generate physics")]` on `def Action(eid : EntityId)`. The Inspector draws the
+    //! button after the generic fields; the action runs outside the field-write buffer, so it
+    //! may add or change components directly.
+    def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList;
+                       var errors : das_string) : bool {
+        let fname = string(func.name)
+        if (length(func.arguments) != 1) {
+            errors := "ecs: [ComponentButton] '{fname}' expects one EntityId argument"
+            return false
+        }
+        var component_name = ""
+        var button_text = ""
+        var id = fname
+        for (arg in args) {
+            let value = get_annotation_argument_value(arg)
+            if (arg.name == "component") {
+                if (!(value is tString)) {
+                    errors := "ecs: [ComponentButton] 'component' must be a string"
+                    return false
+                }
+                component_name = string(value as tString)
+            } elif (arg.name == "text") {
+                if (!(value is tString)) {
+                    errors := "ecs: [ComponentButton] 'text' must be a string"
+                    return false
+                }
+                button_text = string(value as tString)
+            } elif (arg.name == "id") {
+                if (!(value is tString)) {
+                    errors := "ecs: [ComponentButton] 'id' must be a string"
+                    return false
+                }
+                id = string(value as tString)
+            } else {
+                errors := "ecs: [ComponentButton] unknown argument '{arg.name}'"
+                return false
+            }
+        }
+        if (empty(component_name)) {
+            errors := "ecs: [ComponentButton] '{fname}' needs component = \"Type\""
+            return false
+        }
+        if (empty(button_text)) {
+            errors := "ecs: [ComponentButton] '{fname}' needs text = \"...\""
+            return false
+        }
+        var compSt <- compiling_program() |> find_unique_structure(component_name)
+        if (compSt == null) {
+            errors := "ecs: [ComponentButton] '{fname}' refers to unknown component '{component_name}'"
+            return false
+        }
+        let hname = "__ecs_button_{component_name}_{fname}"
+        var fn = qmacro_function(hname) $(eid : EntityId) : void {
+            $c(fname)(eid)
+        }
+        fn.flags.generated = true
+        fn.body |> force_at(func.at)
+        if (!AddGenerated(compiling_module(), fn, errors)) return false
+
+        let regName = "__ecs_reg_button_{component_name}_{fname}"
+        var fnReg = qmacro_function(regName) $() : void {
+            RegisterEcsComponentButton(Ecs::ecs_hash(type<$t(compSt)>), $v(id), $v(button_text),
+                @(eid : EntityId) {
+                    $c(hname)(eid)
+                })
+        }
+        fnReg.flags.generated = true
+        fnReg.flags.init = true
+        fnReg.body |> force_at(func.at)
+        return AddGenerated(compiling_module(), fnReg, errors)
     }
 }
 

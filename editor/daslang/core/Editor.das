@@ -18,6 +18,7 @@ require tryengine/ecs/Ecs
 require tryengine/ecs/EcsMacros
 require tryengine/core/Log
 require tryengine/world/Terrain
+require tryengine/world/TerrainPhysics
 require tryengine/render/Model
 require tryengine/world/Scene
 require tryengine/core/Profiling

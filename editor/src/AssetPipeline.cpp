@@ -256,7 +256,7 @@ uint64_t AssetPipeline::RegisterCreatedAsset(eastl::string_view path) {
 }
 
 uint64_t AssetPipeline::CreateHeightmapAsset(eastl::string_view path, uint32_t width, uint32_t height,
-                                             AsyncFileManager& file_manager) {
+                                             AsyncFileManager& file_manager, const float* heights) {
     if (path.empty() || width == 0 || height == 0 || width > 4096 || height > 4096) {
         LogError(LogCategory::Importer, "heightmap size is invalid: {}x{}", width, height);
         return 0;
@@ -308,12 +308,16 @@ uint64_t AssetPipeline::CreateHeightmapAsset(eastl::string_view path, uint32_t w
         return 0;
     }
 
-    // Ровная середина диапазона: до первого сохранения кисть может и поднимать, и опускать.
-    // 16-битный отсчёт хранится big-endian — именно так его кодирует lodepng.
+    // Heightmap — 16-битный big-endian, именно так его кодирует lodepng. Сгенерированная карта
+    // отдаёт нормированные высоты, а ровная создаётся из середины диапазона: до первого
+    // сохранения кисть может и поднимать, и опускать.
     eastl::vector<uint8_t> image(static_cast<size_t>(width) * height * 2);
-    for (size_t i = 0; i < image.size(); i += 2) {
-        image[i] = 0x80u;
-        image[i + 1] = 0x00u;
+    for (size_t pixel = 0; pixel < static_cast<size_t>(width) * height; ++pixel) {
+        const float value = heights != nullptr ? heights[pixel] : 0.5f;
+        const float clamped = value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value);
+        const uint16_t sample = static_cast<uint16_t>(clamped * 65535.0f + 0.5f);
+        image[pixel * 2] = static_cast<uint8_t>(sample >> 8u);
+        image[pixel * 2 + 1] = static_cast<uint8_t>(sample & 0xffu);
     }
     unsigned char* encoded = nullptr;
     size_t encoded_size = 0;

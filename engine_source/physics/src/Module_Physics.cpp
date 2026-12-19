@@ -3,6 +3,7 @@
 #include <daScript/daScript.h>
 #include <daScript/simulate/aot.h>
 
+#include "engine/core/Log.hpp"
 #include "engine/core/TryengineContext.hpp"
 #include "engine/physics/PhysicsWorld.hpp"
 
@@ -11,6 +12,7 @@ namespace {
 using tryengine::physics::BodyDesc;
 using tryengine::physics::CharacterDesc;
 using tryengine::physics::ContactEvent;
+using tryengine::physics::HeightFieldDesc;
 using tryengine::physics::MotionType;
 using tryengine::physics::PhysicsWorld;
 using tryengine::physics::RaycastHit;
@@ -66,6 +68,26 @@ uint64_t PhysicsCreateBody(int32_t shape, int32_t motion, das::float3 position, 
     return World(ctx).CreateBody(desc);
 }
 
+uint64_t PhysicsCreateHeightField(uint32_t sample_count, const das::TArray<float>& heights, das::float3 position,
+                                  das::float2 size, float height_scale, float height_offset, float friction,
+                                  float restitution, uint64_t entity, bool sensor, das::Context* ctx) {
+    if (heights.data == nullptr || heights.size != sample_count * sample_count) {
+        LogError(LogCategory::Physics, "PhysicsCreateHeightField: {} samples do not match {} x {}", heights.size,
+                 sample_count, sample_count);
+        return 0ul;
+    }
+    HeightFieldDesc desc;
+    desc.position = position;
+    desc.size = size;
+    desc.height_scale = height_scale;
+    desc.height_offset = height_offset;
+    desc.friction = friction;
+    desc.restitution = restitution;
+    desc.entity = entity;
+    desc.sensor = sensor;
+    return World(ctx).CreateHeightField(reinterpret_cast<const float*>(heights.data), sample_count, desc);
+}
+
 void PhysicsDestroyBody(uint64_t handle, das::Context* ctx) {
     World(ctx).DestroyBody(handle);
 }
@@ -106,6 +128,10 @@ uint64_t PhysicsBodyEntity(uint64_t handle, das::Context* ctx) {
 
 int32_t PhysicsBodyMotion(uint64_t handle, das::Context* ctx) {
     return static_cast<int32_t>(World(ctx).BodyMotion(handle));
+}
+
+bool PhysicsBodyIsHeightField(uint64_t handle, das::Context* ctx) {
+    return World(ctx).BodyIsHeightField(handle);
 }
 
 das::float3 PhysicsGetBodyPosition(uint64_t handle, das::Context* ctx) {
@@ -333,6 +359,8 @@ public:
 
         das::addExtern<DAS_BIND_FUN(PhysicsCreateBody)>(*this, lib, "PhysicsCreateBody", das::SideEffects::accessGlobal,
                                                         "PhysicsCreateBody");
+        das::addExtern<DAS_BIND_FUN(PhysicsCreateHeightField)>(
+            *this, lib, "PhysicsCreateHeightField", das::SideEffects::accessGlobal, "PhysicsCreateHeightField");
         das::addExtern<DAS_BIND_FUN(PhysicsDestroyBody)>(*this, lib, "PhysicsDestroyBody",
                                                          das::SideEffects::accessGlobal, "PhysicsDestroyBody");
         das::addExtern<DAS_BIND_FUN(PhysicsClear)>(*this, lib, "PhysicsClear", das::SideEffects::accessGlobal,
@@ -353,6 +381,8 @@ public:
                                                         "PhysicsBodyEntity");
         das::addExtern<DAS_BIND_FUN(PhysicsBodyMotion)>(*this, lib, "PhysicsBodyMotion", das::SideEffects::accessGlobal,
                                                         "PhysicsBodyMotion");
+        das::addExtern<DAS_BIND_FUN(PhysicsBodyIsHeightField)>(
+            *this, lib, "PhysicsBodyIsHeightField", das::SideEffects::accessGlobal, "PhysicsBodyIsHeightField");
         das::addExtern<DAS_BIND_FUN(PhysicsGetBodyPosition)>(*this, lib, "PhysicsGetBodyPosition",
                                                              das::SideEffects::accessGlobal, "PhysicsGetBodyPosition");
         das::addExtern<DAS_BIND_FUN(PhysicsGetBodyRotation)>(*this, lib, "PhysicsGetBodyRotation",

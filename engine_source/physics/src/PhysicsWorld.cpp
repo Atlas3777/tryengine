@@ -26,6 +26,7 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/PlaneShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
@@ -236,6 +237,9 @@ JPH::Ref<JPH::Shape> MakeShape(const BodyDesc& desc) {
             const float extent = std::max(10.0f, std::abs(desc.half_extents.x));
             return new JPH::PlaneShape(JPH::Plane(JPH::Vec3(0.0f, 0.0f, 1.0f), 0.0f), nullptr, extent);
         }
+        case ShapeType::HeightField:
+            // The heightfield shape is built from its sample grid by CreateHeightField.
+            return nullptr;
     }
     return nullptr;
 }
@@ -462,6 +466,8 @@ struct PhysicsWorld::Impl {
         return characters.get(tryengine::core::SlotMap<CharacterRecord>::Key(handle));
     }
 
+    uint64_t CreateBodyRecord(const BodyDesc& desc, JPH::Ref<JPH::Shape> shape);
+
     PhysicsWorldConfig config;
     BPLayerInterfaceImpl bp_layer;
     ObjectVsBroadPhaseLayerFilterImpl object_vs_bp;
@@ -476,7 +482,7 @@ struct PhysicsWorld::Impl {
     eastl::vector<PendingForce> pending_forces;
     mutable std::mutex contacts_mutex;
     eastl::vector<ContactEvent> contacts;
-    bool debug_draw = true;
+    bool debug_draw = false;
 };
 
 void PhysicsWorld::Impl::OnContactAdded(const JPH::Body& body1, const JPH::Body& body2,
@@ -603,9 +609,15 @@ uint64_t PhysicsWorld::CreateBody(const BodyDesc& desc) {
         LogError(LogCategory::Physics, "PhysicsWorld: unsupported shape {}", static_cast<int>(desc.shape));
         return 0;
     }
+    return impl_->CreateBodyRecord(desc, shape);
+}
 
-    const auto key = impl_->bodies.emplace();
-    auto* record = impl_->bodies.get(key);
+uint64_t PhysicsWorld::Impl::CreateBodyRecord(const BodyDesc& desc, JPH::Ref<JPH::Shape> shape) {
+    if (!system || shape == nullptr)
+        return 0;
+
+    const auto key = bodies.emplace();
+    auto* record = bodies.get(key);
     TRY_ASSERT(record, "PhysicsWorld: SlotMap returned no record for a fresh key");
     record->handle = key;
     record->entity = desc.entity;
@@ -616,8 +628,9 @@ uint64_t PhysicsWorld::CreateBody(const BodyDesc& desc) {
     record->half_height = desc.half_height;
     record->sensor = desc.sensor;
 
-    // Плоскость в Jolt обязана быть статической.
-    const MotionType motion = desc.shape == ShapeType::Plane ? MotionType::Static : desc.motion;
+    // Плоскость и heightfield в Jolt обязаны быть статическими.
+    const bool must_be_static = desc.shape == ShapeType::Plane || desc.shape == ShapeType::HeightField;
+    const MotionType motion = must_be_static ? MotionType::Static : desc.motion;
     record->motion = motion;
 
     const float mass = std::max(kMinShapeSize, std::abs(desc.mass));
@@ -630,9 +643,8 @@ uint64_t PhysicsWorld::CreateBody(const BodyDesc& desc) {
     settings.mLinearVelocity = ToVec3(desc.linear_velocity);
     settings.mAngularVelocity = ToVec3(desc.angular_velocity);
     settings.mIsSensor = desc.sensor;
-    // A plane is always static and its shape has no finite mass properties, so Jolt must not
-    // be asked to compute them. Every other body stays switchable at runtime.
-    settings.mAllowDynamicOrKinematic = desc.shape != ShapeType::Plane;
+    // Fixed shapes have no mass properties, so Jolt must not be asked to compute them.
+    settings.mAllowDynamicOrKinematic = !must_be_static;
     settings.mCollideKinematicVsNonDynamic = true;
     settings.mAllowSleeping = true;
     if (motion == MotionType::Dynamic) {
@@ -640,19 +652,64 @@ uint64_t PhysicsWorld::CreateBody(const BodyDesc& desc) {
         settings.mMassPropertiesOverride.mMass = mass;
     }
 
-    JPH::BodyInterface& body_interface = impl_->system->GetBodyInterface();
+    JPH::BodyInterface& body_interface = system->GetBodyInterface();
     const JPH::BodyID body_id = body_interface.CreateAndAddBody(settings, JPH::EActivation::Activate);
     if (body_id.IsInvalid()) {
-        impl_->bodies.erase(key);
-        LogError(LogCategory::Physics, "PhysicsWorld: Jolt refused to create a body (limit {})",
-                 impl_->config.max_bodies);
+        bodies.erase(key);
+        LogError(LogCategory::Physics, "PhysicsWorld: Jolt refused to create a body (limit {})", config.max_bodies);
         return 0;
     }
 
-    record = impl_->bodies.get(key);
+    record = bodies.get(key);
     record->body_id = body_id;
 
     return record->handle;
+}
+
+uint64_t PhysicsWorld::CreateHeightField(const float* samples, uint32_t sample_count, const HeightFieldDesc& desc) {
+    if (!impl_ || !impl_->system || samples == nullptr || sample_count < 4u)
+        return 0;
+    if (!(desc.size.x > 0.0f) || !(desc.size.y > 0.0f))
+        return 0;
+
+    const uint32_t count = sample_count;
+    JPH::HeightFieldShapeSettings settings;
+    settings.mSampleCount = count;
+    settings.mBitsPerSample = 16;
+    settings.mHeightSamples.resize(static_cast<size_t>(count) * count);
+    // The heightfield uses Y as up and its own grid in X/Z. The engine is Z-up, so the shape is
+    // wrapped in the same X rotation as the capsules. With that rotation local +Z maps to world
+    // -Y; rows are reversed here so row 0 of the input still sits at the minimum world Y.
+    for (uint32_t y = 0; y < count; ++y) {
+        for (uint32_t x = 0; x < count; ++x) {
+            settings.mHeightSamples[static_cast<size_t>(count - 1u - y) * count + x] =
+                samples[static_cast<size_t>(y) * count + x];
+        }
+    }
+    const float spacing_x = desc.size.x / static_cast<float>(count - 1u);
+    const float spacing_y = desc.size.y / static_cast<float>(count - 1u);
+    settings.mOffset = JPH::Vec3(-desc.size.x * 0.5f, desc.height_offset, -desc.size.y * 0.5f);
+    settings.mScale = JPH::Vec3(spacing_x, desc.height_scale, spacing_y);
+
+    JPH::ShapeSettings::ShapeResult shape_result = settings.Create();
+    if (shape_result.HasError()) {
+        LogError(LogCategory::Physics, "PhysicsWorld: heightfield shape '{}'", shape_result.GetError().c_str());
+        return 0;
+    }
+
+    const JPH::Quat y_to_z = JPH::Quat::sRotation(JPH::Vec3::sAxisX(), 0.5f * kPi);
+    JPH::Ref<JPH::Shape> shape = new JPH::RotatedTranslatedShape(JPH::Vec3::sZero(), y_to_z, shape_result.Get());
+
+    BodyDesc body;
+    body.shape = ShapeType::HeightField;
+    body.motion = MotionType::Static;
+    body.position = desc.position;
+    body.rotation = das::float4(0.0f, 0.0f, 0.0f, 1.0f);
+    body.friction = desc.friction;
+    body.restitution = desc.restitution;
+    body.entity = desc.entity;
+    body.sensor = desc.sensor;
+    return impl_->CreateBodyRecord(body, shape);
 }
 
 bool PhysicsWorld::DestroyBody(uint64_t handle) {
@@ -757,6 +814,11 @@ uint64_t PhysicsWorld::BodyEntity(uint64_t handle) const {
 MotionType PhysicsWorld::BodyMotion(uint64_t handle) const {
     const auto* record = impl_ ? impl_->Find(handle) : nullptr;
     return record ? record->motion : MotionType::Static;
+}
+
+bool PhysicsWorld::BodyIsHeightField(uint64_t handle) const {
+    const auto* record = impl_ ? impl_->Find(handle) : nullptr;
+    return record != nullptr && record->shape == ShapeType::HeightField;
 }
 
 bool PhysicsWorld::GetBodyPosition(uint64_t handle, das::float3& out) const {
@@ -1184,6 +1246,9 @@ void PhysicsWorld::AppendDebugLines(eastl::vector<PhysicsDebugLine>& out) const 
                 break;
             case ShapeType::Plane:
                 DrawPlane(out, position, rotation, std::max(10.0f, std::abs(record.half_extents.x)), color);
+                break;
+            case ShapeType::HeightField:
+                // Terrain is never drawn as a collider wire grid; the surface itself is visible.
                 break;
         }
     }

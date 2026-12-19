@@ -566,7 +566,11 @@ float CloudFbm3(float3 p, int octaves)
 //! Density of one layer at one world point. The height profile gives the slab a soft base and
 //! top, the low-frequency fbm opens gaps at the coverage knob, and the high octaves supply the
 //! eroded edges that make a cloud read as vapour instead of a painted blob.
-float CloudLayerDensity(SkySettings s, float3 p, CloudLayer l, int layer)
+//!
+//! The octave counts are explicit because the sun-shadow sample does not need the same quality
+//! as the primary sample: it only scales the transmitted sunlight, so a few octaves and no
+//! erosion layer are enough and the march spends its budget on the shape the eye sees.
+float CloudLayerDensity(SkySettings s, float3 p, CloudLayer l, int layer, int shapeOctaves, int detailOctaves)
 {
     float h = saturate((p.z - l.base) / (l.top - l.base));
     float profile;
@@ -590,14 +594,18 @@ float CloudLayerDensity(SkySettings s, float3 p, CloudLayer l, int layer)
     }
     q += float3(float(layer) * 19.7, float(layer) * 7.3, float(layer) * 3.1);
 
-    float shape = CloudFbm3(q, l.octaves) * 0.5 + 0.5;
+    float shape = CloudFbm3(q, shapeOctaves) * 0.5 + 0.5;
     float threshold = lerp(l.thresholdLow, l.thresholdHigh, l.cover);
     float density = smoothstep(threshold, threshold + l.thresholdWidth, shape);
 
     // The erosion only removes body; the edge already carries the fine octaves, and this
-    // detail term is the torn greyness inside a thick cloud.
-    float detail = CloudFbm3(q * l.detailScale + float3(7.0, 3.0, 1.5), 2) * 0.5 + 0.5;
-    density *= lerp(l.detailErosion, 1.0, smoothstep(0.30, 0.64, detail));
+    // detail term is the torn greyness inside a thick cloud. The shadow sample skips it: the
+    // bulk density it needs is already in `shape`.
+    if (detailOctaves > 0)
+    {
+        float detail = CloudFbm3(q * l.detailScale + float3(7.0, 3.0, 1.5), detailOctaves) * 0.5 + 0.5;
+        density *= lerp(l.detailErosion, 1.0, smoothstep(0.30, 0.64, detail));
+    }
     return saturate(density * profile);
 }
 
@@ -668,7 +676,7 @@ SkyCloudSample SkyCloudSlab(SkySettings s, float3 origin, float3 direction, floa
     {
         float t = t0 + dt * (float(i) + stepSeed);
         float3 p = origin + direction * t;
-        float density = CloudLayerDensity(s, p, l, layer);
+        float density = CloudLayerDensity(s, p, l, layer, l.octaves, 2);
         if (density <= 0.0001)
             continue;
 
@@ -682,7 +690,7 @@ SkyCloudSample SkyCloudSlab(SkySettings s, float3 origin, float3 direction, floa
         if (l.selfShadow > 0.0)
         {
             float3 sunPoint = p + toLight * l.selfShadow;
-            float shadowDensity = CloudLayerDensity(s, sunPoint, l, layer);
+            float shadowDensity = CloudLayerDensity(s, sunPoint, l, layer, min(l.octaves, 3), 0);
             sunTransmittance = exp(-shadowDensity * 2.8);
         }
 
@@ -726,9 +734,11 @@ public SkyCloudSample SkyCloudVolume(SkySettings s, float3 origin, float3 direct
     if (saturate(s.clouds + s.overcast * 0.35) <= 0.001)
         return result;
 
-    int lowSteps = max(6, steps * 20 / 28);
-    int middleSteps = max(4, steps * 8 / 28);
-    int highSteps = max(3, steps * 5 / 28);
+    // The three decks share one total budget (20:8:5); the high and middle decks take their
+    // fixed cuts first and the low deck, which covers most of the visible sky, gets the rest.
+    int highSteps = max(3, steps * 5 / 33);
+    int middleSteps = max(4, steps * 8 / 33);
+    int lowSteps = max(6, steps - middleSteps - highSteps);
     CloudLayer low = CloudLayerAt(s, 0);
     CloudLayer middle = CloudLayerAt(s, 1);
     CloudLayer high = CloudLayerAt(s, 2);

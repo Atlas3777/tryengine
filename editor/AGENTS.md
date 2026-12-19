@@ -226,6 +226,10 @@
   текста, а кнопка — высота виджета, и кнопка торчит выше компонента. Удаление откладывается
   до конца обхода каталога: `commit()` меняет архетип, и нельзя продолжать читать старый
   `arch_idx`.
+- Кнопки в самом компоненте объявляются функцией с `[ComponentButton(component = "Type",
+  text = "Label")]` (`engine_source/daslang/ecs/EcsMacros.das`): она регистрирует действие в
+  `g_ecs_component_buttons`, а `Inspector` рисует его после generic-полей компонента. Так
+  `TerrainPhysics` добавляет кнопку **Generate physics** на `Terrain`.
 
 ## Undo/redo, удаление и копирование сущностей
 
@@ -1050,12 +1054,19 @@
 
 ## Редакторский слой террейна
 
-- Рантайм (`tryengine/world/Terrain`, `Terrain.das`) знает только heightmap-ресурс, чанки и
-  LOD. Редакторские операции живут отдельным слоем: `editor/terrain/` (target
-  `editor_terrain`, native-модуль `TryTerrainEditor` в `modules/tryTerrainEditor/`), а
-  панель и вьюпорт-инструмент — `editor/daslang/panels/scene/TerrainTool.das`. Модуль
-  зарегистрирован только в `EditorScriptSetup`, система `TerrainEditing` — только в
-  `EditorApp`; `game_client` слой не линкует.
+- База (`tryengine/world/Terrain`, `Terrain.das`) знает только heightmap-ресурс, чанки, LOD и
+  голую поверхность: `TerrainMeshBuilder` строит её из карты высот, не меняя саму карту.
+  Дополнительные слои живут отдельными компонентами и регистрируют `TerrainLayer`; база
+  выбирает первый активный слой по его signature. Снег — отдельный компонент
+  `TerrainSnow` (`TerrainSnow.das`): `snow_wind_generated` + `snow_wind_seed` включают
+  кэшируемое самоорганизующееся поле барханов, `snow_visible` скрывает слой без потери
+  настроек depth/wind; вся генерация — в `SnowMeshBuilder.cpp`, геометрия чанка передаётся
+  через `TerrainVertexModifier`. Редакторские операции живут отдельным слоем:
+  `editor/terrain/` (target `editor_terrain`, native-модуль `TryTerrainEditor` в
+  `modules/tryTerrainEditor/`), а панель и вьюпорт-инструмент —
+  `editor/daslang/panels/scene/TerrainTool.das`. Модуль зарегистрирован только в
+  `EditorScriptSetup`, система `TerrainEditing` — только в `EditorApp`; `game_client` слой
+  не линкует.
 - Heightmap остаётся обычным ресурсом `Heightmap` (R16/R32): слой меняет `heights` на месте
   и поднимает `revision`, поэтому построитель чанков получает новый ключ процедурного меша.
   Кисть (`TerrainBrush`: Raise/Lower/Smooth/Flatten), запись штриха, 16-битный PNG и CPU
@@ -1069,5 +1080,21 @@
   `RequestReimport`; `TerrainEditMarkSaved` снимает dirty по смене
   `AssetReimportGeneration`. Не-`.png` исходник, ошибка записи или незапрошенный реимпорт
   оставляют dirty. Пока реимпорт идёт, кисть не принимает новые касания.
-- Проверки: `tools/tests/terrain_undo.das` (история и хук),
+- Кнопки снега в компоненте `TerrainSnow` (Generate/Regenerate/Remove wind, Hide/Show snow)
+  рисует `editor/daslang/panels/scene/TerrainSnowUI.das` после generic-полей Inspector;
+  состояние остаётся в `TerrainSnow`, поэтому сцена его сохраняет, а генератор поля живёт в
+  `SnowMeshBuilder.cpp`.
+- Физика террейна — отдельный компонент `TerrainPhysics` (`TerrainPhysics.das`), который
+  кнопка **Generate physics** добавляет на `Terrain`. Его sync-хук в `Physics::Step` строит
+  статический Jolt heightfield из heightmap, пересоздаёт его при смене поверхности/позы и
+  удаляет при снятии компонента. В `PhysicsWorld` это `CreateHeightField`; `heightfield` не
+  участвует в отладочной отрисовке коллайдеров.
+- Генератор мира — отдельное окно `editor/daslang/panels/scene/WorldGenerator.das`:
+  шаблоны Tall island/Old world/Continents, seed, разрешение, sea level, relief и roughness.
+  Алгоритм высот — чистый скрипт `editor/daslang/core/WorldGen.das`, а PNG пишет
+  `AssetAuthoring::CreateHeightmapFromHeights` (16-битный r16-ассет с обычным импортом).
+  Кнопка Create terrain создаёт голый Terrain с material=default.mat; снег не включается.
+- Проверки: `tools/tests/terrain_component.das` (база и отдельный снег),
+  `tools/tests/terrain_physics.das` (компонент и кнопка), `tools/tests/terrain_undo.das`
+  (история и хук), `tools/tests/worldgen.das` (детерминизм и доля суши),
   `tools/agent/terrain-edit-probe.sh` (кисть, запись штриха, PNG, raycast).

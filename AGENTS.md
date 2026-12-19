@@ -24,7 +24,7 @@ Linux; сборка — CMake + Ninja с GCC 15, `ccache` и `mold`.
 | `engine_source/platform` | окно SDL3, события, `InputService`, SDL-фильтры; биндинг `tryInput` (`src/Module_Input.cpp`) |
 | `engine_source/resources` | загрузка pak/артефактов, `ResourceManager`, `AsyncFileManager` (io_uring), загрузчики; биндинг `tryAsyncFile` (`src/Module_AsyncFileManager.cpp`) |
 | `engine_source/async` | корутины `Task<T>`, пул потоков и главный исполнитель, pollable-хендлы |
-| `engine_source/physics` | `PhysicsWorld` на Jolt Physics: тела, примитивные коллайдеры, рейкасты, контакты, debug-линии; биндинг `tryPhysics` (`src/Module_Physics.cpp`); ECS-компоненты `RigidBody`/`*Collider`, runtime-компонент `PhysicsBody` и синхронизация с ними — `engine_source/daslang/physics/Physics.das` |
+| `engine_source/physics` | `PhysicsWorld` на Jolt Physics: тела, примитивные коллайдеры, heightfield террейна, рейкасты, контакты, debug-линии (по умолчанию выключены); биндинг `tryPhysics` (`src/Module_Physics.cpp`); ECS-компоненты `RigidBody`/`*Collider`, runtime-компонент `PhysicsBody` и синхронизация с ними — `engine_source/daslang/physics/Physics.das` |
 | `engine_source/daslang` | исходники API движка для `.das` (`require tryengine/...`): `core/`, `ecs/`, `content/`, `world/`, `render/`, `physics/`, `ui/`, `inspect/` |
 | `editor/src`, `editor/include` | приложение редактора, панели ImGui, импортеры (glTF, Slang, текстуры), asset pipeline, `Module_TryEditor` |
 | `editor/daslang` | редакторские скрипты (`require tryeditor/...`): `EntryPoint.das` остаётся в корне, остальное — `core/` и `panels/{assets,build,scene,debug}/` |

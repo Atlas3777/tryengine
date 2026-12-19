@@ -42,6 +42,7 @@ require bench/BenchSpline
 require bench/BenchTerrain
 require bench/BenchWorld
 require tryengine/world/Terrain
+require tryengine/world/TerrainPhysics
 
 let private kGroundHalf : float = 60.0
 //! The pool: walls high enough to hold a first layer or two, so the pile spills over the rim
@@ -92,7 +93,11 @@ def private BuildScene() {
     if (g_config.terrain) {
         BenchTerrain::Build(float2(g_config.terrain_size, g_config.terrain_size), g_config.terrain_height_scale,
                             g_config.terrain_height_offset, g_config.terrain_chunk, uint(g_config.terrain_cells),
-                            uint(g_config.terrain_lods), g_config.terrain_near, g_config.terrain_skirt)
+                            uint(g_config.terrain_lods), g_config.terrain_near, g_config.terrain_skirt,
+                            g_config.terrain_snow_depth,
+                            float2(g_config.terrain_snow_wind_x, g_config.terrain_snow_wind_y),
+                            g_config.terrain_snow_strength, g_config.terrain_snow_generated,
+                            g_config.terrain_snow_seed)
     } else {
         BenchWorld::BuildGround(kGroundHalf)
         // The basin fills itself while the run goes; lights and the sun are knobs on top of it, so a

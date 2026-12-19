@@ -35,6 +35,7 @@ require tryeditor/panels/scene/Gizmo
 require tryeditor/panels/scene/ProBuilder
 require tryeditor/panels/scene/Primitives
 require tryeditor/panels/scene/TerrainTool
+require tryeditor/panels/scene/WorldGenerator
 require tryeditor/panels/scene/Shapes
 require tryengine/render/Procedural
 require tryResources
@@ -655,6 +656,7 @@ def DrawEditor() {
     SceneOverlay::DrawOverlayLines(game_aspect)
     DrawProBuilder()
     DrawTerrainTool()
+    DrawWorldGenerator()
     DrawSceneViewPort()
     UpdateProBuilderPlacement()
     UpdateTerrainTool()
