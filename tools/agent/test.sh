@@ -2,6 +2,7 @@
 # Headless behaviour suite for the engine's daslang layer.
 #
 #   tools/agent/test.sh                 # whole suite, one process per test
+#   tools/agent/test.sh --changed       # only tests whose sources changed
 #   tools/agent/test.sh prefab          # tests whose name matches the regex
 #   tools/agent/test.sh --list          # names and expected outcomes
 #   tools/agent/test.sh -j 1 -v         # serial, with each test's output
@@ -15,6 +16,11 @@
 #   panic          the program aborts with `panic(`
 #   exception      the program aborts with a script EXCEPTION
 #   compile-error  the compiler prints `error[` (a negative test of a declaration)
+#
+# --changed reads the cached dependency file of every test (written by the compiler with
+# -MD while the test runs) and keeps the tests whose dependency file mentions a changed
+# path. A test without a cache file runs once to create it. Changes that cannot appear in
+# a dependency file (C++, CMake, fixtures, this runner) select the whole suite.
 set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/env.sh"
 
@@ -25,6 +31,7 @@ TEST_TIMEOUT_DEFAULT=120
 usage() {
     cat >&2 <<'EOF'
 usage: test.sh [options] [name-regex ...]
+  -c, --changed        run only the tests affected by changed files
   -l, --list           list the selected tests and their expected outcome
   -j, --jobs N         run N tests at a time (default: $TRY_JOBS or nproc, at most 8)
   -t, --timeout SEC    per-test timeout (default: $TRY_TEST_TIMEOUT or 120)
@@ -35,12 +42,14 @@ EOF
 
 jobs=$JOBS
 timeout_s=${TRY_TEST_TIMEOUT:-$TEST_TIMEOUT_DEFAULT}
+changed=0
 list=0
 verbose=0
 filters=()
 
 while (( $# > 0 )); do
     case $1 in
+        -c|--changed) changed=1; shift ;;
         -l|--list) list=1; shift ;;
         -j|--jobs) jobs=${2:?--jobs needs a value}; shift 2 ;;
         --jobs=*) jobs=${1#*=}; shift ;;
@@ -91,6 +100,59 @@ done
 
 (( ${#files[@]} > 0 )) || die "no test matches '${filters[*]}'"
 
+if (( changed )); then
+    mapfile -t changed_paths < <(changed_files)
+    if (( ${#changed_paths[@]} == 0 )); then
+        log "==> no changed files; no tests to run"
+        exit 0
+    fi
+
+    full_reason=""
+    for path in "${changed_paths[@]}"; do
+        if path_matches_any "$path" "${TEST_FULL_TRIGGERS[@]}"; then
+            full_reason=$path
+            break
+        fi
+    done
+
+    if [[ -n $full_reason ]]; then
+        log "==> changed-file selection: full suite (changed $full_reason)"
+    else
+        ensure_tmp
+        changed_abs_file="$TEST_TMP/changed.abs"
+        : > "$changed_abs_file"
+        for path in "${changed_paths[@]}"; do
+            abs_path "$path" >> "$changed_abs_file"
+        done
+
+        selected_files=()
+        selected_names=()
+        selected_expects=()
+        for i in "${!names[@]}"; do
+            name=${names[$i]}
+            dep="$TEST_DEPS_DIR/$name.d"
+            if [[ -f $dep ]] && ! awk -v cf="$changed_abs_file" '
+                BEGIN { while ((getline p < cf) > 0) changed[p] = 1 }
+                { gsub(/\\/, " "); for (j = 1; j <= NF; j++) if ($j in changed) hit = 1 }
+                END { exit(hit ? 0 : 1) }
+            ' "$dep"; then
+                continue
+            fi
+            selected_files+=("${files[$i]}")
+            selected_names+=("$name")
+            selected_expects+=("${expects[$i]}")
+        done
+        files=("${selected_files[@]}")
+        names=("${selected_names[@]}")
+        expects=("${selected_expects[@]}")
+    fi
+
+    if (( ${#files[@]} == 0 )); then
+        log "==> no tests affected by changed files"
+        exit 0
+    fi
+fi
+
 if (( list )); then
     for i in "${!names[@]}"; do
         printf '%-36s %s\n' "${names[$i]}" "${expects[$i]}"
@@ -99,18 +161,21 @@ if (( list )); then
 fi
 
 rm -rf "$TEST_TMP"
-mkdir -p "$TEST_TMP"
+mkdir -p "$TEST_TMP" "$TEST_DEPS_DIR"
 
-# One test in its own process: the engine's daslang modules keep state (DECS, AssetCache,
-# Time), so isolation is the point, not an optimisation.
+log "==> tests: ${#files[@]} file(s), jobs $jobs, timeout ${timeout_s}s"
+
+# One test in its own process: the engine's daslang modules keep state (ECS, Time,
+# AssetCache), so isolation is the point, not an optimisation.
 run_one() {
     local name=$1 file=$2 expect=$3
     local log="$TEST_TMP/$name.log"
+    local dep="$TEST_TMP/$name.d"
     local -a cmd=("$DASLANG")
     if [[ $expect == compile-error ]]; then
         cmd+=(-dry-run)
     fi
-    cmd+=("${DAS_GATE[@]}" "$file")
+    cmd+=("${DAS_GATE[@]}" -MD -MF "$dep" "$file")
 
     local start=$SECONDS
     local code=0
@@ -140,14 +205,18 @@ run_one() {
             ;;
     esac
 
+    if [[ -s $dep ]]; then
+        mv -f "$dep" "$TEST_DEPS_DIR/$name.d"
+    else
+        rm -f "$TEST_DEPS_DIR/$name.d"
+    fi
+
     printf '%s %s %s\n' "$verdict" "$((SECONDS - start))" "$code" >"$TEST_TMP/$name.status"
     if (( verbose )); then
         sed 's/^/    /' "$log"
     fi
     return 0
 }
-
-log "==> tests: ${#files[@]} file(s), jobs $jobs, timeout ${timeout_s}s"
 
 running=0
 for i in "${!files[@]}"; do

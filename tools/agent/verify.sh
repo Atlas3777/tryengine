@@ -50,15 +50,9 @@ for f in "${changed[@]}"; do
     case $f in
         *.das) das+=("$f") ;;
     esac
-    case $f in
-        engine_source/*|editor/*|CMakeLists.txt|*/CMakeLists.txt) need_editor=1 ;;
-    esac
-    case $f in
-        game_client/*) need_game=1 ;;
-    esac
-    case $f in
-        */Module_*.cpp|*ScriptSetup*.hpp|*ScriptSetup*.cpp) need_modules=1 ;;
-    esac
+    path_matches_any "$f" "${VERIFY_EDITOR_PATHS[@]}" && need_editor=1
+    path_matches_any "$f" "${VERIFY_GAME_PATHS[@]}" && need_game=1
+    path_matches_any "$f" "${VERIFY_MODULE_PATHS[@]}" && need_modules=1
 done
 
 overall=0
@@ -147,10 +141,11 @@ if (( ${#das[@]} > 0 )); then
 fi
 
 # --- 5. daslang behaviour suite -----------------------------------------------------------
-# Every test is a standalone program; the suite isolates the global state (DECS, Time,
+# Every test is a standalone program; the suite isolates the global state (ECS, Time,
 # AssetCache) that makes in-process tests order-dependent. It needs the native binding
-# modules built, like the daslang gate above.
-if "$AGENT_DIR/test.sh"; then
+# modules built, like the daslang gate above. --changed uses the cached dependency files:
+# only tests whose sources changed run, while C++/fixture/runner changes select all tests.
+if "$AGENT_DIR/test.sh" --changed; then
     record "tests" OK
 else
     record "tests" FAIL

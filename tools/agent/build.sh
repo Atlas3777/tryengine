@@ -17,10 +17,7 @@ usage: build.sh <target> [--release|--debug]
        build.sh modules
        build.sh all [--release]
 
-targets: editor, game_client, engine_core, engine_graphics, engine_platform,
-         engine_resources, engine_async, engine_physics, editor_core, das_modules,
-         tryRenderer_shared, tryResources_shared, tryInput_shared,
-         tryAsyncFile_shared, tryeditor_shared, tryPhysics_shared
+targets: editor, game_client, das_modules, any CMake target; modules = das_modules
 EOF
 }
 

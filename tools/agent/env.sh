@@ -1,30 +1,9 @@
 #!/usr/bin/env bash
-# Shared environment for the tools in this directory. Source it, do not execute it.
+# Shared behavior for the tools in this directory. Source it, do not execute it.
 #   source "$(dirname "$0")/env.sh"
 set -euo pipefail
 
-AGENT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd -- "$AGENT_DIR/../.." && pwd)"
-
-DEBUG_DIR="${TRY_DEBUG_DIR:-$ROOT/build-debug}"
-RELEASE_DIR="${TRY_RELEASE_DIR:-$ROOT/build-release}"
-default_jobs="$(nproc 2>/dev/null || echo 4)"
-(( default_jobs > 8 )) && default_jobs=8
-JOBS="${TRY_JOBS:-$default_jobs}"
-
-# The agent sandbox may not write outside the workspace, while CLion's ccache lives in
-# ~/.cache/ccache. Point ccache at a workspace-local directory so builds work under the
-# sandbox; the human's CLion keeps using its own cache.
-export CCACHE_DIR="${TRY_CCACHE_DIR:-$ROOT/.cache/ccache}"
-export CCACHE_MAXSIZE="${TRY_CCACHE_MAXSIZE:-2G}"
-
-DASLANG="${TRY_DASLANG:-/opt/daslang/bin/daslang}"
-DASFMT="${TRY_DASFMT:-/opt/daslang/bin/das-fmt.exe}"
-DASLLVM="${TRY_DASLLVM:-/opt/daslang/modules/dasLLVM}"
-DAS_PROJECT="$ROOT/project.das_project"
-DAS_TIMEOUT="${TRY_DAS_TIMEOUT:-300}"
-
-TMP_DIR="$ROOT/tools/agent/.tmp"
+source "$(dirname -- "${BASH_SOURCE[0]}")/config.sh"
 
 if [[ -t 1 ]]; then
     C_RED=$'\e[31m' C_GREEN=$'\e[32m' C_YELLOW=$'\e[33m' C_DIM=$'\e[2m' C_RESET=$'\e[0m'
@@ -38,15 +17,20 @@ die() { printf '%serror:%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
 need_file() { [[ -e "$1" ]] || die "missing: $1"; }
 need_tool() { command -v "$1" >/dev/null 2>&1 || die "missing tool: $1"; }
 
-# Human-readable relative path for messages.
+# Human-readable path relative to the repository root.
 rel() {
     local p=$1
     printf '%s\n' "${p#"$ROOT"/}"
 }
 
-# Merge base with main when it exists; HEAD otherwise. On main this is HEAD, so the
-# diff shows uncommitted work only.
+# Merge base with main when it exists; HEAD otherwise. On main this is HEAD, so the diff
+# shows uncommitted work only.
 base_ref() {
+    if [[ -n "${TRY_BASE_REF:-}" ]]; then
+        git -C "$ROOT" rev-parse --verify --quiet "${TRY_BASE_REF}^{commit}" ||
+            die "TRY_BASE_REF is not a commit: $TRY_BASE_REF"
+        return
+    fi
     if git -C "$ROOT" rev-parse --verify --quiet main >/dev/null 2>&1; then
         git -C "$ROOT" merge-base HEAD main 2>/dev/null || git -C "$ROOT" rev-parse HEAD
     else
@@ -72,11 +56,9 @@ abs_path() {
     esac
 }
 
-# daslang gate flags shared by every .das check.
-# -project resolves the module paths, -load_module registers the native binding modules
-# and the LLVM emitter that daslib/just_in_time needs at simulate time. Each native module
-# lives in its own folder modules/<name>/ with a .das_module descriptor.
-DAS_MODULES=(tryRenderer tryResources tryInput tryAsyncFile tryeditor tryPhysics tryUi tryLog tryTerrainEditor)
+# daslang gate flags shared by every .das check: project resolution, the native binding
+# modules from DAS_MODULES, the LLVM emitter for just_in_time and the live host that the
+# generated @live hooks call.
 DAS_GATE=(-project "$DAS_PROJECT")
 for _das_module in "${DAS_MODULES[@]}"; do
     DAS_GATE+=(-load_module "$ROOT/modules/$_das_module")
@@ -84,6 +66,16 @@ done
 DAS_GATE+=(-load_module "$DASLLVM")
 DAS_GATE+=(-load_module "$(dirname "$DASLANG")/../modules/dasLiveHost")
 unset _das_module
+
+# True when $1 matches at least one path pattern from the remaining arguments.
+path_matches_any() {
+    local path=$1 pattern
+    shift
+    for pattern in "$@"; do
+        case $path in $pattern) return 0 ;; esac
+    done
+    return 1
+}
 
 ensure_tmp() { mkdir -p "$TMP_DIR"; }
 
