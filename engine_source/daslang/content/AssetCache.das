@@ -29,7 +29,7 @@ require tryengine/core/Log
 
 //! State of one cached asset. `Loading` means the text is being read or the value is being
 //! compiled; `Ready` means the kind's table has the value; `Failed` is terminal until a new
-//! `Request` (or `Refresh`) retries it.
+//! `Request` retries it.
 enum public AssetState {
     Loading
     Ready
@@ -77,12 +77,6 @@ def public Request(kind : string; id : uint64) : bool {
     meta.handle = handle
     g_meta[id] <- meta
     return true
-}
-
-//! Drops a cached record and starts a fresh read (editor save paths).
-def public Refresh(var values : table<uint64; auto(TT)?>; kind : string; id : uint64) : bool {
-    Invalidate(values, id)
-    return Request(kind, id)
 }
 
 //! Takes the text of a record that finished reading. `Loading` means "not yet", `Failed`
@@ -148,12 +142,7 @@ def public AdvanceText(var values : table<uint64; auto(TT)?>; id : uint64;
         return AssetState.Failed
     }
 
-    clone(g_meta[id].deps.prefabs, deps.prefabs)
-    clone(g_meta[id].deps.meshes, deps.meshes)
-    clone(g_meta[id].deps.materials, deps.materials)
-    clone(g_meta[id].deps.textures, deps.textures)
-    clone(g_meta[id].deps.fonts, deps.fonts)
-    clone(g_meta[id].deps.heightmaps, deps.heightmaps)
+    g_meta[id].deps <- deps
 
     values[id] <- value
     g_meta[id].state = AssetState.Ready
@@ -163,16 +152,11 @@ def public AdvanceText(var values : table<uint64; auto(TT)?>; id : uint64;
 //! Stores a value that was just produced synchronously (editor save paths), so a following
 //! read sees it without a read. `value` is moved into the table.
 def public Store(var values : table<uint64; auto(TT)?>; kind : string; id : uint64; var value : TT?;
-                 deps : Content::Dependencies) {
+                 var deps : Content::Dependencies) {
     var meta : AssetMeta
     meta.kind = kind
     meta.state = value != null ? AssetState.Ready : AssetState.Failed
-    clone(meta.deps.prefabs, deps.prefabs)
-    clone(meta.deps.meshes, deps.meshes)
-    clone(meta.deps.materials, deps.materials)
-    clone(meta.deps.textures, deps.textures)
-    clone(meta.deps.fonts, deps.fonts)
-    clone(meta.deps.heightmaps, deps.heightmaps)
+    meta.deps <- deps
     g_meta[id] <- meta
     values[id] <- value
 }
@@ -194,8 +178,6 @@ def public Dependencies(id : uint64) : Content::Dependencies {
         clone(deps.prefabs, g_meta[id].deps.prefabs)
         clone(deps.meshes, g_meta[id].deps.meshes)
         clone(deps.materials, g_meta[id].deps.materials)
-        clone(deps.textures, g_meta[id].deps.textures)
-        clone(deps.fonts, g_meta[id].deps.fonts)
         clone(deps.heightmaps, g_meta[id].deps.heightmaps)
     }
     return <- deps

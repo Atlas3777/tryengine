@@ -44,7 +44,8 @@ def private FakeCompile(id : uint64; var text : string; var deps : Content::Depe
 def main() : int {
     var values : table<uint64; ProbeValue?>
     var stored : ProbeValue? = new ProbeValue(value = 7)
-    AssetCache::Store(values, "probe", 42ul, stored, default<Content::Dependencies>)
+    var deps : Content::Dependencies
+    AssetCache::Store(values, "probe", 42ul, stored, deps)
     Check(AssetCache::State(42ul) == AssetCache::AssetState.Ready, "a stored value is Ready")
     Check(AssetCache::Has(42ul), "a stored value has a record")
 

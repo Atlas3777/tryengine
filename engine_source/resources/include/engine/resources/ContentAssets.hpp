@@ -15,8 +15,6 @@ struct ContentDependencies {
     eastl::vector<uint64_t> prefabs;
     eastl::vector<uint64_t> meshes;
     eastl::vector<uint64_t> materials;
-    eastl::vector<uint64_t> textures;
-    eastl::vector<uint64_t> fonts;
     //! Карты высот (текстурные артефакты, импортированные как r16/r32). Загрузчик
     //! поднимает CPU-поле для террейна, сборка кладёт его в пак как текстуру.
     eastl::vector<uint64_t> heightmaps;

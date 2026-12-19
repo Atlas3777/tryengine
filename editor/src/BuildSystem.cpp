@@ -549,8 +549,6 @@ Task<void> BuildSystem::Build(const char* build_directory) {
                 AddNeed(plan, material, ResKind::Material);
                 material_ids.insert(material);
             }
-            for (const uint64_t texture : deps.textures)
-                AddNeed(plan, texture, ResKind::Texture);
             for (const uint64_t heightmap : deps.heightmaps)
                 AddNeed(plan, heightmap, ResKind::Texture);
             for (const uint64_t clips : deps.clips)

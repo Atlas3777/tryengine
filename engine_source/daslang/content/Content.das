@@ -59,69 +59,14 @@ def public Stem(path : string) : string {
     return name
 }
 
-//! Canonical path of a registered document, or "" when the storage layer does not know it.
-def public Find(kind : DocumentKind; path : string) : string {
-    let resolved = ResolvePath(kind, path)
-    if (empty(resolved) || !Assets::Exists(resolved)) {
-        return ""
-    }
-    return resolved
-}
-
-//! Human name of a kind, used in diagnostics and in a loading screen.
-def public KindName(kind : DocumentKind) : string {
-    if (kind == DocumentKind.Scene) {
-        return "scene"
-    }
-    return "prefab"
-}
-
 // Resource ids one content document needs before it can be shown: meshes and materials are
 // the heavy, asynchronous part of loading. Scenes and prefabs fill this from
 // `EcsIO::EcsTemplateDeps`, the same typed reader that builds the spawn plan.
 struct public Dependencies {
     //! Prefab documents a scene or prefab instantiates, addressed by uid. The loader queues
     //! them before it applies the plan; they are not resources held by the scene.
-    prefabs   : array<uint64>
-    meshes    : array<uint64>
-    materials : array<uint64>
-    textures  : array<uint64>
-    fonts     : array<uint64>
+    prefabs    : array<uint64>
+    meshes     : array<uint64>
+    materials  : array<uint64>
     heightmaps : array<uint64>
-}
-
-def public AddPrefabDependency(var deps : Dependencies; id : uint64) {
-    if (id != 0ul && !deps.prefabs.contains(id)) {
-        deps.prefabs |> push(id)
-    }
-}
-
-def public AddMeshDependency(var deps : Dependencies; id : uint64) {
-    if (id != 0ul && !deps.meshes.contains(id)) {
-        deps.meshes |> push(id)
-    }
-}
-
-def public AddMaterialDependency(var deps : Dependencies; id : uint64) {
-    if (id != 0ul && !deps.materials.contains(id)) {
-        deps.materials |> push(id)
-    }
-}
-
-def public AddTextureDependency(var deps : Dependencies; id : uint64) {
-    if (id != 0ul && !deps.textures.contains(id)) {
-        deps.textures |> push(id)
-    }
-}
-
-def public AddHeightmapDependency(var deps : Dependencies; id : uint64) {
-    if (id != 0ul && !deps.heightmaps.contains(id)) {
-        deps.heightmaps |> push(id)
-    }
-}
-
-def public AddFontDependency(var deps : Dependencies; id : uint64) {
-    if (id != 0ul && !deps.fonts.contains(id)) {
-        deps.fonts |> push(id)
-    }
 }

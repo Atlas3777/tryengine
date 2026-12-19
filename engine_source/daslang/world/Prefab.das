@@ -50,10 +50,10 @@ def public CompilePrefab(id : uint64; var text : string;
         LogError("prefab {id:d}: {error}")
         return null
     }
-    clone(deps.prefabs, tplDeps.prefabs)
-    clone(deps.meshes, tplDeps.meshes)
-    clone(deps.materials, tplDeps.materials)
-    clone(deps.heightmaps, tplDeps.heightmaps)
+    deps.prefabs <- tplDeps.prefabs
+    deps.meshes <- tplDeps.meshes
+    deps.materials <- tplDeps.materials
+    deps.heightmaps <- tplDeps.heightmaps
     return new Ecs::EcsTemplate(nodes <- tpl.nodes, relations <- tpl.relations)
 }
 

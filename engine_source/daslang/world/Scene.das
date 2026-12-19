@@ -111,10 +111,10 @@ def public CompileScene(id : uint64; var text : string; var deps : Content::Depe
         LogError("scene {id:d}: {error}")
         return null
     }
-    clone(deps.prefabs, tplDeps.prefabs)
-    clone(deps.meshes, tplDeps.meshes)
-    clone(deps.materials, tplDeps.materials)
-    clone(deps.heightmaps, tplDeps.heightmaps)
+    deps.prefabs <- tplDeps.prefabs
+    deps.meshes <- tplDeps.meshes
+    deps.materials <- tplDeps.materials
+    deps.heightmaps <- tplDeps.heightmaps
     return new Ecs::EcsTemplate(nodes <- tpl.nodes, relations <- tpl.relations)
 }
 
@@ -347,8 +347,8 @@ def private ApplyTemplateWithDeps(var compiled : Ecs::EcsTemplate?; var deps : C
 
     // The dependency set was collected while reading, so the active scene releases exactly
     // what it requested.
-    clone(active_scene.requireMeshs, deps.meshes)
-    clone(active_scene.requireMaterials, deps.materials)
+    active_scene.requireMeshs <- deps.meshes
+    active_scene.requireMaterials <- deps.materials
 
     // Reference-only: the loader already brought every id. A hold that fails means the
     // resource was not preloaded; the frame path never starts a read.
@@ -519,8 +519,8 @@ def public GetSceneHeader(path : string) : SceneHeader {
         return <- header
     }
 
-    let deps <- AssetCache::Dependencies(id)
-    clone(header.requireMeshs, deps.meshes)
-    clone(header.requireMaterials, deps.materials)
+    var deps <- AssetCache::Dependencies(id)
+    header.requireMeshs <- deps.meshes
+    header.requireMaterials <- deps.materials
     return <- header
 }
