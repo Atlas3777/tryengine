@@ -205,7 +205,7 @@ def from_CF(v : StructField const explicit?; ent : auto(EnumT); defV : EnumT = d
 [generic, template(ent), unused_argument(ent)]
 def from_CF(v : StructField const explicit?; ent : string; defV : string = "") {
     if (v == null || !(v.value is _string)) return defV
-    return v.value as _string
+    return clone_string(v.value as _string)
 }
 
 [generic, template(ent), unused_argument(ent)]
@@ -277,12 +277,9 @@ def CF(v : auto(VecT)) : StructField? {
     } static_elif (typeinfo stripped_typename(type<VecT>) == "uint4") {
         return new StructField(typeName = "u32x4", value <- ConfigValue(_uint4 = v))
     } else {
-        static_if (typeinfo vector_dim(type<VecT>) == 2) {
-            return CF({"x" => CF(v.x), "y" => CF(v.y)})
-        } static_elif (typeinfo vector_dim(type<VecT>) == 3) {
-            return CF({"x" => CF(v.x), "y" => CF(v.y), "z" => CF(v.z)})
-        } static_elif (typeinfo vector_dim(type<VecT>) == 4) {
-            return CF({"x" => CF(v.x), "y" => CF(v.y), "z" => CF(v.z), "w" => CF(v.w)})
+        static_if (typeinfo vector_dim(type<VecT>) <= 4) {
+            let laneNames = fixed_array("x", "y", "z", "w")
+            return CF({for (i in range(typeinfo vector_dim(type<VecT>))); laneNames[i] => CF(v[i])})
         }
     }
 }
@@ -313,34 +310,20 @@ def from_CF(v : StructField const explicit?; ent : auto(VecT); defV : VecT = Vec
         if (val is _uint4) return val as _uint4
     }
 
+    var ret = defV
     if (val is _array) {
-        assume arr = val as _array
-        let n = length(arr)
-        static_if (typeinfo vector_dim(defV) == 2) {
-            return VecT(
-                n > 0 ? (arr[0] ?? defV.x) : defV.x,
-                n > 1 ? (arr[1] ?? defV.y) : defV.y)
-        } static_elif (typeinfo vector_dim(defV) == 3) {
-            return VecT(
-                n > 0 ? (arr[0] ?? defV.x) : defV.x,
-                n > 1 ? (arr[1] ?? defV.y) : defV.y,
-                n > 2 ? (arr[2] ?? defV.z) : defV.z)
-        } static_elif (typeinfo vector_dim(defV) == 4) {
-            return VecT(
-                n > 0 ? (arr[0] ?? defV.x) : defV.x,
-                n > 1 ? (arr[1] ?? defV.y) : defV.y,
-                n > 2 ? (arr[2] ?? defV.z) : defV.z,
-                n > 3 ? (arr[3] ?? defV.w) : defV.w)
+        for (lane, i in unsafe(val as _array), range(typeinfo vector_dim(defV))) {
+            ret[i] = lane ?? ret[i]
+        }
+    } else {
+        static_if (typeinfo vector_dim(defV) <= 4) {
+            let laneNames = fixed_array("x", "y", "z", "w")
+            for (i in range(typeinfo vector_dim(defV))) {
+                ret[i] = v?[laneNames[i]] ?? ret[i]
+            }
         }
     }
-    assume vo = v
-    static_if (typeinfo vector_dim(defV) == 2) {
-        return VecT(vo?["x"] ?? defV.x, vo?["y"] ?? defV.y)
-    } static_elif (typeinfo vector_dim(defV) == 3) {
-        return VecT(vo?["x"] ?? defV.x, vo?["y"] ?? defV.y, vo?["z"] ?? defV.z)
-    } static_elif (typeinfo vector_dim(defV) == 4) {
-        return VecT(vo?["x"] ?? defV.x, vo?["y"] ?? defV.y, vo?["z"] ?? defV.z, vo?["w"] ?? defV.w)
-    }
+    return ret
 }
 
 [template(anything), unused_argument(anything)]
@@ -349,7 +332,7 @@ def from_CF(v : StructField const explicit?; anything : table< auto(KT); auto(VT
     if (v == null || !(v.value is _object)) return <- ret
         assume tab = v.value as _object
         for (k, vv in keys(tab), values(tab)) {
-            move_to_ref(ret[k], _::from_CF(vv, type<VT -&>))
+            move_to_ref(ret[clone_string(k)], _::from_CF(vv, type<VT -&>))
     }
     return <- ret
 }
@@ -385,11 +368,29 @@ def public parse_config_annotation(name : string; annotation : array<tuple<name 
     return <- fieldState
 }
 
+def public config_field_states(value : auto(TT)) : array<ConfigFieldState> {
+    //! Parses the field annotations of a value, in field order.
+    var states : array<ConfigFieldState>
+    apply(value) $(name : string; _field; annotations) {
+        states |> emplace <| parse_config_annotation(name, annotations)
+    }
+    return <- states
+}
+
 [generic, template(ent), unused_argument(ent)]
 def from_CF(v : StructField const explicit?; ent : ubyte3; defV : ubyte3 = ubyte3(0)) => v != null && v.value is _ubyte3 ? (v.value as _ubyte3) : defV
 
 [generic, template(ent), unused_argument(ent)]
 def from_CF(v : StructField const explicit?; ent : ubyte4; defV : ubyte4 = ubyte4(0)) => v != null && v.value is _ubyte4 ? (v.value as _ubyte4) : defV
+
+[generic, template(ent), unused_argument(ent)]
+def from_CF(v : StructField const explicit?; ent : float3x3; defV : float3x3 = float3x3()) => v != null && v.value is _float3x3 ? (v.value as _float3x3) : defV
+
+[generic, template(ent), unused_argument(ent)]
+def from_CF(v : StructField const explicit?; ent : float3x4; defV : float3x4 = float3x4()) => v != null && v.value is _float3x4 ? (v.value as _float3x4) : defV
+
+[generic, template(ent), unused_argument(ent)]
+def from_CF(v : StructField const explicit?; ent : float4x4; defV : float4x4 = float4x4()) => v != null && v.value is _float4x4 ? (v.value as _float4x4) : defV
 
 [unused_argument(anything)]
 def from_CF(v : StructField const explicit?; anything : auto(TT)) {
@@ -400,25 +401,25 @@ def from_CF(v : StructField const explicit?; anything : auto(TT)) {
             let arr & = v.value as _array
             if (arr |> length != typeinfo dim(anything)) return <- ret
             for (i in 0..typeinfo dim(anything)) {
-                move_to_ref(ret[i], _::from_CF(arr[i], type<typedecl(anything[0])>))
+                move_to_ref(ret[i], _::from_CF(arr[i], decltype_noref(anything[0])))
             }
             return <- ret
         }
     } static_elif (typeinfo is_struct(anything)) {
         var ret <- default<TT -const>
         if (v == null || !(v.value is _object)) return <- ret
-        apply(ret) $(name : string; var field; annotations) {
-            static_let("{typeinfo typename(type<TT-const-&>)}`{name}") {
-                var fieldState : ConfigFieldState
-                var fieldStateParsed : bool = false
+        static_let("{typeinfo typename(type<TT-const-&>)}") {
+            var fieldStates : array<ConfigFieldState>
+        }
+        if (empty(fieldStates)) {
+            fieldStates <- config_field_states(ret)
+        }
+        var fieldIndex = 0
+        apply(ret) $(_name : string; var field) {
+            (v.value as _object) |> get(fieldStates[fieldIndex].argName) $(val) {
+                move_to_ref(field, _::from_CF(val, decltype_noref(field)))
             }
-            if (!fieldStateParsed) {
-                fieldState <- parse_config_annotation(name, annotations)
-                fieldStateParsed = true
-            }
-            (v.value as _object) |> get(fieldState.argName) $(val) {
-                move_to_ref(field, _::from_CF(val, type<typedecl(field)>))
-            }
+            fieldIndex++
         }
         return <- ret
     } static_elif (typeinfo is_tuple(anything)) {
@@ -426,7 +427,7 @@ def from_CF(v : StructField const explicit?; anything : auto(TT)) {
         if (v == null || !(v.value is _object)) return <- ret
         apply(ret) $(name : string; var field) {
             (v.value as _object) |> get(name) $(val) {
-                move_to_ref(field, _::from_CF(val, type<typedecl(field)>))
+                move_to_ref(field, _::from_CF(val, decltype_noref(field)))
             }
         }
         return <- ret
@@ -438,9 +439,9 @@ def from_CF(v : StructField const explicit?; anything : auto(TT)) {
             ret |> reserve(arr |> long_length)
             for (a in arr) {
                 static_if (typeinfo can_copy(anything[0])) {
-                    ret |> push_clone <| _::from_CF(a, type<typedecl(anything[0])>)
+                    ret |> push_clone <| _::from_CF(a, decltype_noref(anything[0]))
                 } else {
-                    ret |> emplace <| _::from_CF(a, type<typedecl(anything[0])>)
+                    ret |> emplace <| _::from_CF(a, decltype_noref(anything[0]))
                 }
             }
             return <- ret
@@ -450,31 +451,12 @@ def from_CF(v : StructField const explicit?; anything : auto(TT)) {
         if (v == null || !(v.value is _object)) return <- ret
         let vv : StructField? = (v.value as _object)?["$variant"] ?? default<StructField?>
         if (vv == null) return <- ret
-        var index = -1
-        if (vv.value is _int) {
-            index = vv.value as _int
-        } elif (vv.value is _int64) {
-            index = int(vv.value as _int64)
-        } elif (vv.value is _int16) {
-            index = int(vv.value as _int16)
-        } elif (vv.value is _int8) {
-            index = int(vv.value as _int8)
-        } elif (vv.value is _uint) {
-            index = int(vv.value as _uint)
-        } elif (vv.value is _uint64) {
-            index = int(vv.value as _uint64)
-        } elif (vv.value is _uint16) {
-            index = int(vv.value as _uint16)
-        } elif (vv.value is _uint8) {
-            index = int(vv.value as _uint8)
-        } elif (vv.value is _double) {
-            index = int(vv.value as _double)
-        }
+        let index = null_coalescing(vv, -1)
         if (index < 0) return <- ret
         unsafe(set_variant_index(ret, index))
         apply(ret) $(name : string; var field) {
             (v.value as _object) |> get(name) $(val) {
-                move_to_ref(field, _::from_CF(val, type<typedecl(field)>))
+                move_to_ref(field, _::from_CF(val, decltype_noref(field)))
             }
         }
         return <- ret
@@ -548,34 +530,26 @@ def CF(value : auto(TT)) : StructField? {
         return _::CF(value)
     } static_elif (typeinfo is_struct(value)) {
         var map : table<string; StructField?>
-        apply(value) $(name : string; field; annotations) {
+        static_let("{typeinfo typename(type<TT-const-&>)}") {
+            var fieldStates : array<ConfigFieldState>
+        }
+        if (empty(fieldStates)) {
+            fieldStates <- config_field_states(value)
+        }
+        var fieldIndex = 0
+        apply(value) $(_name : string; field) {
             static_if (typeinfo is_function(field)) {
                 pass
             } static_elif (typeinfo is_void_pointer(field)) {
                 pass
             } static_elif (typeinfo is_pointer(field)) {
                 if (field != null) {
-                    static_let("{typeinfo typename(type<TT-const-&>)}`{name}") {
-                        var fieldState : ConfigFieldState
-                        var fieldStateParsed : bool = false
-                    }
-                    if (!fieldStateParsed) {
-                        fieldState <- parse_config_annotation(name, annotations)
-                        fieldStateParsed = true
-                    }
                     var sub = _::CF(field)
-                    if (sub != null) { sub.name = fieldState.argName; }
-                    map |> insert(fieldState.argName, sub)
+                    if (sub != null) { sub.name = fieldStates[fieldIndex].argName; }
+                    map |> insert(fieldStates[fieldIndex].argName, sub)
                 }
             } else {
-                static_let("{typeinfo typename(type<TT-const-&>)}`{name}") {
-                    var fieldState : ConfigFieldState
-                    var fieldStateParsed : bool = false
-                }
-                if (!fieldStateParsed) {
-                    fieldState <- parse_config_annotation(name, annotations)
-                    fieldStateParsed = true
-                }
+                let fieldState & = unsafe(fieldStates[fieldIndex])
                 var skip = false
                 if (fieldState.optional) {
                     static_if (typeinfo is_string(field)) {
@@ -597,26 +571,19 @@ def CF(value : auto(TT)) : StructField? {
                     }
                 }
                 if (!skip) {
+                    var sub : StructField?
                     if (fieldState.enumAsInt) {
                         static_if (typeinfo is_enum(field)) {
                             let fieldStateEnumValue : int = int(field)
-                            var sub = _::CF(fieldStateEnumValue)
-                            if (sub != null) { sub.name = fieldState.argName; }
-                            map |> insert(fieldState.argName, sub)
+                            sub = _::CF(fieldStateEnumValue)
                         } else {
-                            var sub = _::CF(field)
-                            if (sub != null) { sub.name = fieldState.argName; }
-                            map |> insert(fieldState.argName, sub)
+                            sub = _::CF(field)
                         }
                     } elif (fieldState.unescape) {
                         static_if (typeinfo is_string(field)) {
-                            var sub = _::CF(unescape(field))
-                            if (sub != null) { sub.name = fieldState.argName; }
-                            map |> insert(fieldState.argName, sub)
+                            sub = _::CF(unescape(field))
                         } else {
-                            var sub = _::CF(field)
-                            if (sub != null) { sub.name = fieldState.argName; }
-                            map |> insert(fieldState.argName, sub)
+                            sub = _::CF(field)
                         }
                     } elif (fieldState.embed) {
                         static_if (typeinfo is_string(field)) {
@@ -626,20 +593,20 @@ def CF(value : auto(TT)) : StructField? {
                                 to_log(LOG_ERROR, "CONFIG: failed to parse embedded config field '{fieldState.argName}': {errors}\n")
                                 panic("failed to parse embedded config field '{fieldState.argName}': {errors}")
                             }
-                            subexpr.name = fieldState.argName
-                            map |> insert(fieldState.argName, subexpr)
+                            sub = subexpr
                         } else {
-                            var sub = _::CF(field)
-                            if (sub != null) { sub.name = fieldState.argName; }
-                            map |> insert(fieldState.argName, sub)
+                            sub = _::CF(field)
                         }
                     } else {
-                        var sub = _::CF(field)
-                        if (sub != null) { sub.name = fieldState.argName; }
+                        sub = _::CF(field)
+                    }
+                    if (sub != null) {
+                        sub.name = fieldState.argName
                         map |> insert(fieldState.argName, sub)
                     }
                 }
             }
+            fieldIndex++
         }
         return _::CF(map)
     } static_elif (typeinfo is_tuple(value)) {
@@ -725,7 +692,7 @@ def from_config_row(cf : StructField const explicit?; t : auto(TT)) : TT {
         }
         return <- ret
     } static_elif (typeinfo is_string(type<TT>)) {
-        return cf.value ?as _string ?? default<TT -const>
+        return clone_string(cf.value ?as _string ?? default<TT -const>)
     } static_elif (typeinfo stripped_typename(type<TT>) == "bool") {
         return cf.value ?as _bool ?? default<TT -const>
     } static_elif (typeinfo is_enum(type<TT>)) {

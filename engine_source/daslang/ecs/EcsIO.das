@@ -48,6 +48,7 @@ require daslib/linq
 require daslib/strings_boost
 require tryengine/content/ConfigFormat public
 require tryengine/content/ConfigFormatBoost public
+require daslib/defer
 
 struct public IoText {
     //! Result of encoding a live value: `present` distinguishes "absent" from a tag value
@@ -88,11 +89,9 @@ struct RelationIO {
 struct public EcsTemplateDeps {
     //! Prefab documents this template instantiates. The loader must bring them before the
     //! plan is spawned; the spawn itself resolves them from the prefab cache.
-    prefabs   : array<uint64>
-    meshes    : array<uint64>
-    materials : array<uint64>
-    textures  : array<uint64>
-    fonts     : array<uint64>
+    prefabs    : array<uint64>
+    meshes     : array<uint64>
+    materials  : array<uint64>
     heightmaps : array<uint64>
 }
 
@@ -156,161 +155,7 @@ def public ReadInto(var cfg : ConfigFormat::StructField?; var out : auto(T)) {
 def public WriteValue(value : auto(T)) : string {
     //! Encodes a typed value as text; the caller writes the field name and struct type.
     var node = _::CF(value)
-    return WriteCfgText(node)
-}
-
-// ---------------------------------------------------------------- config writer
-//
-// The engine writer iterates object keys in hash order, so two saves of the same scene
-// differ. This writer sorts keys and escapes strings; a scene under version control stays
-// stable. Struct fields keep the types that reflection gives them.
-
-def private SortedKeys(var obj : table<string; ConfigFormat::StructField?>) : array<string> {
-    var names : array<string>
-    for (k in keys(obj)) {
-        names |> push(k)
-    }
-    sort(names)
-    return <- names
-}
-
-def private WriteQuoted(var w : StringBuilderWriter; s : string) {
-    var out : array<uint8>
-    for (ch in s) {
-        if (ch == '"') {
-            out |> push(uint8('\\'))
-            out |> push(uint8('"'))
-        } elif (ch == '\\') {
-            out |> push(uint8('\\'))
-            out |> push(uint8('\\'))
-        } elif (ch == '\n') {
-            out |> push(uint8('\\'))
-            out |> push(uint8('n'))
-        } elif (ch == '\r') {
-            out |> push(uint8('\\'))
-            out |> push(uint8('r'))
-        } elif (ch == '\t') {
-            out |> push(uint8('\\'))
-            out |> push(uint8('t'))
-        } else {
-            out |> push(uint8(ch))
-        }
-    }
-    w |> write("\"")
-    w |> write(string(out))
-    w |> write("\"")
-}
-
-def private WriteCfgValue(var w : StringBuilderWriter; var f : ConfigFormat::StructField?; depth : int) {
-    //! Writes the value of a config node (without its field name and type).
-    if (f == null) {
-        w |> write("null")
-        return
-    }
-    assume val = f.value
-    if (val is _string) {
-        // A string typed as anything else is an enum label (`mode: Action = stop`): it goes
-        // out bare, so the file stays readable and the reader gets a label, not text.
-        let text = val as _string
-        if (f.typeName != "string" && ConfigFormat::IsBareConfigIdentifier(text)) {
-            w |> write(text)
-        } else {
-            WriteQuoted(w, text)
-        }
-    } elif (val is _double) {
-        w |> write(val as _double)
-    } elif (val is _float) {
-        w |> write(val as _float)
-    } elif (val is _int) {
-        w |> write(val as _int)
-    } elif (val is _int64) {
-        w |> write(val as _int64)
-    } elif (val is _int16) {
-        w |> write(val as _int16)
-    } elif (val is _int8) {
-        w |> write(int(val as _int8))
-    } elif (val is _uint) {
-        w |> write("{val as _uint:d}")
-    } elif (val is _uint64) {
-        w |> write("{val as _uint64:d}")
-    } elif (val is _uint16) {
-        w |> write("{val as _uint16:d}")
-    } elif (val is _uint8) {
-        w |> write("{val as _uint8:d}")
-    } elif (val is _bool) {
-        w |> write((val as _bool) ? "true" : "false")
-    } elif (val is _float2) {
-        let v = val as _float2
-        w |> write("[{v.x} {v.y}]")
-    } elif (val is _float3) {
-        let v = val as _float3
-        w |> write("[{v.x} {v.y} {v.z}]")
-    } elif (val is _float4) {
-        let v = val as _float4
-        w |> write("[{v.x} {v.y} {v.z} {v.w}]")
-    } elif (val is _int2) {
-        let v = val as _int2
-        w |> write("[{v.x} {v.y}]")
-    } elif (val is _int3) {
-        let v = val as _int3
-        w |> write("[{v.x} {v.y} {v.z}]")
-    } elif (val is _int4) {
-        let v = val as _int4
-        w |> write("[{v.x} {v.y} {v.z} {v.w}]")
-    } elif (val is _uint2) {
-        let v = val as _uint2
-        w |> write("[{v.x} {v.y}]")
-    } elif (val is _uint3) {
-        let v = val as _uint3
-        w |> write("[{v.x} {v.y} {v.z}]")
-    } elif (val is _uint4) {
-        let v = val as _uint4
-        w |> write("[{v.x} {v.y} {v.z} {v.w}]")
-    } elif (val is _ubyte3) {
-        let v = val as _ubyte3
-        w |> write("[{int(v.x)} {int(v.y)} {int(v.z)}]")
-    } elif (val is _ubyte4) {
-        let v = val as _ubyte4
-        w |> write("[{int(v.x)} {int(v.y)} {int(v.z)} {int(v.w)}]")
-    } elif (val is _array) {
-        var arr := val as _array
-        if (length(arr) == 0) {
-            w |> write("[]")
-        } else {
-            w |> write("[\n")
-            for (i in range(length(arr))) {
-                write_chars(w, '\t', depth + 1)
-                WriteCfgValue(w, arr[i], depth + 1)
-                w |> write("\n")
-            }
-            write_chars(w, '\t', depth)
-            w |> write("]")
-        }
-    } elif (val is _object) {
-        var obj := val as _object
-        w |> write("\{\n")
-        for (k in SortedKeys(obj)) {
-            write_chars(w, '\t', depth + 1)
-            w |> write(k)
-            w |> write(": ")
-            var field = obj[k]
-            w |> write(field.typeName)
-            w |> write(" = ")
-            WriteCfgValue(w, field, depth + 1)
-            w |> write("\n")
-        }
-        write_chars(w, '\t', depth)
-        w |> write("\}")
-    }
-}
-
-def private WriteCfgText(var f : ConfigFormat::StructField?) : string {
-    //! Value text for one block; an absent value is the empty string, not `null`.
-    if (f == null) return ""
-    var field = f
-    return build_string() $(var w) {
-        WriteCfgValue(w, field, 0)
-    }
+    return ConfigFormat::write_config_value(node)
 }
 
 // ---------------------------------------------------------------- writer
@@ -399,11 +244,11 @@ def public WriteTemplateOf(var tpl : Ecs::EcsTemplate; kind : EcsTemplateKind = 
     return build_string() $(var w) {
         w |> write("version: u32 = {TEMPLATE_VERSION}\n")
         w |> write("kind: string = ")
-        WriteQuoted(w, kind == EcsTemplateKind.Prefab ? "prefab" : "scene")
+        w |> write(ConfigFormat::write_config_string(kind == EcsTemplateKind.Prefab ? "prefab" : "scene"))
         w |> write("\n")
         if (!empty(name)) {
             w |> write("name: string = ")
-            WriteQuoted(w, name)
+            w |> write(ConfigFormat::write_config_string(name))
             w |> write("\n")
         }
         w |> write("nodes: Node[] = ")
@@ -543,14 +388,14 @@ def private CfgInt(var obj : table<string; ConfigFormat::StructField?>; name : s
     return defaultValue
 }
 
-def private ParseValues(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate; idx : int;
+def private ParseValues(var cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate; idx : int;
                         scripts : bool; var deps : EcsTemplateDeps) : bool {
     if (cf == null || !(cf.value is _array)) {
         Fail("a node value list is not an array")
         return false
     }
-    var arr := cf.value as _array
-    var seen : table<string; bool>
+    var arr & = unsafe(cf.value as _array)
+    var inscope seen : table<string; bool>
     for (i in range(length(arr))) {
         // An entry is a field whose name is the type: `Name = { ... }`. The registered reader
         // knows the struct type, so the value does not repeat it.
@@ -568,7 +413,7 @@ def private ParseValues(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplat
             Fail("duplicate entry '{typeName}'")
             return false
         }
-        seen[typeName] = true
+        seen[clone_string(typeName)] = true
         if (scripts) {
             if (!key_exists(g_io_script_names, typeName)) {
                 Fail("unknown script '{typeName}'")
@@ -590,20 +435,20 @@ def private ParseValues(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplat
     return true
 }
 
-def private ParseNodes(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate;
+def private ParseNodes(var cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate;
                        var deps : EcsTemplateDeps) : bool {
     if (cf == null || !(cf.value is _array)) {
         Fail("'nodes' is not an array")
         return false
     }
-    var arr := cf.value as _array
+    var arr & = unsafe(cf.value as _array)
     for (ni in range(length(arr))) {
         var n = arr[ni]
         if (n == null || !(n.value is _object)) {
             Fail("a node is not an object")
             return false
         }
-        var nodeObj := n.value as _object
+        var nodeObj & = unsafe(n.value as _object)
         let idx = Ecs::AddTemplateNode(t, CfgInt(nodeObj, "parent", -1))
         let prefab = CfgU64(nodeObj, "prefab", 0ul)
         if (prefab != 0ul) {
@@ -626,19 +471,19 @@ def private ParseNodes(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate
     return true
 }
 
-def private ParseRelations(cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate) : bool {
+def private ParseRelations(var cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate) : bool {
     if (cf == null || !(cf.value is _array)) {
         Fail("'relations' is not an array")
         return false
     }
-    var arr := cf.value as _array
+    var arr & = unsafe(cf.value as _array)
     for (ri in range(length(arr))) {
         var r = arr[ri]
         if (r == null || !(r.value is _object)) {
             Fail("a relation is not an object")
             return false
         }
-        var relObj := r.value as _object
+        var relObj & = unsafe(r.value as _object)
         let source = CfgInt(relObj, "source", 0)
         if (!key_exists(relObj, "target")) {
             Fail("relation has no 'target'")
@@ -708,6 +553,13 @@ def public ReadTemplateDeps(text : string; var deps : EcsTemplateDeps) : Ecs::Ec
     var t <- default<Ecs::EcsTemplate>
     var error : string
     var root <- read_config(text, error)
+    defer() {
+        if (root != null) {
+            unsafe {
+                delete root
+            }
+        }
+    }
     if (root == null) {
         Fail(empty(error) ? "the document is not config format" : error)
         return <- t
@@ -716,7 +568,7 @@ def public ReadTemplateDeps(text : string; var deps : EcsTemplateDeps) : Ecs::Ec
         Fail("template root is not an object")
         return <- t
     }
-    var rootObj := root.value as _object
+    var rootObj & = unsafe(root.value as _object)
     let version = CfgInt(rootObj, "version", 0)
     if (version != TEMPLATE_VERSION) {
         // The head of the document is part of the message: "version 0" alone cannot tell an

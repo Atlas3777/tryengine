@@ -1,11 +1,11 @@
 options gen2
 options relaxed_assign = false
 
-//! A `ubyte4` component field must survive the scene writer. `EcsIO` has its own sorted
-//! ConfigFormat writer (`WriteCfgValue`), separate from `ConfigFormat`/`ConfigFormatBoost`;
-//! when only the latter learned `u8x4`, saving a scene wrote `color: u8x4 =` with no value
-//! and the next load failed with "unexpected symbol, expecting `[`". This test writes a real
-//! component, reads the text back and respawns it.
+//! A `ubyte4` component field must survive the scene writer. `EcsIO` writes component values
+//! through the shared `ConfigFormat` writer (sorted for scene output), so a value type the
+//! writer forgets would be emitted as an empty value and the next load would fail with
+//! "unexpected symbol, expecting `[`". This test writes a real component, reads the text back
+//! and respawns it.
 
 require math
 require strings
