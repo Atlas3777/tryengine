@@ -5,7 +5,7 @@ module EditorTypes shared public
 
 //! Editor-only components. The editor viewport camera is editor state, not scene content: it
 //! carries this marker instead of `MainCameraTag`, so the engine's game camera query never
-//! sees it and the scene writer never saves it.
+//! sees it, and the editor registers a scene root filter to keep the entity out of saves.
 
 require tryengine/ecs/Ecs
 require tryengine/ecs/EcsMacros

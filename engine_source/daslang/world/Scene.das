@@ -68,8 +68,14 @@ typedef SceneLoadedListener = function<(name : string; path : string; empty : bo
 
 typedef SceneUnloadedListener = function<() : void>
 
+//! Decides whether a root belongs to the saved scene document. The editor keeps its viewport
+//! camera out through this filter, so the scene layer stays unaware of editor-only entities;
+//! the game registers no filter.
+typedef SceneRootFilter = function<(eid : EntityId) : bool>
+
 var private g_scene_loaded_listeners : array<SceneLoadedListener>
 var private g_scene_unloaded_listeners : array<SceneUnloadedListener>
+var private g_scene_root_filters : array<SceneRootFilter>
 
 def public RegisterSceneLoadedListener(listener : SceneLoadedListener) {
     g_scene_loaded_listeners |> push(listener)
@@ -77,6 +83,10 @@ def public RegisterSceneLoadedListener(listener : SceneLoadedListener) {
 
 def public RegisterSceneUnloadedListener(listener : SceneUnloadedListener) {
     g_scene_unloaded_listeners |> push(listener)
+}
+
+def public RegisterSceneRootFilter(filter : SceneRootFilter) {
+    g_scene_root_filters |> push(filter)
 }
 
 def private NotifySceneLoaded(name, path : string; empty : bool) {
@@ -439,16 +449,25 @@ def public SaveSceneAsync(path : string) : void {
     }
 }
 
-//! Roots of the open scene in save order. A camera without `MainCameraTag` is editor state,
-//! not scene content; an entity with no components at all (a freshly spawned empty one, or a
-//! runtime bridge holder) is not content either.
+def private IsFilteredSceneRoot(eid : EntityId) : bool {
+    for (filter in g_scene_root_filters) {
+        if (!invoke(filter, eid)) {
+            return true
+        }
+    }
+    return false
+}
+
+//! Roots of the open scene in save order. Registered filters keep out editor-only roots; an
+//! entity with no components at all (a freshly spawned empty one, or a runtime bridge holder)
+//! is not content either.
 def private SceneRoots() : array<EntityId> {
     var roots : array<EntityId>
     query() $(eid : EntityId) {
         if (ParentOf(eid) != ECS_NULL_ENTITY) {
             return
         }
-        if (EcsHas(eid, type<Camera>) && !EcsHas(eid, type<MainCameraTag>)) {
+        if (IsFilteredSceneRoot(eid)) {
             return
         }
         let ai = Ecs::ecs_entity_archetype(eid)

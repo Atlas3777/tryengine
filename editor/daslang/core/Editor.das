@@ -114,6 +114,12 @@ def private OnSceneLoaded(name : string; path : string; empty : bool) {
     }
 }
 
+//! The editor viewport camera is editor state: keep it out of the saved scene document while
+//! every authored camera, with or without `MainCameraTag`, stays in it.
+def private IsSavedSceneRoot(eid : EntityId) : bool {
+    return !EcsHas(eid, type<EditorCameraTag>)
+}
+
 def private OnSceneUnloaded() {
     LogInfo("scene unloaded")
     AnimationPreview::Reset()
@@ -205,6 +211,7 @@ def EditorStart(){
     init_quadtree_debug()
     RegisterSceneLoadedListener(@@OnSceneLoaded)
     RegisterSceneUnloadedListener(@@OnSceneUnloaded)
+    RegisterSceneRootFilter(@@IsSavedSceneRoot)
     LoadEmptyScene()
     ProBuilderStart()
     PrimitivesStart()

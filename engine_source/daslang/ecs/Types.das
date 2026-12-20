@@ -330,7 +330,7 @@ struct DirectionalLight {
 //! Marks the scene's main camera: the camera game systems and the renderer use. The editor's
 //! viewport camera is editor state and never carries this marker, so a query for the game
 //! camera selects this tag and does not ask what else a `Camera` entity is.
-[Component(hidden)]
+[Component]
 struct MainCameraTag {
     //! ECS rows cannot be zero-width; the marker itself carries no user data.
     @hide
