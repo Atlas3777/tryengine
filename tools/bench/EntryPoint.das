@@ -26,8 +26,11 @@ require tryengine/core/AsyncTaskManager
 require tryengine/core/Engine
 require tryengine/core/Input
 require tryengine/core/Log
+require tryengine/ecs/TransformSystem
 require tryengine/physics/Physics
+require tryengine/render/Procedural
 require tryengine/world/Scene
+require tryengine/world/Terrain
 require bench/BenchRunner
 require game/Game
 require game/GameLogic
@@ -50,9 +53,9 @@ def private OnSceneLoaded() {
     g_loaded = true
     // Create the runtime state of the components before the trigger is polled for the first
     // time: a terrain must have its chunk states before `IsSettled` can hold the capture back.
-    // A non-running frame is the same setup the game does while paused: procedural geometry,
-    // world transforms and terrain, without touching the fixed loop or gameplay input.
-    GameLogic::Update(false)
+    UpdateWorldTransforms()
+    Procedural::Update()
+    Terrain::Update(false)
     LogInfo(LogCategory.Script, "benchmark scene: {Scene::GetScenePath()}")
     if (!BenchRunner::IsAttached()) {
         let scene_path = Scene::GetScenePath()
@@ -102,8 +105,10 @@ def BenchUpdate() {
         return
     }
 
-    // The same frame the game runs, in the game's order. `StepsPerFrame` is `0` in real time
-    // (the physics clock owns the cadence) and the fixed tick count in deterministic mode.
-    GameLogic::Update(true, BenchRunner::StepsPerFrame())
+    // The same frame the game runs, in the game's order, including its UI. The benchmark has
+    // no input source; `StepsPerFrame` is `0` in real time (the physics clock owns the
+    // cadence) and the fixed tick count in deterministic mode.
+    GameLogic::SetBenchmarkFrame(BenchRunner::StepsPerFrame())
+    GameLogic::Update()
     BenchRunner::FrameEnd()
 }

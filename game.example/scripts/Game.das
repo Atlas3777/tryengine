@@ -21,11 +21,9 @@ module Game shared public
 require tryengine/core/AsyncTaskManager
 require tryengine/content/Loader
 require tryengine/core/Engine
-require tryengine/core/Input
 require tryengine/core/Log
 require tryengine/core/Time
 require tryengine/physics/Physics
-require tryengine/render/Render
 require tryengine/ui/Ui
 require tryengine/world/Scene
 
@@ -56,14 +54,6 @@ def private OnUiRestored() {
     StartLoad(@@OnWorldLoaded)
 }
 
-//! Gameplay runs only when the loader is done and the game is not paused.
-def private CanRun() : bool {
-    if (Loader::IsActive() || Loader::IsFailed()) {
-        return false
-    }
-    return !IsGamePaused() && TimeIsAdvancing(game_world_clock)
-}
-
 [export]
 def GameStart() {
     RegisterGameTime()
@@ -83,15 +73,5 @@ def public RestoreUi() {
 
 [export]
 def GameUpdate() {
-    if (Loader::IsActive()) {
-        return
-    }
-    // Session controls sit above the player loop: the pause key is not gameplay state.
-    if (pressed(Key.Escape) && (TimeIsAdvancing(game_world_clock) || IsGamePaused())) {
-        ToggleGamePaused()
-    }
-    if (!CanRun()) {
-        SetMouseCaptured(false)
-    }
-    GameLogic::Update(CanRun())
+    GameLogic::Update()
 }

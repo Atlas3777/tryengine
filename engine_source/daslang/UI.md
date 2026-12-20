@@ -17,7 +17,7 @@ Retained UI на daslang: узлы (виджеты) живут между кад
 | Экраны игры | `game/scripts/screens/Screen*.das` | по файлу на экран (`hud`, `pause`, `shop`): `Draw()`, «что и где стоит» |
 | Навигация | `game/scripts/core/GameScreens.das` | стек `ScreenRef` и политика поверх него (никогда не пустой) |
 | Состояние игрока | `game/scripts/gameplay/Player.das` | поля `[Script] PlayerScript`, `Health`, `BodyInput`, `CameraInput`; экраны берут handle обычным `query()` |
-| Поток игры и boot | `game/scripts/Game.das`, `game/scripts/GameLogic.das` | один boot-запрос, `Scene::Load`, UI и `present` в `GameUpdate`; порядок систем мира — `GameLogic.Update` |
+| Поток игры и boot | `game/scripts/Game.das`, `game/scripts/GameLogic.das` | один boot-запрос, `Scene::Load` и `present` в `GameUpdate`; кадр, UI и порядок систем мира — `GameLogic.Update` |
 | Биндинги | `engine_source/graphics/src/Module_Ui.cpp` | измерение текста, размер окна, таблица строк кадра |
 | Проход | `engine_source/graphics/src/UiPass.cpp` | вершины, батчи, scissor, блендинг, SDF-текст |
 
@@ -401,8 +401,8 @@ HUD, а `ScreenHud` — на pause/shop, поэтому набор экрано�
 рисует стек.
 
 `GameUiFrame`/`Ui::Frame` не зависят от состояния загрузчика или мира: `GameUpdate`
-объявляет UI последним, после того как `CanRun` в `Game.das` решил, будет ли геймплей и
-вызвал `GameLogic.Update`.
+делегирует кадр в `GameLogic.Update`: там UI объявляется последним, после гейта
+геймплея.
 Экраны не держат своих копий состояния: они получают один handle из
 `query() $(p : PlayerScript)` и читают/пишут через `p.entity`; действия уходят событиями.
 
