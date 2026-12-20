@@ -9,6 +9,8 @@ module Game shared public
 //! The cycle is: the host calls `EngineStart` (from the engine module) and `GameStart` once the
 //! script context is up, then `GameUpdate` every frame. `GameStart` asks the loader for the one
 //! bundle; the loader reads documents and resources, and its callback applies the scene.
+//! `GameUpdate` delegates the world systems to `GameLogic.Update`, the order the benchmark
+//! host calls too.
 //!
 //! The module requires its own files relatively (`ui/UiTheme`), because a game project is
 //! addressed by its own name inside the project and by `game/` from the editor. Both forms
@@ -22,12 +24,12 @@ require tryengine/core/Engine
 require tryengine/core/Input
 require tryengine/core/Log
 require tryengine/core/Time
-require tryengine/ecs/TransformSystem
+require tryengine/physics/Physics
 require tryengine/render/Render
 require tryengine/ui/Ui
 require tryengine/world/Scene
-require tryengine/world/Terrain
 
+require GameLogic
 require ui/UiTheme
 
 let private kBundle : string = "game"
@@ -65,6 +67,7 @@ def private CanRun() : bool {
 [export]
 def GameStart() {
     RegisterGameTime()
+    Physics::ResetFixedClock()
     Ui::SetTheme(UiTheme::kTheme)
     StartLoad(@@OnWorldLoaded)
 }
@@ -73,6 +76,7 @@ def GameStart() {
 //! re-requested here. The theme is game state that a reload drops, so it is installed again
 //! before the screens resolve their keys.
 def public RestoreUi() {
+    Physics::ResetFixedClock()
     Ui::SetTheme(UiTheme::kTheme)
     StartLoad(@@OnUiRestored)
 }
@@ -89,6 +93,5 @@ def GameUpdate() {
     if (!CanRun()) {
         SetMouseCaptured(false)
     }
-    UpdateWorldTransforms()
-    Terrain::Update(false)
+    GameLogic::Update(CanRun())
 }

@@ -15,7 +15,8 @@ cp -r game.example game
 
 | Путь | Что это |
 | --- | --- |
-| `scripts/Game.das` | точка входа: `GameStart` просит бандл, `GameUpdate` крутит кадр |
+| `scripts/Game.das` | точка входа: `GameStart` просит бандл, `GameUpdate` зовёт `GameLogic.Update` и рисует UI |
+| `scripts/GameLogic.das` | порядок систем кадра: фиксированный цикл, трансформы, процедурная геометрия, террейн |
 | `scripts/ui/UiTheme.das` | `kTheme`, который `Ui::SetTheme` накладывает на дефолты движка |
 | `bundles/game.bundle` | вход сборки: документы и ассеты, из него получается `game.pak` |
 | `content/sample.scene` | стартовая сцена: камера, свет, пустой узел |

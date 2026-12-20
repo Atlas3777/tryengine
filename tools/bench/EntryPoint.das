@@ -9,8 +9,8 @@ options rtti = true
 //!
 //! `bench` compiles this file from disk and calls `BenchStart` once, then `BenchUpdate` every
 //! frame. The host loads the scene named by `TRY_BENCH_SCENE` through the same loader and
-//! `Scene::Load` path the game and the editor use, then drives the same frame loop: physics on
-//! its fixed clock, scheduled events, scripts, world transforms, procedural geometry and terrain.
+//! `Scene::Load` path the game and the editor use, then calls the game's own `GameLogic.Update`
+//! for the frame: the system order is not duplicated here.
 //!
 //! What to measure is the scene itself. The `Benchmark` script attached to an entity in the
 //! editor starts the measurement window from its `[on_attach]`; this host only discovers it
@@ -19,7 +19,6 @@ options rtti = true
 //! host just as it is into the editor.
 
 require daslib/env_registry
-require math
 require tryengine/content/Assets
 require tryengine/content/Content
 require tryengine/content/Loader
@@ -27,19 +26,11 @@ require tryengine/core/AsyncTaskManager
 require tryengine/core/Engine
 require tryengine/core/Input
 require tryengine/core/Log
-require tryengine/core/Profiling
-require tryengine/core/Time
-require tryengine/ecs/Ecs
-require tryengine/ecs/Interpolation
-require tryengine/ecs/Schedule
-require tryengine/ecs/TransformSystem
 require tryengine/physics/Physics
-require tryengine/render/Procedural
-require tryengine/render/Render
 require tryengine/world/Scene
-require tryengine/world/Terrain
 require bench/BenchRunner
 require game/Game
+require game/GameLogic
 
 let private kDefaultScene : string = "game/content/bench.scene"
 
@@ -59,9 +50,9 @@ def private OnSceneLoaded() {
     g_loaded = true
     // Create the runtime state of the components before the trigger is polled for the first
     // time: a terrain must have its chunk states before `IsSettled` can hold the capture back.
-    UpdateWorldTransforms()
-    Procedural::Update()
-    Terrain::Update(false)
+    // A non-running frame is the same setup the game does while paused: procedural geometry,
+    // world transforms and terrain, without touching the fixed loop or gameplay input.
+    GameLogic::Update(false)
     LogInfo(LogCategory.Script, "benchmark scene: {Scene::GetScenePath()}")
     if (!BenchRunner::IsAttached()) {
         let scene_path = Scene::GetScenePath()
@@ -111,34 +102,8 @@ def BenchUpdate() {
         return
     }
 
-    let steps = BenchRunner::StepsPerFrame()
-    if (steps > 0) {
-        // Fixed mode: one rendered frame is `steps` simulation ticks. The physics clock is not
-        // advanced, so every run performs the same number of ticks per frame on any machine.
-        for (i in range(steps)) {
-            SnapshotPrevWorldTransforms()
-            Schedule::Tick(Physics::kFixedStep)
-            Physics::Step()
-            Ecs::DispatchScripts()
-            UpdateWorldTransforms()
-        }
-        UpdateRenderTransforms(1.0f)
-    } else {
-        // The game's loop: the accumulator takes the real frame delta, so physics advances by
-        // `kFixedStep` whatever the frame rate is, and a slow frame gets more steps.
-        UpdateWorldTransforms()
-        Physics::BeginFixedFrame()
-        while (Physics::NextFixedStep()) {
-            SnapshotPrevWorldTransforms()
-            Schedule::Tick(Physics::kFixedStep)
-            Physics::Step()
-            Ecs::DispatchScripts()
-            UpdateWorldTransforms()
-        }
-        Physics::EndFixedFrame()
-        UpdateRenderTransforms(Physics::FixedAlpha())
-    }
-    Procedural::Update()
-    Terrain::Update(false)
+    // The same frame the game runs, in the game's order. `StepsPerFrame` is `0` in real time
+    // (the physics clock owns the cadence) and the fixed tick count in deterministic mode.
+    GameLogic::Update(true, BenchRunner::StepsPerFrame())
     BenchRunner::FrameEnd()
 }
