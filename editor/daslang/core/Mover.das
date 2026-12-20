@@ -6,6 +6,7 @@ module Mover shared
 require math
 require daslib/math_boost
 require tryengine/ecs/Ecs
+require tryeditor/core/EditorTypes
 require tryengine/ecs/EcsMacros
 require tryengine/core/Input
 require tryengine/ecs/Types

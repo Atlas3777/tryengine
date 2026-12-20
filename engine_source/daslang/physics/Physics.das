@@ -45,12 +45,15 @@ struct FixedClock {
     accumulator : float = 0.0f
     alpha : float = 0.0f
     steps : int = 0
+    //! Zero selects the stall cap; a host's deterministic frame sets the exact tick count.
+    max_steps : int = 0
 }
 
 def public ResetFixedClock(var clock : FixedClock&) {
     clock.accumulator = 0.0f
     clock.alpha = 0.0f
     clock.steps = 0
+    clock.max_steps = 0
 }
 
 //! Adds one frame of physics time. Call once per frame, before the fixed loop.
@@ -59,13 +62,15 @@ def public BeginFixedFrame(var clock : FixedClock&; dt : float) {
         clock.accumulator += dt
     }
     clock.steps = 0
+    clock.max_steps = 0
     clock.alpha = clock.accumulator / kFixedStep
 }
 
 //! Yields one fixed tick, or false when the accumulator is empty or the catch-up limit is
 //! reached. The loop body is the game's: this function only moves the clock.
 def public NextFixedStep(var clock : FixedClock&) : bool {
-    if (clock.accumulator < kFixedStep || clock.steps >= kMaxFixedSteps) {
+    let limit = clock.max_steps > 0 ? clock.max_steps : kMaxFixedSteps
+    if (clock.accumulator < kFixedStep || clock.steps >= limit) {
         return false
     }
     clock.accumulator -= kFixedStep
@@ -76,9 +81,11 @@ def public NextFixedStep(var clock : FixedClock&) : bool {
 
 //! Drops the backlog after the catch-up limit. Call once per frame after the fixed loop.
 def public EndFixedFrame(var clock : FixedClock&) {
-    if (clock.steps >= kMaxFixedSteps) {
+    let limit = clock.max_steps > 0 ? clock.max_steps : kMaxFixedSteps
+    if (clock.steps >= limit) {
         clock.accumulator = 0.0f
-        clock.alpha = 0.0f
+        // A deterministic frame renders the pose of the last tick it just ran.
+        clock.alpha = clock.max_steps > 0 ? 1.0f : 0.0f
     }
 }
 
@@ -111,10 +118,33 @@ def private PhysicsDelta() : float {
     return TimeDelta(g_physics_clock)
 }
 
+var private g_fixed_steps : int = 0
+
+//! A host's deterministic frame: `steps > 0` makes the next frame run exactly that many
+//! fixed ticks without reading the physics clock; `0` returns to the clock. A deterministic
+//! host sets this per frame; a game leaves it at zero.
+def public SetFixedSteps(steps : int) {
+    g_fixed_steps = max(0, steps)
+}
+
+//! One frame of the shared physics clock with an explicit delta. Gameplay passes the game
+//! world clock delta so pause and time scaling stop simulation; `0` selects a host's fixed
+//! step override set by `SetFixedSteps`.
+def public BeginFixedFrame(dt : float) {
+    if (g_fixed_steps > 0) {
+        g_fixed_clock.accumulator = float(g_fixed_steps) * kFixedStep
+        g_fixed_clock.alpha = 0.0f
+        g_fixed_clock.steps = 0
+        g_fixed_clock.max_steps = g_fixed_steps
+        return
+    }
+    BeginFixedFrame(g_fixed_clock, dt)
+}
+
 //! One frame of the shared physics clock. The game does not pass its world-clock delta:
 //! physics advances on its own time, and `Step` uses `kFixedStep`.
 def public BeginFixedFrame() {
-    BeginFixedFrame(g_fixed_clock, PhysicsDelta())
+    BeginFixedFrame(PhysicsDelta())
 }
 
 def public NextFixedStep() : bool {

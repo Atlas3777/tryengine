@@ -7,6 +7,7 @@ module SceneViewPort shared
 require tryengine/core/Profiling
 require tryengine/core/AsyncTaskManager
 require tryengine/ecs/Ecs
+require tryeditor/core/EditorTypes
 require tryengine/ecs/EcsMacros
 require tryengine/core/Log
 require tryengine/world/Prefab

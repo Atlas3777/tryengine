@@ -9,6 +9,8 @@ nodes: Node[] = [
 				fov: f32 = 70
 				near_plane: f32 = 0.1
 			}
+			MainCameraTag = {
+			}
 			Name = {
 				value: string = "Camera"
 			}

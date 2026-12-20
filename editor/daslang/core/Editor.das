@@ -3,6 +3,7 @@ options relaxed_assign = false
 
 module Editor shared public
 
+require tryeditor/core/EditorCamera
 require tryeditor/core/Mover
 require tryeditor/panels/debug/DebugRender
 require tryeditor/core/EditorHotkeys
@@ -15,6 +16,7 @@ require game/Game
 
 require math
 require tryengine/ecs/Ecs
+require tryeditor/core/EditorTypes
 require tryengine/ecs/EcsMacros
 require tryengine/core/Log
 require tryengine/world/Terrain
@@ -97,6 +99,7 @@ def private OnSceneLoaded(name : string; path : string; empty : bool) {
         EcsSet(game_camera, Name(value = "Game Camera"))
         ApplyEntityTransform(game_camera, float3(0.0f, 0.0f, 5.0f), float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
         EcsSet(game_camera, Camera())
+        EcsSet(game_camera, MainCameraTag())
 
         let dir_light = Spawn()
         EcsSet(dir_light, Name(value = "Directional Light"))
@@ -197,6 +200,7 @@ def public SetSunShadowsCascaded(cascaded : bool) {
 
 [export]
 def EditorStart(){
+    SetInputSource()
     TimeAttach(editor_clock)
     init_quadtree_debug()
     RegisterSceneLoadedListener(@@OnSceneLoaded)
@@ -254,7 +258,13 @@ def EditorUpdate(){
         // so the interpolation pass draws the current pose (`alpha = 1`) instead of blending.
         UpdateWorldTransforms()
         UpdateRenderTransforms(1.0f)
-        Terrain::Update(true)
+        var focus = float3(0.0f, 0.0f, 0.0f)
+        var have_focus = false
+        query() $(world : WorldTransform; camera : Camera; tag : EditorCameraTag) {
+            focus = world.position
+            have_focus = true
+        }
+        Terrain::Update(focus, have_focus)
     }
     // Edit mode has no player loop, so the editor is the one that publishes: panel and scene
     // actions reach scripts here, at the end of the frame. Play already published inside

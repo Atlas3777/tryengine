@@ -1,14 +1,16 @@
 options gen2
 options relaxed_assign = false
 
-//! Headless check for the camera query used by game/scripts/gameplay/Player.das: only a `Camera`
-//! without the editor-camera marker is moved. Runs without physics.
+//! Headless check for the camera query used by game/scripts/gameplay/Player.das: only the
+//! `Camera` marked `MainCameraTag` is moved; the editor camera has no such marker. Runs without
+//! physics.
 
 require math
 require tryengine/ecs/Ecs
 require tryengine/ecs/EcsMacros
 require tryengine/ecs/TransformSystem
 require tryengine/ecs/Types
+require tryeditor/core/EditorTypes
 
 var g_failures : int
 
@@ -32,6 +34,7 @@ def main() : int {
     ApplyEntityTransform(game_camera, float3(0.0f, 0.0f, 1.0f),
                          float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
     EcsSet(game_camera, Camera())
+    EcsSet(game_camera, MainCameraTag())
 
     let editor_camera = Spawn()
     EcsSet(editor_camera, Name(value = "EditorCamera"))
@@ -46,10 +49,7 @@ def main() : int {
                          float4(0.0f, 0.0f, 0.0f, 1.0f), float3(1.0f, 1.0f, 1.0f))
 
     let eye = float3(2.0f, 3.0f, 4.0f)
-    query() $(eid : EntityId; transform : Transform; camera : Camera) {
-        if (EcsHas(eid, type<EditorCameraTag>)) {
-            return
-        }
+    query() $(eid : EntityId; transform : Transform; camera : Camera; main : MainCameraTag) {
         transform.position = eye
         transform.rotation = float4(0.0f, 0.0f, 0.0f, 1.0f)
     }

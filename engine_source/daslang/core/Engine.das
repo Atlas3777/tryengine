@@ -7,7 +7,6 @@ options intern_strings
 module Engine shared public
 
 require tryengine/core/AsyncTaskManager
-require tryengine/core/Input
 require tryengine/core/Profiling
 require daslib/just_in_time
 require tryengine/core/Time
@@ -41,5 +40,4 @@ def EngineCollectGarbage() {
 [export]
 def EngineStart() {
     TimeInit()
-    SetInputSource()
 }

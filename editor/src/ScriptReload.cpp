@@ -14,7 +14,7 @@ void ScriptReload::ReinitializeContext(tryengine::core::ScriptSystem& system) {
     live_host_set_is_reload(true);
 
     // Новый контекст получает тот же старт, что и первый: корневой клок и InputSource из
-    // EngineStart, подписки и editor-камеру из EditorStart. Состояние возвращают @live-хуки
+    // EngineStart, input source и подписки/editor-камеру из EditorStart. Состояние возвращают @live-хуки
     // движка и координатор перезагрузки, который выполняется уже после этого.
     system.InvokeFunctionFast<"EngineStart">();
     system.InvokeFunctionFast<"EditorStart">();

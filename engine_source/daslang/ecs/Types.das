@@ -327,13 +327,12 @@ struct DirectionalLight {
     latitude    : float = 68.0f
 }
 
-// Editor-only marker of the editor camera. It lives here, not in the editor, because the
-// render pass of the engine has to tell the two cameras apart: the game camera is every
-// `Camera` without this marker. Never saved and never drawn.
-[Component(hidden, transient)]
-struct EditorCameraTag {
-    enabled : bool = true
-    //! Flight speed in units per second. The editor's Mover changes it with the mouse wheel and
-    //! scales it while Shift/Ctrl is held; it is editor state, so it is transient like the tag.
-    speed   : float = 3.0f
+//! Marks the scene's main camera: the camera game systems and the renderer use. The editor's
+//! viewport camera is editor state and never carries this marker, so a query for the game
+//! camera selects this tag and does not ask what else a `Camera` entity is.
+[Component(hidden)]
+struct MainCameraTag {
+    //! ECS rows cannot be zero-width; the marker itself carries no user data.
+    @hide
+    marker : uint8 = 0u
 }

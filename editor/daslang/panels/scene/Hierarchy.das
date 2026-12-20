@@ -19,6 +19,7 @@ require imgui/imgui_style_builtin
 require ?live_host live_host
 require ?live_host live/live_vars
 require tryengine/ecs/Ecs
+require tryeditor/core/EditorTypes
 require tryengine/ecs/EcsMacros
 require tryengine/core/Profiling
 require tryengine/ecs/TransformSystem

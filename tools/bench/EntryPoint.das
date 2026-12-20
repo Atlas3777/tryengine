@@ -26,6 +26,7 @@ require tryengine/core/AsyncTaskManager
 require tryengine/core/Engine
 require tryengine/core/Input
 require tryengine/core/Log
+require tryengine/core/Time
 require tryengine/ecs/TransformSystem
 require tryengine/physics/Physics
 require tryengine/render/Procedural
@@ -55,7 +56,7 @@ def private OnSceneLoaded() {
     // time: a terrain must have its chunk states before `IsSettled` can hold the capture back.
     UpdateWorldTransforms()
     Procedural::Update()
-    Terrain::Update(false)
+    Terrain::Update()
     LogInfo(LogCategory.Script, "benchmark scene: {Scene::GetScenePath()}")
     if (!BenchRunner::IsAttached()) {
         let scene_path = Scene::GetScenePath()
@@ -69,6 +70,7 @@ def private OnSceneLoaded() {
 [export]
 def BenchStart() {
     BenchRunner::EnableHost()
+    RegisterGameTime()
     Physics::ResetFixedClock()
     g_scene = env_value_of("TRY_BENCH_SCENE")
     if (empty(g_scene)) {
@@ -105,10 +107,10 @@ def BenchUpdate() {
         return
     }
 
-    // The same frame the game runs, in the game's order, including its UI. The benchmark has
-    // no input source; `StepsPerFrame` is `0` in real time (the physics clock owns the
+    // The same frame the game runs, in the game's order, including its UI. The benchmark never
+    // installs an input source; `StepsPerFrame` is `0` in real time (the game clock owns the
     // cadence) and the fixed tick count in deterministic mode.
-    GameLogic::SetBenchmarkFrame(BenchRunner::StepsPerFrame())
+    Physics::SetFixedSteps(BenchRunner::StepsPerFrame())
     GameLogic::Update()
     BenchRunner::FrameEnd()
 }

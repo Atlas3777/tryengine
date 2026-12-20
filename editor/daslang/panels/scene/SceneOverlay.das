@@ -18,6 +18,7 @@ module SceneOverlay shared public
 require math
 require daslib/math_boost
 require tryengine/ecs/Ecs
+require tryeditor/core/EditorTypes
 require tryengine/ecs/EcsMacros
 require tryengine/ecs/Types
 require tryengine/core/Profiling

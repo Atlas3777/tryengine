@@ -21,6 +21,7 @@ module UndoRedo shared public
 
 require daslib/linq
 require tryengine/ecs/Ecs
+require tryeditor/core/EditorTypes
 require tryengine/ecs/EcsIO
 require tryengine/ecs/EcsMacros
 require tryengine/inspect/Inspect

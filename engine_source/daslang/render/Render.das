@@ -359,8 +359,6 @@ struct CameraC {
     position : float3
 }
 
-var editor_cameraC : CameraC
-
 def private FillCamera(var out : CameraC; world : WorldTransform; camera : Camera; viewport_size : float2) {
     out.position = world.position
 
@@ -378,25 +376,19 @@ def private FillCamera(var out : CameraC; world : WorldTransform; camera : Camer
     out.proj[1][1] *= -1.0f
 }
 
-[export]
-def GetEditorCamera(viewport_size : float2) : CameraC? {
-    query() $(world : WorldTransform; camera : Camera; tag : EditorCameraTag) {
-        FillCamera(editor_cameraC, world, camera, viewport_size)
-    }
-
-    return unsafe(addr(editor_cameraC))
+//! View/projection data for one camera entity. The edit-mode host builds the editor camera
+//! from its own editor type; the game renderer reads the camera marked by `MainCameraTag`.
+def public CameraFor(world : WorldTransform; camera : Camera; viewport_size : float2) : CameraC {
+    var out = CameraC()
+    FillCamera(out, world, camera, viewport_size)
+    return out
 }
 
 var game_cameraC : CameraC
 
 [export]
 def GetGameCamera(viewport_size : float2) : CameraC? {
-    query() $(eid : EntityId; world : WorldTransform; camera : Camera) {
-        // The editor camera is a `Camera` too; it is editor state layered over the game and
-        // must not become the game camera during Play.
-        if (EcsHas(eid, type<EditorCameraTag>)) {
-            return
-        }
+    query() $(world : WorldTransform; camera : Camera; main : MainCameraTag) {
         FillCamera(game_cameraC, world, camera, viewport_size)
     }
 

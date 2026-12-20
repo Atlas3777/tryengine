@@ -416,28 +416,22 @@ def private SyncTerrain(var state : TerrainState&; t : Terrain; origin : float2;
     }
 }
 
-//! Updates every terrain for the active camera and regenerates only the chunks whose LOD moved.
-//! Call after the transform pass and before rendering. `editor_camera` selects the editor
-//! camera in Edit mode; the game (and Play) pass false and skip the editor camera.
-[profile(name = "Terrain.Update")]
-def public Update(editor_camera : bool) {
+//! Updates every terrain for the game's main camera and regenerates only the chunks whose LOD
+//! moved. Call after the transform pass and before rendering.
+def public Update() {
     var focus = float3(0.0f, 0.0f, 0.0f)
     var have_focus = false
-    query() $(eid : EntityId; world : WorldTransform; camera : Camera) {
-        if (editor_camera) {
-            if (EcsHas(eid, type<EditorCameraTag>)) {
-                focus = world.position
-                have_focus = true
-            }
-        } else {
-            if (EcsHas(eid, type<EditorCameraTag>)) {
-                return
-            }
-            focus = world.position
-            have_focus = true
-        }
+    query() $(world : WorldTransform; camera : Camera; main : MainCameraTag) {
+        focus = world.position
+        have_focus = true
     }
+    Update(focus, have_focus)
+}
 
+//! Same, with the focus point supplied by a host that renders through another camera (the
+//! editor viewport): the engine does not know editor camera types.
+[profile(name = "Terrain.Update")]
+def public Update(focus : float3; have_focus : bool) {
     var inscope eids : array<EntityId>
     var inscope terrains : array<Terrain>
     var inscope origins : array<float2>

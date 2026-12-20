@@ -9,8 +9,8 @@ module Game shared public
 //! The cycle is: the host calls `EngineStart` (from the engine module) and `GameStart` once the
 //! script context is up, then `GameUpdate` every frame. `GameStart` asks the loader for the one
 //! bundle; the loader reads documents and resources, and its callback applies the scene.
-//! `GameUpdate` delegates the world systems to `GameLogic.Update`, the order the benchmark
-//! host calls too.
+//! `GameUpdate` delegates the world systems to `GameLogic.Update`, so every host runs the same
+//! system order.
 //!
 //! The module requires its own files relatively (`ui/UiTheme`), because a game project is
 //! addressed by its own name inside the project and by `game/` from the editor. Both forms
@@ -21,6 +21,7 @@ module Game shared public
 require tryengine/core/AsyncTaskManager
 require tryengine/content/Loader
 require tryengine/core/Engine
+require tryengine/core/Input
 require tryengine/core/Log
 require tryengine/core/Time
 require tryengine/physics/Physics
@@ -34,9 +35,7 @@ let private kBundle : string = "game"
 let private kScene : string = "sample.scene"
 
 def private StartLoad(on_loaded : LoaderCallback) {
-    if (Loader::IsActive()) {
-        Loader::Abort()
-    }
+    Loader::Abort()
     var request <- LoaderRequest()
     request.AddBundle(kBundle)
     StartTask(Loader::Load(request, on_loaded))
@@ -56,6 +55,7 @@ def private OnUiRestored() {
 
 [export]
 def GameStart() {
+    SetInputSource()
     RegisterGameTime()
     Physics::ResetFixedClock()
     Ui::SetTheme(UiTheme::kTheme)

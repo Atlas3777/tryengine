@@ -439,16 +439,16 @@ def public SaveSceneAsync(path : string) : void {
     }
 }
 
-//! Roots of the open scene in save order. The editor camera is editor state, not scene
-//! content; an entity with no components at all (a freshly spawned empty one, or a runtime
-//! bridge holder) is not content either.
+//! Roots of the open scene in save order. A camera without `MainCameraTag` is editor state,
+//! not scene content; an entity with no components at all (a freshly spawned empty one, or a
+//! runtime bridge holder) is not content either.
 def private SceneRoots() : array<EntityId> {
     var roots : array<EntityId>
     query() $(eid : EntityId) {
         if (ParentOf(eid) != ECS_NULL_ENTITY) {
             return
         }
-        if (EcsHas(eid, type<EditorCameraTag>)) {
+        if (EcsHas(eid, type<Camera>) && !EcsHas(eid, type<MainCameraTag>)) {
             return
         }
         let ai = Ecs::ecs_entity_archetype(eid)

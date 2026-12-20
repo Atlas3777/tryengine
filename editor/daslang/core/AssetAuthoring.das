@@ -111,7 +111,7 @@ def public SceneTemplateText(name : string) : string {
         w |> write("kind: string = \"scene\"\n")
         w |> write("name: string = \"{name}\"\n")
         w |> write("nodes: Node[] = [\n")
-        w |> write("\t\{\n\t\tcomponents: Component[] = [\n\t\t\tCamera = \{\n\t\t\t\}\n\t\t\tName = \{\n\t\t\t\tvalue: string = \"Game Camera\"\n\t\t\t\}\n\t\t\tTransform = \{\n\t\t\t\tposition: f32x3 = [0 0 5]\n\t\t\t\trotation: f32x4 = [0 0 0 1]\n\t\t\t\tscale: f32x3 = [1 1 1]\n\t\t\t\}\n\t\t]\n\t\}\n")
+        w |> write("\t\{\n\t\tcomponents: Component[] = [\n\t\t\tCamera = \{\n\t\t\t\}\n\t\t\tMainCameraTag = \{\n\t\t\t\}\n\t\t\tName = \{\n\t\t\t\tvalue: string = \"Game Camera\"\n\t\t\t\}\n\t\t\tTransform = \{\n\t\t\t\tposition: f32x3 = [0 0 5]\n\t\t\t\trotation: f32x4 = [0 0 0 1]\n\t\t\t\tscale: f32x3 = [1 1 1]\n\t\t\t\}\n\t\t]\n\t\}\n")
         w |> write("\t\{\n\t\tcomponents: Component[] = [\n\t\t\tDirectionalLight = \{\n\t\t\t\}\n\t\t\tName = \{\n\t\t\t\tvalue: string = \"Directional Light\"\n\t\t\t\}\n\t\t\tTransform = \{\n\t\t\t\tposition: f32x3 = [3 -4 4]\n\t\t\t\trotation: f32x4 = [0 0 0 1]\n\t\t\t\tscale: f32x3 = [1 1 1]\n\t\t\t\}\n\t\t]\n\t\}\n")
         w |> write("\t\{\n\t\tcomponents: Component[] = [\n\t\t\tName = \{\n\t\t\t\tvalue: string = \"Sky\"\n\t\t\t\}\n\t\t\tSky = \{\n\t\t\t\}\n\t\t]\n\t\}\n")
         w |> write("]\nrelations: Relation[] = []\n")
