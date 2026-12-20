@@ -210,8 +210,8 @@ struct CharacterDesc {
     max_slope_angle : float = 45.0f
     //! Jump speed along Z, m/s.
     jump_speed : float = 5.0f
-    //! Optional ECS owner: its Transform follows the capsule center. Must be a root: a
-    //! child's local Transform is not a world pose, so a parented character is not synced.
+    //! Optional ECS owner: its Transform follows the capsule center. The pose is world space;
+    //! a child entity's local Transform is composed through its parents when read and written.
     //! One character per entity; creating another for the same entity drops the previous.
     entity : EntityId = INVALID_ENTITY_ID
 }
@@ -247,8 +247,9 @@ struct RaycastResult {
 // Colliders are one component per primitive, so the Inspector shows exactly the fields
 // that shape has. An entity with a collider but without RigidBody is a static part of
 // the level; RigidBody upgrades it to kinematic or dynamic. Physics owns one body per
-// root entity: the component sync creates it on the first Update after the components
-// appear and recreates it when an authored field changes.
+// entity, root or child: its pose is the entity's world pose, so a collider on a prefab
+// child works through the hierarchy. The component sync creates the body on the first
+// Update after the components appear and recreates it when an authored field changes.
 
 [Component]
 struct RigidBody {
@@ -476,13 +477,13 @@ def private CharacterSignature(desc : CharacterDesc) : uint64 {
     return hash
 }
 
-def private MakeBodyDesc(transform : Transform; settings : RigidBody; shape : PhysicsShape;
+def private MakeBodyDesc(world : WorldTransform; settings : RigidBody; shape : PhysicsShape;
                          half_extents : float3; radius : float; half_height : float) : PhysicsBodyDesc {
     var desc = PhysicsBodyDesc()
     desc.shape = shape
     desc.motion = MotionFromInt(settings.motion)
-    desc.position = transform.position
-    desc.rotation = transform.rotation
+    desc.position = world.position
+    desc.rotation = world.rotation
     desc.half_extents = half_extents
     desc.radius = radius
     desc.half_height = half_height
@@ -491,6 +492,16 @@ def private MakeBodyDesc(transform : Transform; settings : RigidBody; shape : Ph
     desc.restitution = settings.restitution
     desc.sensor = settings.sensor
     return <- desc
+}
+
+//! World pose for a physics owner. A root uses its local Transform directly; a child is
+//! composed through its ancestors. The local Transform is passed so a root query does not
+//! walk a hierarchy of one.
+def private PhysicsWorld(eid : EntityId; local : Transform) : WorldTransform {
+    if (ParentOf(eid) == ECS_NULL_ENTITY) {
+        return MakeWorld(local)
+    }
+    return WorldTransformOf(eid)
 }
 
 // The reconciliation pass runs inside query scopes, where an immediate structural change is
@@ -512,13 +523,14 @@ def private RemoveCharacterBodyComponent(eid : EntityId) {
     Ecs::EcsRemove(eid, type<CharacterBody>)
 }
 
-//! Builds the character description from the authored components. The entity Transform is the
-//! capsule center, like a body's; CharacterDesc::position is the feet.
-def private MakeCharacterDesc(transform : Transform; settings : CharacterController;
+//! Builds the character description from the authored components at the entity's world pose.
+//! The entity Transform (composed through its parents) is the capsule center, like a body's;
+//! CharacterDesc::position is the feet.
+def private MakeCharacterDesc(world : WorldTransform; settings : CharacterController;
                               capsule : CapsuleCollider) : CharacterDesc {
     var desc = CharacterDesc()
-    desc.position = transform.position - float3(0.0f, 0.0f, capsule.radius + capsule.half_height)
-    desc.rotation = transform.rotation
+    desc.position = world.position - float3(0.0f, 0.0f, capsule.radius + capsule.half_height)
+    desc.rotation = world.rotation
     desc.radius = capsule.radius
     desc.half_height = capsule.half_height
     desc.mass = settings.mass
@@ -530,20 +542,10 @@ def private MakeCharacterDesc(transform : Transform; settings : CharacterControl
 
 //! Brings one character entity in line with its components. Called from inside a query, so
 //! component changes are only queued; ReconcileCharacters commits after all queries.
-def private EnsureCharacterForCollider(eid : EntityId; desc : CharacterDesc; parented : bool) : bool {
+def private EnsureCharacterForCollider(eid : EntityId; desc : CharacterDesc) : bool {
     let signature = CharacterSignature(desc)
     var current : CharacterBody = CharacterBody()
     EcsTryGet(eid, type<CharacterBody>, current)
-
-    // A child's local Transform is not a world pose, so components do not own a character there.
-    if (parented) {
-        if (current.handle != 0ul) {
-            PhysicsDestroyCharacter(current.handle)
-            RemoveCharacterBodyComponent(eid)
-            return true
-        }
-        return false
-    }
 
     if (current.handle != 0ul && current.signature == signature && PhysicsIsCharacterAlive(current.handle)) {
         return false
@@ -567,30 +569,12 @@ def private EnsureCharacterForCollider(eid : EntityId; desc : CharacterDesc; par
     return true
 }
 
-//! A child's local Transform is not a world pose; an orphan whose parent was deleted is a
-//! root, the same rule TransformSystem follows.
-def private HasLiveParent(eid : EntityId) : bool {
-    // A ChildOf pair to a destroyed target is removed by the relationship cleanup, so a
-    // non-null parent is a live one.
-    return ParentOf(eid) != ECS_NULL_ENTITY
-}
-
 //! Brings one collider entity in line with its components. Called from inside a query, so
 //! component changes are only queued; ReconcileComponents commits after all queries.
-def private EnsureBodyForCollider(eid : EntityId; desc : PhysicsBodyDesc; parented : bool) : bool {
+def private EnsureBodyForCollider(eid : EntityId; desc : PhysicsBodyDesc) : bool {
     let signature = BodySignature(desc)
     var current : PhysicsBody = PhysicsBody()
     EcsTryGet(eid, type<PhysicsBody>, current)
-
-    // A child's local Transform is not a world pose, so components do not own a body there.
-    if (parented) {
-        if (current.handle != 0ul) {
-            PhysicsDestroyBody(current.handle)
-            RemovePhysicsBodyComponent(eid)
-            return true
-        }
-        return false
-    }
 
     if (current.handle != 0ul && current.managed && current.signature == signature &&
         PhysicsIsBodyAlive(current.handle)) {
@@ -631,45 +615,50 @@ def private ReconcileComponents() {
 
     query() $(eid : EntityId; transform : Transform; boxCollider : BoxCollider) {
         REQUIRE_NOT(CharacterController)
-        let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Box,
+        let world = PhysicsWorld(eid, transform)
+        let desc = MakeBodyDesc(world, ColliderSettings(eid), PhysicsShape.Box,
                                 boxCollider.half_extents, 0.0f, 0.0f)
-        if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
+        if (EnsureBodyForCollider(eid, desc)) {
             changed = true
         }
     }
 
     query() $(eid : EntityId; transform : Transform; sphereCollider : SphereCollider) {
         REQUIRE_NOT(BoxCollider, CharacterController)
-        let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Sphere,
+        let world = PhysicsWorld(eid, transform)
+        let desc = MakeBodyDesc(world, ColliderSettings(eid), PhysicsShape.Sphere,
                                 float3(0.0f, 0.0f, 0.0f), sphereCollider.radius, 0.0f)
-        if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
+        if (EnsureBodyForCollider(eid, desc)) {
             changed = true
         }
     }
 
     query() $(eid : EntityId; transform : Transform; capsuleCollider : CapsuleCollider) {
         REQUIRE_NOT(BoxCollider, SphereCollider, CharacterController)
-        let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Capsule,
+        let world = PhysicsWorld(eid, transform)
+        let desc = MakeBodyDesc(world, ColliderSettings(eid), PhysicsShape.Capsule,
                                 float3(0.0f, 0.0f, 0.0f), capsuleCollider.radius, capsuleCollider.half_height)
-        if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
+        if (EnsureBodyForCollider(eid, desc)) {
             changed = true
         }
     }
 
     query() $(eid : EntityId; transform : Transform; cylinderCollider : CylinderCollider) {
         REQUIRE_NOT(BoxCollider, SphereCollider, CapsuleCollider, CharacterController)
-        let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Cylinder,
+        let world = PhysicsWorld(eid, transform)
+        let desc = MakeBodyDesc(world, ColliderSettings(eid), PhysicsShape.Cylinder,
                                 float3(0.0f, 0.0f, 0.0f), cylinderCollider.radius, cylinderCollider.half_height)
-        if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
+        if (EnsureBodyForCollider(eid, desc)) {
             changed = true
         }
     }
 
     query() $(eid : EntityId; transform : Transform; planeCollider : PlaneCollider) {
         REQUIRE_NOT(BoxCollider, SphereCollider, CapsuleCollider, CylinderCollider, CharacterController)
-        let desc = MakeBodyDesc(transform, ColliderSettings(eid), PhysicsShape.Plane,
+        let world = PhysicsWorld(eid, transform)
+        let desc = MakeBodyDesc(world, ColliderSettings(eid), PhysicsShape.Plane,
                                 planeCollider.half_extents, 0.0f, 0.0f)
-        if (EnsureBodyForCollider(eid, desc, HasLiveParent(eid))) {
+        if (EnsureBodyForCollider(eid, desc)) {
             changed = true
         }
     }
@@ -712,8 +701,9 @@ def private ReconcileCharacters() {
 
     query() $(eid : EntityId; transform : Transform; capsuleCollider : CapsuleCollider;
               characterController : CharacterController) {
-        let desc = MakeCharacterDesc(transform, characterController, capsuleCollider)
-        if (EnsureCharacterForCollider(eid, desc, HasLiveParent(eid))) {
+        let world = PhysicsWorld(eid, transform)
+        let desc = MakeCharacterDesc(world, characterController, capsuleCollider)
+        if (EnsureCharacterForCollider(eid, desc)) {
             changed = true
         }
     }
@@ -742,13 +732,14 @@ def private SamePoseRotation(a : float4; b : float4) : bool {
     return abs(dot) >= 1.0f - 1e-4f
 }
 
-//! Bodies follow their entity pose. Static and kinematic bodies always do: the Inspector
-//! can move a level collider and a moving platform needs its new pose before the step.
-//! A managed dynamic body is pushed only when Transform differs from the pose PhysicsSync
-//! last wrote, which is exactly the gizmo/Inspector edit case; otherwise Jolt owns it.
-//! Pushes entity poses into static and kinematic bodies, and detects a body whose owner is
-//! gone: a deleted entity has no PhysicsBody component anymore, and a removed component is
-//! the supported way to drop a body. Orphans are collected first because BodyAt is dense.
+//! Bodies follow their entity's world pose. Static and kinematic bodies always do: the
+//! Inspector can move a level collider and a moving platform needs its new pose before the
+//! step. A managed dynamic body is pushed only when the world pose differs from the pose
+//! PhysicsSync last wrote, which is exactly the gizmo/Inspector edit case; otherwise Jolt
+//! owns it. Pushes entity poses into static and kinematic bodies, and detects a body whose
+//! owner is gone: a deleted entity has no PhysicsBody component anymore, and a removed
+//! component is the supported way to drop a body. Orphans are collected first because
+//! BodyAt is dense.
 [profile]
 def private PhysicsPushPoses() {
     var orphans : array<uint64>
@@ -778,18 +769,18 @@ def private PhysicsPushPoses() {
         if (PhysicsBodyIsHeightField(body)) {
             continue
         }
-        var transform : Transform = Transform()
-        if (!EcsTryGet(eid, type<Transform>, transform)) {
+        if (!EcsHas(eid, type<Transform>)) {
             continue
         }
+        let world = WorldTransformOf(eid)
         if (!dynamic) {
-            PhysicsSetBodyTransform(body, transform.position, transform.rotation)
+            PhysicsSetBodyTransform(body, world.position, world.rotation)
         } elif (managed) {
             let body_position = PhysicsGetBodyPosition(body)
             let body_rotation = PhysicsGetBodyRotation(body)
-            if (!SamePosePosition(transform.position, body_position) ||
-                !SamePoseRotation(transform.rotation, body_rotation)) {
-                PhysicsSetBodyTransform(body, transform.position, transform.rotation)
+            if (!SamePosePosition(world.position, body_position) ||
+                !SamePoseRotation(world.rotation, body_rotation)) {
+                PhysicsSetBodyTransform(body, world.position, world.rotation)
                 PhysicsSetLinearVelocity(body, float3(0.0f, 0.0f, 0.0f))
                 PhysicsSetAngularVelocity(body, float3(0.0f, 0.0f, 0.0f))
             }
@@ -800,22 +791,24 @@ def private PhysicsPushPoses() {
     }
 }
 
-//! Character entities follow their Transform the same way dynamic bodies do: a difference
+//! Character entities follow their world pose the same way dynamic bodies do: a difference
 //! between the entity pose and the character pose is an Inspector/gizmo edit, so the character
-//! is teleported there. The entity Transform is the capsule center; the character API takes the
-//! feet. An untouched character has equal poses, because CharacterSync wrote the Transform.
+//! is teleported there. The entity's world Transform is the capsule center; the character API
+//! takes the feet. An untouched character has equal poses, because CharacterSync wrote the
+//! Transform.
 [profile]
 def private CharacterPushPoses() {
-    query() $(transform : Transform; characterController : CharacterController;
+    query() $(eid : EntityId; transform : Transform; characterController : CharacterController;
               capsuleCollider : CapsuleCollider; characterBody : CharacterBody) {
         let handle = characterBody.handle
         if (handle != 0ul && PhysicsIsCharacterAlive(handle)) {
+            let world = PhysicsWorld(eid, transform)
             let center = PhysicsGetCharacterCenter(handle)
             let rotation = PhysicsGetCharacterRotation(handle)
-            if (!SamePosePosition(transform.position, center) || !SamePoseRotation(transform.rotation, rotation)) {
-                let feet = transform.position - float3(0.0f, 0.0f, capsuleCollider.radius + capsuleCollider.half_height)
+            if (!SamePosePosition(world.position, center) || !SamePoseRotation(world.rotation, rotation)) {
+                let feet = world.position - float3(0.0f, 0.0f, capsuleCollider.radius + capsuleCollider.half_height)
                 PhysicsSetCharacterPosition(handle, feet)
-                PhysicsSetCharacterRotation(handle, transform.rotation)
+                PhysicsSetCharacterRotation(handle, world.rotation)
             }
         }
     }
@@ -854,19 +847,17 @@ def private PhysicsSync() {
         }
         let position = PhysicsGetBodyPosition(body)
         let rotation = PhysicsGetBodyRotation(body)
-        var transform : Transform = Transform()
-        if (!EcsTryGet(eid, type<Transform>, transform)) {
+        if (!EcsHas(eid, type<Transform>)) {
             continue
         }
-        transform.position = position
-        transform.rotation = rotation
-        EcsSet(eid, transform)
+        SetEntityWorldPose(eid, WorldTransform(position = position, rotation = rotation))
     }
 }
 
 //! Copies each character's capsule center into the Transform of the entity it was created
-//! for. A character without an entity belongs to the caller and is left alone. Characters
-//! whose entity is gone are dropped here, the same way PhysicsPushPoses prunes bodies.
+//! for, composing the world pose back into the local space of a child. A character without
+//! an entity belongs to the caller and is left alone. Characters whose entity is gone are
+//! dropped here, the same way PhysicsPushPoses prunes bodies.
 def private CharacterSync() {
     var orphans : array<uint64>
     let count = PhysicsCharacterCount()
@@ -884,20 +875,12 @@ def private CharacterSync() {
             orphans |> push(character)
             continue
         }
-        // A child's local Transform is not a world pose, so components do not own a body
-        // there; the same rule applies to the entity a character follows.
-        if (ParentOf(eid) != ECS_NULL_ENTITY) {
-            continue
-        }
         let center = PhysicsGetCharacterCenter(character)
         let rotation = PhysicsGetCharacterRotation(character)
-        var transform : Transform = Transform()
-        if (!EcsTryGet(eid, type<Transform>, transform)) {
+        if (!EcsHas(eid, type<Transform>)) {
             continue
         }
-        transform.position = center
-        transform.rotation = rotation
-        EcsSet(eid, transform)
+        SetEntityWorldPose(eid, WorldTransform(position = center, rotation = rotation))
     }
     for (character in orphans) {
         PhysicsDestroyCharacter(character)

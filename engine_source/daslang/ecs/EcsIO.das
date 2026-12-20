@@ -241,14 +241,70 @@ def public WriteNode(eid : Ecs::Entity) : string {
     return WriteTemplateOf(tpl, EcsTemplateKind.Prefab, "")
 }
 
+def private WriteStringList(var w : StringBuilderWriter; header : string; values : array<string>;
+                            depth : int) {
+    if (empty(values)) return
+    write_chars(w, '\t', depth)
+    w |> write(header)
+    w |> write(" = [\n")
+    for (value in values) {
+        write_chars(w, '\t', depth + 1)
+        w |> write(ConfigFormat::write_config_string(value))
+        w |> write("\n")
+    }
+    write_chars(w, '\t', depth)
+    w |> write("]\n")
+}
+
+def private WriteOverrides(var w : StringBuilderWriter; overrides : array<Ecs::EcsTemplateNode?>;
+                           depth : int) {
+    if (empty(overrides)) return
+    write_chars(w, '\t', depth)
+    w |> write("overrides: Override[] = [\n")
+    for (ov in overrides) {
+        if (ov == null) continue
+        let o & = unsafe(*ov)
+        write_chars(w, '\t', depth + 1)
+        w |> write("\{\n")
+        write_chars(w, '\t', depth + 2)
+        w |> write("path: i32[] = [")
+        for (i in range(length(o.path))) {
+            if (i > 0) {
+                w |> write(" ")
+            }
+            w |> write("{o.path[i]}")
+        }
+        w |> write("]\n")
+
+        var entries : array<EntryText>
+        for (e in o.component_entries) {
+            if (e.serialized) {
+                entries |> push(EntryText(name = e.name, text = e.text))
+            }
+        }
+        SortEntries(entries)
+        WriteEntries(w, "components: Component[]", entries, depth + 2)
+
+        var scriptEntries : array<EntryText>
+        for (e in o.script_entries) {
+            if (e.serialized) {
+                scriptEntries |> push(EntryText(name = e.name, text = e.text))
+            }
+        }
+        WriteEntries(w, "scripts: Script[]", scriptEntries, depth + 2)
+        WriteStringList(w, "removed_components: string[]", o.removed_components, depth + 2)
+        WriteStringList(w, "removed_scripts: string[]", o.removed_scripts, depth + 2)
+        write_chars(w, '\t', depth + 1)
+        w |> write("}\n")
+    }
+    write_chars(w, '\t', depth)
+    w |> write("]\n")
+}
+
 def public WriteTemplateOf(var tpl : Ecs::EcsTemplate; kind : EcsTemplateKind = EcsTemplateKind.Scene;
                            name : string = "") : string {
     //! Serializes a ready spawn plan. Components are sorted by type name, scripts keep attach
     //! order, object fields are sorted by key: the same world always gives the same text.
-    var componentHashes : array<uint64>
-    for (h in keys(g_io_components)) {
-        componentHashes |> push(h)
-    }
     return build_string() $(var w) {
         w |> write("version: u32 = {TEMPLATE_VERSION}\n")
         w |> write("kind: string = ")
@@ -267,25 +323,23 @@ def public WriteTemplateOf(var tpl : Ecs::EcsTemplate; kind : EcsTemplateKind = 
             for (i in range(length(tpl.nodes))) {
                 var n & = unsafe(*(tpl.nodes[i]))
                 var entries : array<EntryText>
-                for (h in componentHashes) {
-                    let r = g_io_components[h].write(n.eid)
-                    if (r.present) {
-                        entries |> push(EntryText(name = g_io_components[h].name, text = r.text))
+                for (e in n.component_entries) {
+                    if (e.serialized) {
+                        entries |> push(EntryText(name = e.name, text = e.text))
                     }
                 }
                 SortEntries(entries)
                 var scriptEntries : array<EntryText>
-                for (s in Ecs::ScriptsOn(n.eid)) {
-                    if (!key_exists(g_io_scripts, s)) continue
-                    let r = g_io_scripts[s].write(n.eid)
-                    if (r.present) {
-                        scriptEntries |> push(EntryText(name = g_io_scripts[s].name, text = r.text))
+                for (e in n.script_entries) {
+                    if (e.serialized) {
+                        scriptEntries |> push(EntryText(name = e.name, text = e.text))
                     }
                 }
 
                 write_chars(w, '\t', 1)
                 if (n.parent < 0 && n.prefab == 0ul && length(entries) == 0 &&
-                    length(scriptEntries) == 0) {
+                    length(scriptEntries) == 0 && length(n.removed_components) == 0 &&
+                    length(n.removed_scripts) == 0 && length(n.overrides) == 0) {
                     // An empty root is one token; nothing to indent.
                     w |> write("\{\}\n")
                     continue
@@ -301,6 +355,9 @@ def public WriteTemplateOf(var tpl : Ecs::EcsTemplate; kind : EcsTemplateKind = 
                 }
                 WriteEntries(w, "components: Component[]", entries, 2)
                 WriteEntries(w, "scripts: Script[]", scriptEntries, 2)
+                WriteStringList(w, "removed_components: string[]", n.removed_components, 2)
+                WriteStringList(w, "removed_scripts: string[]", n.removed_scripts, 2)
+                WriteOverrides(w, n.overrides, 2)
                 write_chars(w, '\t', 1)
                 w |> write("}\n")
             }
@@ -340,6 +397,23 @@ def public WriteTemplateRoots(roots : array<Ecs::Entity>; kind : EcsTemplateKind
     //! subtree before the plan is written.
     var tpl <- Ecs::CaptureTemplateRoots(roots)
     return WriteTemplateOf(tpl, kind, name)
+}
+
+//! Removal overrides travel as type names; the registry that maps a name to its type hash
+//! lives here, so spawn asks these callbacks instead of duplicating the map.
+[init]
+def ecs_io_remove_support() {
+    Ecs::RegisterTemplateRemoveSupport(
+        @(eid : EntityId; name : string) : void {
+            if (key_exists(g_io_component_names, name)) {
+                Ecs::EcsRemoveHash(eid, g_io_component_names[name])
+            }
+        },
+        @(eid : EntityId; name : string) : void {
+            if (key_exists(g_io_script_names, name)) {
+                Ecs::DetachScriptByHash(eid, g_io_script_names[name])
+            }
+        })
 }
 
 // ---------------------------------------------------------------- reader
@@ -394,6 +468,26 @@ def private CfgInt(var obj : table<string; ConfigFormat::StructField?>; name : s
     if (v is _uint64) return int(v as _uint64)
     Fail("field '{name}' is not an integer")
     return defaultValue
+}
+
+def private ParseStringArray(var cf : ConfigFormat::StructField?; var out : array<string>) : bool {
+    if (cf == null || !(cf.value is _array)) return false
+    var arr & = unsafe(cf.value as _array)
+    for (e in arr) {
+        if (e == null || !(e.value is _string)) return false
+        out |> push(e.value as _string)
+    }
+    return true
+}
+
+def private ParseIntArray(var cf : ConfigFormat::StructField?; var out : array<int>) : bool {
+    if (cf == null || !(cf.value is _array)) return false
+    var arr & = unsafe(cf.value as _array)
+    for (e in arr) {
+        if (e == null || !(e.value is _int)) return false
+        out |> push(e.value as _int)
+    }
+    return true
 }
 
 def private AddDependency(var deps : EcsTemplateDeps; kind : ContentDependencyKind; id : uint64) {
@@ -477,6 +571,93 @@ def private ParseValues(var cf : ConfigFormat::StructField?; var t : Ecs::EcsTem
     return true
 }
 
+def private ParseRemovedLists(var obj : table<string; ConfigFormat::StructField?>;
+                              var t : Ecs::EcsTemplate; idx : int) : bool {
+    if (key_exists(obj, "removed_components")) {
+        var cf = obj["removed_components"]
+        var names : array<string>
+        if (!ParseStringArray(cf, names)) {
+            Fail("'removed_components' is not a string array")
+            return false
+        }
+        for (name in names) {
+            unsafe {
+                (*t.nodes[idx]).removed_components |> push(name)
+            }
+        }
+    }
+    if (key_exists(obj, "removed_scripts")) {
+        var cf = obj["removed_scripts"]
+        var names : array<string>
+        if (!ParseStringArray(cf, names)) {
+            Fail("'removed_scripts' is not a string array")
+            return false
+        }
+        for (name in names) {
+            unsafe {
+                (*t.nodes[idx]).removed_scripts |> push(name)
+            }
+        }
+    }
+    return true
+}
+
+def private ParseOverrides(var cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate;
+                           owner : int; var deps : EcsTemplateDeps) : bool {
+    if (cf == null || !(cf.value is _array)) {
+        Fail("'overrides' is not an array")
+        return false
+    }
+    var arr & = unsafe(cf.value as _array)
+    for (oi in range(length(arr))) {
+        var entry = arr[oi]
+        if (entry == null || !(entry.value is _object)) {
+            Fail("an override is not an object")
+            return false
+        }
+        var obj & = unsafe(entry.value as _object)
+        if (!key_exists(obj, "path")) {
+            Fail("an override has no 'path'")
+            return false
+        }
+        var pathField = obj["path"]
+        var path : array<int>
+        if (!ParseIntArray(pathField, path)) {
+            Fail("an override path is not an int array")
+            return false
+        }
+        if (empty(path)) {
+            Fail("an override path is empty")
+            return false
+        }
+        for (part in path) {
+            if (part < 0) {
+                Fail("an override path has a negative index")
+                return false
+            }
+        }
+        var scratch <- Ecs::EcsTemplate()
+        let idx = Ecs::AddTemplateNode(scratch)
+        unsafe {
+            (*scratch.nodes[idx]).path <- clone(path)
+        }
+        if (key_exists(obj, "components")) {
+            var comps = obj["components"]
+            if (!ParseValues(comps, scratch, idx, false, deps)) return false
+        }
+        if (key_exists(obj, "scripts")) {
+            var scripts = obj["scripts"]
+            if (!ParseValues(scripts, scratch, idx, true, deps)) return false
+        }
+        if (!ParseRemovedLists(obj, scratch, idx)) {
+            return false
+        }
+        var ownerNode & = unsafe(*(t.nodes[owner]))
+        ownerNode.overrides |> push(scratch.nodes[idx])
+    }
+    return true
+}
+
 def private ParseNodes(var cf : ConfigFormat::StructField?; var t : Ecs::EcsTemplate;
                        var deps : EcsTemplateDeps) : bool {
     if (cf == null || !(cf.value is _array)) {
@@ -508,6 +689,15 @@ def private ParseNodes(var cf : ConfigFormat::StructField?; var t : Ecs::EcsTemp
         if (key_exists(nodeObj, "scripts")) {
             var scripts = nodeObj["scripts"]
             if (!ParseValues(scripts, t, idx, true, deps)) return false
+        }
+        if (!ParseRemovedLists(nodeObj, t, idx)) return false
+        if (key_exists(nodeObj, "overrides")) {
+            if (prefab == 0ul) {
+                Fail("node {ni} has overrides but no 'prefab'")
+                return false
+            }
+            var overrides = nodeObj["overrides"]
+            if (!ParseOverrides(overrides, t, idx, deps)) return false
         }
     }
     return true

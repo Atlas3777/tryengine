@@ -41,6 +41,59 @@ def public MakeWorld(local : Transform) : WorldTransform {
     return WorldTransform(position = local.position, rotation = local.rotation, scale = local.scale)
 }
 
+//! World pose of one entity composed through its live Transform chain. Physics works in
+//! world space, so a collider on a prefab child must not use the child's local Transform.
+//! The chain stops at an entity without a parent Transform: such a parent is a group node and
+//! its child starts a hierarchy at its own local Transform, the same rule the full pass uses.
+def public WorldTransformOf(eid : EntityId) : WorldTransform {
+    var chain : array<EntityId>
+    var cur = eid
+    while (cur != ECS_NULL_ENTITY) {
+        if (!EcsHas(cur, type<Transform>)) break
+        chain |> push(cur)
+        let parent = ParentOf(cur)
+        if (parent == ECS_NULL_ENTITY) break
+        if (!EcsHas(parent, type<Transform>)) break
+        cur = parent
+    }
+    var world = WorldTransform()
+    var has_parent = false
+    var i = length(chain) - 1
+    while (i >= 0) {
+        var local = Transform()
+        if (EcsTryGet(chain[i], type<Transform>, local)) {
+            world = has_parent ? ComposeWorld(world, local) : MakeWorld(local)
+            has_parent = true
+        }
+        i--
+    }
+    return world
+}
+
+//! Writes a world pose back to an entity's local Transform. A prefab child belongs to its
+//! parent's space, so a physics result in world space is converted through the parent's world
+//! pose. The entity's own scale is preserved: a body never changes scale.
+def public SetEntityWorldPose(eid : EntityId; world : WorldTransform) {
+    var local = Transform()
+    if (!EcsTryGet(eid, type<Transform>, local)) return
+    let parent = ParentOf(eid)
+    if (parent != ECS_NULL_ENTITY && EcsHas(parent, type<Transform>)) {
+        let parent_world = WorldTransformOf(parent)
+        let inverse = quat_conjugate(parent_world.rotation)
+        let relative = world.position - parent_world.position
+        let sx = abs(parent_world.scale.x) > 1e-6f ? parent_world.scale.x : 1.0f
+        let sy = abs(parent_world.scale.y) > 1e-6f ? parent_world.scale.y : 1.0f
+        let sz = abs(parent_world.scale.z) > 1e-6f ? parent_world.scale.z : 1.0f
+        let scaled = float3(relative.x / sx, relative.y / sy, relative.z / sz)
+        local.position = quat_mul_vec(inverse, scaled)
+        local.rotation = normalize(quat_mul(inverse, world.rotation))
+    } else {
+        local.position = world.position
+        local.rotation = world.rotation
+    }
+    EcsSet(eid, local)
+}
+
 //! Applies the authored transform and the derived one in one call. The world starts as the
 //! local value; the next pass composes the hierarchy.
 def public ApplyEntityTransform(eid : EntityId; transform : Transform) {

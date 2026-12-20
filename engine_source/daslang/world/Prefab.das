@@ -65,6 +65,41 @@ struct PrefabInstance {
     prefab : uint64 = 0ul
 }
 
+//! Identity of an entity expanded from a prefab document: the document and the node path
+//! from its root. Runtime-only; capture reads it to key descendant overrides, and a scene
+//! still writes only the instance reference.
+[Component(hidden, transient)]
+struct PrefabNode {
+    //! `<prefab id>|<node index>/<node index>/...`: one string field keeps the component
+    //! storage simple while carrying both the document and the path from its root.
+    value : string = ""
+}
+
+def private EncodeNodePath(prefab : uint64; path : array<int>) : string {
+    return build_string() $(var w) {
+        w |> write("{prefab:d}|")
+        for (i in range(length(path))) {
+            if (i > 0) {
+                w |> write("/")
+            }
+            w |> write("{path[i]}")
+        }
+    }
+}
+
+def private DecodeNodePath(text : string; var outPrefab : uint64&; var outPath : array<int>&) {
+    let bar = find(text, "|")
+    if (bar < 0) {
+        outPrefab = 0ul
+        return
+    }
+    outPrefab = to_uint64(slice(text, 0, bar))
+    for (part in split(slice(text, bar + 1, length(text)), "/")) {
+        if (empty(part)) continue
+        outPath |> push(int(part))
+    }
+}
+
 //! Wires `Ecs` to content: how to read/store the instance id and how to find a template by
 //! document id. Ecs would otherwise need Prefab, and Prefab already requires Ecs.
 [init]
@@ -102,6 +137,19 @@ def prefab_instance_support() {
                 return null
             }
             return g_values[id]
+        })
+    Ecs::RegisterPrefabNodeSupport(
+        @(eid : EntityId; prefab : uint64; path : array<int>) : void {
+            EcsSet(eid, PrefabNode(value = EncodeNodePath(prefab, path)))
+        },
+        @(eid : EntityId; var out : Ecs::PrefabNodeInfo) : bool {
+            if (!EcsHas(eid, type<PrefabNode>)) {
+                return false
+            }
+            var node <- default<PrefabNode>
+            EcsTryGet(eid, type<PrefabNode>, node)
+            DecodeNodePath(node.value, out.prefab, out.path)
+            return true
         })
 }
 

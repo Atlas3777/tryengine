@@ -1189,6 +1189,18 @@ def public EcsRemoveNow(e : EntityId; t : type<auto(TT)>) {
     }
 }
 
+//! Removes a component by its type hash. The text layer names types, not statically typed
+//! components, so a removal override resolves the name to a hash and lands here.
+def public EcsRemoveHash(e : EntityId; hash : uint64) {
+    if (key_exists(g_value_access, hash)) {
+        g_value_access[hash].remove(e)
+        return
+    }
+    unsafe {
+        remove_impl(e, hash)
+    }
+}
+
 //! Applies the structural queue: the barrier between "I edited entities" and "queries see
 //! it". Value writes need no commit; adds, removals, destroys and pair changes do.
 def public commit() {
@@ -3599,6 +3611,16 @@ def public InheritFrom(e : Entity; base : Entity) {
 // template itself has no annotation of its own. Nodes are heap objects because a node owns
 // arrays of closures and is not copyable.
 
+struct public EcsTemplateEntry {
+    //! Registered component/script type name.
+    name : string
+    //! Canonical text of the value, the same form the writer stores.
+    text : string
+    //! False for a transient component captured from a live entity: it stays in the spawn
+    //! lambdas but never reaches text.
+    serialized : bool = true
+}
+
 struct public EcsTemplateNode {
     parent     : int = -1
     //! Prefab document this node instantiates (0 = a plain node). The spawn expands the
@@ -3608,6 +3630,21 @@ struct public EcsTemplateNode {
     eid        : Entity = ECS_NULL_ENTITY
     components : array<lambda<(eid : Entity) : void>>
     scripts    : array<lambda<(eid : Entity) : void>>
+    //! Text form of `components`/`scripts`, parallel to those arrays. The prefab baseline
+    //! keeps the values a prefab document wrote; capture uses them to decide which values
+    //! of a live prefab descendant are real overrides.
+    component_entries : array<EcsTemplateEntry>
+    script_entries    : array<EcsTemplateEntry>
+    //! Components/scripts the node removes from its prefab baseline. Root overrides use these
+    //! on the instance node; descendant overrides use them on an override record.
+    removed_components : array<string>
+    removed_scripts    : array<string>
+    //! Descendant overrides of a prefab instance. Each entry is an `EcsTemplateNode` whose
+    //! `path` addresses a prefab node and whose component/script/removal lists are the patch.
+    overrides : array<EcsTemplateNode?>
+    //! Node-index path from the prefab root; empty for ordinary nodes, non-empty for an
+    //! override record.
+    path : array<int>
 }
 
 struct public EcsTemplateRelation {
@@ -3625,6 +3662,45 @@ struct public EcsTemplate {
 }
 
 var g_component_capture : table<uint64; lambda<(var t : EcsTemplate; idx : int; eid : Entity) : void>>
+
+//! Runtime identity of an entity expanded from a prefab document: which prefab owns it and
+//! where it sits in that document's node tree. Prefab does not define the storage; it
+//! registers the mark and lookup callbacks, keeping Ecs below Prefab.
+struct public PrefabNodeInfo {
+    prefab : uint64 = 0ul
+    path   : array<int>
+}
+
+typedef public PrefabNodeMarker = lambda<(eid : Entity; prefab : uint64; path : array<int>) : void>
+typedef public PrefabNodeLookup = lambda<(eid : Entity; var out : PrefabNodeInfo) : bool>
+
+var g_prefab_node_mark : PrefabNodeMarker = @(eid : Entity; prefab : uint64; path : array<int>) : void {
+}
+var g_prefab_node_lookup : PrefabNodeLookup = @(eid : Entity; var out : PrefabNodeInfo) : bool {
+    return false
+}
+
+def public RegisterPrefabNodeSupport(mark : PrefabNodeMarker; lookup : PrefabNodeLookup) {
+    //! Called from the `[init]` of `tryengine/world/Prefab`. Without it a prefab child has no
+    //! path identity, so capture treats the instance as an opaque black box.
+    g_prefab_node_mark = mark
+    g_prefab_node_lookup = lookup
+}
+
+//! Names a text scene uses for removal lists. Ecs does not own the name-to-hash registry;
+//! EcsIO registers these callbacks and spawn replays a removal through them.
+typedef public TemplateRemoveByName = lambda<(eid : Entity; name : string) : void>
+
+var g_remove_component_by_name : TemplateRemoveByName = @(eid : Entity; name : string) : void {
+}
+var g_remove_script_by_name : TemplateRemoveByName = @(eid : Entity; name : string) : void {
+}
+
+def public RegisterTemplateRemoveSupport(removeComponent : TemplateRemoveByName;
+                                         removeScript : TemplateRemoveByName) {
+    g_remove_component_by_name = removeComponent
+    g_remove_script_by_name = removeScript
+}
 
 // ---------------------------------------------------------------- prefab instances
 //
@@ -3698,20 +3774,102 @@ def public SpawnTemplate(t : EcsTemplate) : array<Entity> {
     //! Creates every entity first, then writes components/scripts and finally links
     //! `ChildOf`, so a parent may come after its child in the plan. Pair callbacks are
     //! suppressed, like prefab instantiation. The plan is read, never changed.
-    return <- SpawnTemplateDepth(t, 0)
+    var spawned <- SpawnTemplateDepth(t, 0)
+    var ids <- spawned.ids
+    return <- ids
 }
 
-def private SpawnTemplateDepth(t : EcsTemplate; depth : int) : array<Entity> {
+//! Result of one template spawn: the entities in the order callers have always seen, plus
+//! their paths relative to this template's root. A prefab expansion marks its entities with
+//! these paths, so capture can tell a prefab descendant from an entity added by the scene.
+struct private SpawnedTemplate {
+    ids   : array<Entity>
+    paths : array<array<int>>
+}
+
+//! Node-index path from the template root to one node. The root itself has the empty path;
+//! the path of a child is the parent's path followed by the child's index.
+def private PrefabNodePath(t : EcsTemplate; idx : int) : array<int> {
+    var path : array<int>
+    var chain : array<int>
+    var cur = idx
+    var depth = 0
+    while (cur >= 0 && cur < length(t.nodes) && depth < 512) {
+        let parent = unsafe((*t.nodes[cur]).parent)
+        if (parent < 0) {
+            break
+        }
+        chain |> push(cur)
+        cur = parent
+        depth++
+    }
+    var i = length(chain) - 1
+    while (i >= 0) {
+        path |> push(chain[i])
+        i--
+    }
+    return <- path
+}
+
+def private PathEquals(a : array<int>; b : array<int>) : bool {
+    if (length(a) != length(b)) return false
+    for (i in range(length(a))) {
+        if (a[i] != b[i]) return false
+    }
+    return true
+}
+
+def private ApplyTemplateRemovals(eid : Entity; node : EcsTemplateNode) {
+    for (name in node.removed_components) {
+        g_remove_component_by_name(eid, name)
+    }
+    for (name in node.removed_scripts) {
+        g_remove_script_by_name(eid, name)
+    }
+}
+
+def private ApplyOverrideRecord(eid : Entity; record : EcsTemplateNode) {
+    ApplyTemplateRemovals(eid, record)
+    for (c in record.components) {
+        c(eid)
+    }
+    for (sc in record.scripts) {
+        sc(eid)
+    }
+}
+
+//! Applies the descendant overrides of one instance node to the entities the prefab
+//! expansion produced. The paths in the override records are relative to the prefab root,
+//! exactly the paths the expansion returned.
+def private ApplyInstanceOverrides(node : EcsTemplateNode; sub : SpawnedTemplate) {
+    for (ov in node.overrides) {
+        if (ov == null) continue
+        let rec & = unsafe(*ov)
+        for (i in range(length(sub.ids))) {
+            if (PathEquals(sub.paths[i], rec.path)) {
+                ApplyOverrideRecord(sub.ids[i], rec)
+                break
+            }
+        }
+    }
+}
+
+def private SpawnTemplateDepth(t : EcsTemplate; depth : int) : SpawnedTemplate {
     //! One instance node becomes the prefab's root: its components are written after the
     //! prefab's, so they act as overrides. The prefab's other entities are appended to the
-    //! result after the plan's own nodes.
+    //! result after the plan's own nodes. Every expanded entity carries its prefab document
+    //! id and path so a later capture can reconstruct which prefab node it is.
     if (g_ecs.in_pass != 0) panic("ecs: SpawnTemplate inside a pass")
     var ids : array<Entity>
+    var paths : array<array<int>>
     var expanded : array<Entity>
+    var expanded_paths : array<array<int>>
     for (i in range(length(t.nodes))) {
         let n & = unsafe(*(t.nodes[i]))
+        var node_path <- PrefabNodePath(t, i)
         if (n.prefab == 0ul) {
             ids |> push(ecs_create())
+            paths |> push_clone(node_path)
             continue
         }
         var sub = g_prefab_provider(n.prefab, depth)
@@ -3720,24 +3878,43 @@ def private SpawnTemplateDepth(t : EcsTemplate; depth : int) : array<Entity> {
             // empty root, so the instance reference is still captured and saved.
             let eid = ecs_create()
             ids |> push(eid)
+            paths |> push_clone(node_path)
             g_instance_mark(eid, n.prefab)
+            g_prefab_node_mark(eid, n.prefab, node_path)
             continue
         }
         var sub_ids <- SpawnTemplateDepth(unsafe(*sub), depth + 1)
-        if (empty(sub_ids)) {
+        if (empty(sub_ids.ids)) {
             let eid = ecs_create()
             ids |> push(eid)
+            paths |> push_clone(node_path)
             g_instance_mark(eid, n.prefab)
+            g_prefab_node_mark(eid, n.prefab, node_path)
             continue
         }
-        ids |> push(sub_ids[0])
+        // The whole expansion belongs to this prefab document. The marker path is relative
+        // to that document's root, without the parent template's path: a prefab inside a
+        // scene must still address its own nodes, and a prefab inside another prefab is
+        // overwritten by the outer expansion's mark below.
+        for (k in range(length(sub_ids.ids))) {
+            g_prefab_node_mark(sub_ids.ids[k], n.prefab, sub_ids.paths[k])
+        }
+        ApplyInstanceOverrides(n, sub_ids)
+        ids |> push(sub_ids.ids[0])
+        paths |> push_clone(node_path)
         g_instance_mark(ids[length(ids) - 1], n.prefab)
-        for (k in range(1, length(sub_ids))) {
-            expanded |> push(sub_ids[k])
+        for (k in range(1, length(sub_ids.ids))) {
+            expanded |> push(sub_ids.ids[k])
+            var p <- clone(node_path)
+            for (piece in sub_ids.paths[k]) {
+                p |> push(piece)
+            }
+            expanded_paths |> push_clone(p)
         }
     }
     for (i in range(length(t.nodes))) {
         let n & = unsafe(*(t.nodes[i]))
+        ApplyTemplateRemovals(ids[i], n)
         for (c in n.components) {
             c(ids[i])
         }
@@ -3773,20 +3950,93 @@ def private SpawnTemplateDepth(t : EcsTemplate; depth : int) : array<Entity> {
     for (eid in expanded) {
         ids |> push(eid)
     }
-    return <- ids
+    for (p in expanded_paths) {
+        paths |> push_clone(p)
+    }
+    var result <- SpawnedTemplate()
+    result.ids <- ids
+    result.paths <- paths
+    return <- result
 }
 
-def private CaptureNode(var t : EcsTemplate; eid : Entity; parent : int) : int {
-    let idx = AddTemplateNode(t, parent)
-    unsafe {
-        (*t.nodes[idx]).eid = eid
+// ---------------------------------------------------------------- prefab child capture
+//
+// A prefab instance owns its expanded subtree: the scene stores the document reference and
+// the changes made on top of it. The root override list has always been the node's own
+// components; descendant changes are keyed by the node path the spawn marked on every
+// expanded entity and are diffed against the prefab document's authored values.
+
+struct private BaselineValues {
+    components : array<EcsTemplateEntry>
+    scripts    : array<EcsTemplateEntry>
+}
+
+def private EntryIndex(entries : array<EcsTemplateEntry>; name : string) : int {
+    for (i in range(length(entries))) {
+        if (entries[i].name == name) return i
     }
-    let instance = g_instance_id(eid)
-    if (instance != 0ul) {
-        unsafe {
-            (*t.nodes[idx]).prefab = instance
+    return -1
+}
+
+def private MergeEntry(var entries : array<EcsTemplateEntry>; entry : EcsTemplateEntry) {
+    let at = EntryIndex(entries, entry.name)
+    if (at >= 0) {
+        entries[at] = entry
+    } else {
+        entries |> push(entry)
+    }
+}
+
+//! Baseline values of one prefab node: the nested prefab root first, then the node's own
+//! authored entries on top, the same order the spawn applies them.
+def private EffectiveBaseline(tpl : EcsTemplate; idx : int; depth : int; var out : BaselineValues) {
+    if (depth > 16 || idx < 0 || idx >= length(tpl.nodes)) return
+    let node & = unsafe(*(tpl.nodes[idx]))
+    if (node.prefab != 0ul) {
+        var sub = g_prefab_provider(node.prefab, depth + 1)
+        if (sub != null) {
+            let subTpl & = unsafe(*sub)
+            if (!empty(subTpl.nodes)) {
+                EffectiveBaseline(subTpl, 0, depth + 1, out)
+            }
         }
     }
+    for (e in node.component_entries) {
+        if (e.serialized) {
+            MergeEntry(out.components, e)
+        }
+    }
+    for (e in node.script_entries) {
+        if (e.serialized) {
+            MergeEntry(out.scripts, e)
+        }
+    }
+}
+
+//! Resolves an instance-relative node path against the prefab document. Each path step
+//! descends into a nested prefab document when the current node is an instance.
+def private ResolveBaselineAt(tpl : EcsTemplate; idx : int; path : array<int>; at : int;
+                              depth : int; var out : BaselineValues) : bool {
+    if (at >= length(path)) {
+        if (idx < 0 || idx >= length(tpl.nodes)) return false
+        EffectiveBaseline(tpl, idx, depth, out)
+        return true
+    }
+    if (idx < 0 || idx >= length(tpl.nodes)) return false
+    let node & = unsafe(*(tpl.nodes[idx]))
+    if (node.prefab != 0ul) {
+        var sub = g_prefab_provider(node.prefab, depth + 1)
+        if (sub == null) return false
+        return ResolveBaselineAt(unsafe(*sub), path[at], path, at + 1, depth + 1, out)
+    }
+    return ResolveBaselineAt(tpl, path[at], path, at + 1, depth, out)
+}
+
+def private ResolveBaseline(tpl : EcsTemplate; path : array<int>; var out : BaselineValues) : bool {
+    return ResolveBaselineAt(tpl, 0, path, 0, 0, out)
+}
+
+def private CaptureEntityFields(var t : EcsTemplate; idx : int; eid : Entity) {
     let ai = ecs_entity_archetype(eid)
     if (ai >= 0) {
         var arch & = ecs_archetype(ai)
@@ -3811,9 +4061,113 @@ def private CaptureNode(var t : EcsTemplate; eid : Entity; parent : int) : int {
             }
         }
     }
-    // The subtree of an instance belongs to the prefab document: the scene stores the
-    // reference and the root's overrides, never the expanded entities.
+}
+
+//! Adds one override record when the child's serializable values differ from the prefab
+//! baseline. Unchanged prefab nodes produce no record, so a saved scene stays small.
+def private CaptureChildOverride(var t : EcsTemplate; ownerIdx : int; eid : Entity;
+                                 path : array<int>; baseline : BaselineValues) {
+    var scratch <- EcsTemplate()
+    let sIdx = AddTemplateNode(scratch)
+    CaptureEntityFields(scratch, sIdx, eid)
+    var src & = unsafe(*(scratch.nodes[sIdx]))
+
+    var ov <- new EcsTemplateNode()
+    ov.path <- clone(path)
+
+    for (i in range(length(src.component_entries))) {
+        let e = src.component_entries[i]
+        if (!e.serialized) continue
+        let at = EntryIndex(baseline.components, e.name)
+        if (at < 0 || baseline.components[at].text != e.text) {
+            ov.component_entries |> push(e)
+            ov.components |> push(src.components[i])
+        }
+    }
+    for (i in range(length(src.script_entries))) {
+        let e = src.script_entries[i]
+        if (!e.serialized) continue
+        let at = EntryIndex(baseline.scripts, e.name)
+        if (at < 0 || baseline.scripts[at].text != e.text) {
+            ov.script_entries |> push(e)
+            ov.scripts |> push(src.scripts[i])
+        }
+    }
+    // A component or script the prefab node had and the live node no longer has.
+    for (b in baseline.components) {
+        if (EntryIndex(src.component_entries, b.name) < 0) {
+            ov.removed_components |> push(b.name)
+        }
+    }
+    for (b in baseline.scripts) {
+        if (EntryIndex(src.script_entries, b.name) < 0) {
+            ov.removed_scripts |> push(b.name)
+        }
+    }
+
+    if (empty(ov.components) && empty(ov.scripts) && empty(ov.removed_components) &&
+        empty(ov.removed_scripts)) {
+        return
+    }
+    var owner & = unsafe(*(t.nodes[ownerIdx]))
+    owner.overrides |> push(ov)
+}
+
+def private CapturePrefabDescendants(var t : EcsTemplate; ownerIdx : int; parent : Entity;
+                                     prefabId : uint64; rootTpl : EcsTemplate) {
+    for (child in ChildrenOf(parent)) {
+        var info <- PrefabNodeInfo()
+        let marked = g_prefab_node_lookup(child, info)
+        if (marked && info.prefab == prefabId && !empty(info.path)) {
+            var baseline : BaselineValues
+            if (ResolveBaseline(rootTpl, info.path, baseline)) {
+                CaptureChildOverride(t, ownerIdx, child, info.path, baseline)
+            }
+        }
+        CapturePrefabDescendants(t, ownerIdx, child, prefabId, rootTpl)
+    }
+}
+
+def private CaptureInstanceOverrides(var t : EcsTemplate; idx : int; eid : Entity;
+                                     prefabId : uint64; rootTpl : EcsTemplate) {
+    var baseline : BaselineValues
+    EffectiveBaseline(rootTpl, 0, 0, baseline)
+    var node & = unsafe(*(t.nodes[idx]))
+    // The root captures all its live components; anything the prefab root had and the live
+    // root no longer has needs an explicit removal, otherwise the spawn re-adds it.
+    for (b in baseline.components) {
+        if (EntryIndex(node.component_entries, b.name) < 0) {
+            node.removed_components |> push(b.name)
+        }
+    }
+    for (b in baseline.scripts) {
+        if (EntryIndex(node.script_entries, b.name) < 0) {
+            node.removed_scripts |> push(b.name)
+        }
+    }
+    CapturePrefabDescendants(t, idx, eid, prefabId, rootTpl)
+}
+
+def private CaptureNode(var t : EcsTemplate; eid : Entity; parent : int) : int {
+    let idx = AddTemplateNode(t, parent)
+    unsafe {
+        (*t.nodes[idx]).eid = eid
+    }
+    let instance = g_instance_id(eid)
     if (instance != 0ul) {
+        unsafe {
+            (*t.nodes[idx]).prefab = instance
+        }
+    }
+    CaptureEntityFields(t, idx, eid)
+    // The subtree of an instance belongs to the prefab document: the scene stores the
+    // document reference, the root's overrides and only the descendant values that differ
+    // from the document. The expanded entities themselves are never written.
+    if (instance != 0ul) {
+        var rootTpl = g_prefab_provider(instance, 0)
+        if (rootTpl != null) {
+            CaptureInstanceOverrides(t, idx, eid, instance, unsafe(*rootTpl))
+        }
         return idx
     }
     for (c in ChildrenOf(eid)) {
@@ -3841,6 +4195,24 @@ def public CaptureTemplateRoots(roots : array<Entity>) : EcsTemplate {
                 }
                 for (sc in src.scripts) {
                     (*t.nodes[idx]).scripts |> push(sc)
+                }
+                for (e in src.component_entries) {
+                    (*t.nodes[idx]).component_entries |> push(e)
+                }
+                for (e in src.script_entries) {
+                    (*t.nodes[idx]).script_entries |> push(e)
+                }
+                for (r in src.removed_components) {
+                    (*t.nodes[idx]).removed_components |> push(r)
+                }
+                for (r in src.removed_scripts) {
+                    (*t.nodes[idx]).removed_scripts |> push(r)
+                }
+                for (ov in src.overrides) {
+                    (*t.nodes[idx]).overrides |> push(ov)
+                }
+                for (p in src.path) {
+                    (*t.nodes[idx]).path |> push(p)
                 }
             }
         }

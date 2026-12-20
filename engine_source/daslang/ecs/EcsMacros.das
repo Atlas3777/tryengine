@@ -850,13 +850,31 @@ class ComponentMacro : AstStructureAnnotation {
         // Template helpers: `[Component]` owns both directions, so a spawn plan needs no
         // separate template macro. `Add` captures the value, `Capture` reads it back.
         if (needsGc) {
-            var fnAddTpl = qmacro_function("Add{st.name}ToTemplate") $(var t : Ecs::EcsTemplate; idx : int; value : $t(st)) : void {
-                unsafe {
-                    var captured <- default<$t(st)>
-                    captured := value
-                    (*t.nodes[idx]).components |> push(@(eid : Ecs::Entity) : void {
-                        $i(tableName)[eid] := captured
-                    })
+            var fnAddTpl : FunctionPtr
+            if (transient) {
+                fnAddTpl = qmacro_function("Add{st.name}ToTemplate") $(var t : Ecs::EcsTemplate; idx : int; value : $t(st)) : void {
+                    unsafe {
+                        var captured <- default<$t(st)>
+                        captured := value
+                        (*t.nodes[idx]).components |> push(@(eid : Ecs::Entity) : void {
+                            $i(tableName)[eid] := captured
+                        })
+                        (*t.nodes[idx]).component_entries |> push(Ecs::EcsTemplateEntry(
+                            name = $v(string(st.name)), text = "", serialized = false))
+                    }
+                }
+            } else {
+                fnAddTpl = qmacro_function("Add{st.name}ToTemplate") $(var t : Ecs::EcsTemplate; idx : int; value : $t(st)) : void {
+                    unsafe {
+                        var captured <- default<$t(st)>
+                        captured := value
+                        (*t.nodes[idx]).component_entries |> push(Ecs::EcsTemplateEntry(
+                            name = $v(string(st.name)),
+                            text = EcsIO::WriteValue(captured)))
+                        (*t.nodes[idx]).components |> push(@(eid : Ecs::Entity) : void {
+                            $i(tableName)[eid] := captured
+                        })
+                    }
                 }
             }
             fnAddTpl.flags.generated = true
@@ -930,13 +948,31 @@ class ComponentMacro : AstStructureAnnotation {
             fnRegAccess.body |> force_at(st.at)
             if (!AddGenerated(st._module, fnRegAccess, errors)) return false
         } else {
-            var fnAddTpl = qmacro_function("Add{st.name}ToTemplate") $(var t : Ecs::EcsTemplate; idx : int; value : $t(st)) : void {
-                unsafe {
-                    (*t.nodes[idx]).components |> push(@(eid : Ecs::Entity) : void {
-                        unsafe {
-                            Ecs::ecs_add_any(eid, type<$t(st)>, addr(value))
-                        }
-                    })
+            var fnAddTpl : FunctionPtr
+            if (transient) {
+                fnAddTpl = qmacro_function("Add{st.name}ToTemplate") $(var t : Ecs::EcsTemplate; idx : int; value : $t(st)) : void {
+                    unsafe {
+                        (*t.nodes[idx]).components |> push(@(eid : Ecs::Entity) : void {
+                            unsafe {
+                                Ecs::ecs_add_any(eid, type<$t(st)>, addr(value))
+                            }
+                        })
+                        (*t.nodes[idx]).component_entries |> push(Ecs::EcsTemplateEntry(
+                            name = $v(string(st.name)), text = "", serialized = false))
+                    }
+                }
+            } else {
+                fnAddTpl = qmacro_function("Add{st.name}ToTemplate") $(var t : Ecs::EcsTemplate; idx : int; value : $t(st)) : void {
+                    unsafe {
+                        (*t.nodes[idx]).component_entries |> push(Ecs::EcsTemplateEntry(
+                            name = $v(string(st.name)),
+                            text = EcsIO::WriteValue(value)))
+                        (*t.nodes[idx]).components |> push(@(eid : Ecs::Entity) : void {
+                            unsafe {
+                                Ecs::ecs_add_any(eid, type<$t(st)>, addr(value))
+                            }
+                        })
+                    }
                 }
             }
             fnAddTpl.flags.generated = true
@@ -1760,6 +1796,9 @@ class ScriptMacro : AstStructureAnnotation {
             var captured <- default<$t(dataSt)>
             captured := data
             unsafe {
+                (*t.nodes[idx]).script_entries |> push(Ecs::EcsTemplateEntry(
+                    name = $v(string(st.name)),
+                    text = EcsIO::WriteValue(captured)))
                 (*t.nodes[idx]).scripts |> push(@(eid : Ecs::Entity) : void {
                     $c("Load{st.name}")(eid, captured)
                 })
