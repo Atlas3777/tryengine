@@ -484,6 +484,11 @@ def public Pulse(name : string) {
 
 // --- text ---------------------------------------------------------------------------------
 
+// Text and its measured size resolve to the same cache key wherever they are compared.
+def private TextMetricKey(text : string; size : float; font : uint64) : uint64 {
+    return MixId(HashString(text), MixId(font, uint64(max(0, int(size * 64.0f)))))
+}
+
 def private MeasureText(text : string; size : float; font : uint64) : float2 {
     if (font == 0ul) {
         return float2(0.0f, 0.0f)
@@ -493,7 +498,7 @@ def private MeasureText(text : string; size : float; font : uint64) : float2 {
     if (length(g_measure) > 8192) {
         g_measure.clear()
     }
-    let key = MixId(HashString(text), MixId(font, uint64(max(0, int(size * 64.0f)))))
+    let key = TextMetricKey(text, size, font)
     if (key_exists(g_measure, key)) {
         return g_measure[key]
     }
@@ -672,16 +677,6 @@ def private SetActionData(nid : uint64; action : UiActionData; data : int) {
     node.action_data = action
     node.data = data
     g_nodes[nid] = node
-}
-
-def private PushContainer(nid : uint64) : uint64 {
-    let saved = g_parent
-    g_parent = nid
-    return saved
-}
-
-def private PopContainer(saved : uint64) {
-    g_parent = saved
 }
 
 // --- begin ---------------------------------------------------------------------------------
@@ -864,7 +859,7 @@ def private MeasureNode(id : uint64) {
 
     var content = float2(0.0f, 0.0f)
     if (kind == UIK_LABEL) {
-        let hash = MixId(HashString(node.text), MixId(node.font, uint64(max(0, int(style.text_size * 64.0f)))))
+        let hash = TextMetricKey(node.text, style.text_size, node.font)
         if (hash != node.text_hash) {
             node.text_hash = hash
             node.text_metric = MeasureText(node.text, style.text_size, node.font)
@@ -1076,6 +1071,17 @@ def private EmitTextured(rect : float4; color : float4; material : TryMat const?
     g_commands |> push(cmd)
 }
 
+//! One line of text centered in `rect`, shared by buttons and progress bars.
+def private EmitCenteredText(rect : float4; text : string; style : UiStyle; clip : float4; font : uint64) {
+    if (empty(text)) {
+        return
+    }
+    let metric = MeasureText(text, style.text_size, font)
+    let x = rect.x + (rect.z - metric.x) * 0.5f
+    let y = rect.y + (rect.w - metric.y) * 0.5f
+    EmitTextRun(float4(x, y, metric.x, metric.y), text, style.text_size, style.text_color, clip, font)
+}
+
 def private StateFill(style : UiStyle; node : UiNode) : float4 {
     var color = style.color
     if (node.hover_t > 0.0f) {
@@ -1142,12 +1148,7 @@ def private EmitButton(node : UiNode; style : UiStyle; clip : float4) {
     let rect = node.rect
     EmitQuad(rect, StateFill(style, node), style.radius, clip)
     EmitBorder(rect, style.border_color, style.radius, style.border_width, clip)
-    if (!empty(node.text)) {
-        let metric = MeasureText(node.text, style.text_size, node.font)
-        let x = rect.x + (rect.z - metric.x) * 0.5f
-        let y = rect.y + (rect.w - metric.y) * 0.5f
-        EmitTextRun(float4(x, y, metric.x, metric.y), node.text, style.text_size, style.text_color, clip, node.font)
-    }
+    EmitCenteredText(rect, node.text, style, clip, node.font)
 }
 
 def private EmitBar(node : UiNode; style : UiStyle; clip : float4) {
@@ -1158,12 +1159,7 @@ def private EmitBar(node : UiNode; style : UiStyle; clip : float4) {
     let fill = float4(rect.x, rect.y, rect.z * value, rect.w)
     EmitQuad(fill, style.hover_color, radius, clip)
     EmitBorder(rect, style.border_color, radius, style.border_width, clip)
-    if (!empty(node.text)) {
-        let metric = MeasureText(node.text, style.text_size, node.font)
-        let x = rect.x + (rect.z - metric.x) * 0.5f
-        let y = rect.y + (rect.w - metric.y) * 0.5f
-        EmitTextRun(float4(x, y, metric.x, metric.y), node.text, style.text_size, style.text_color, clip, node.font)
-    }
+    EmitCenteredText(rect, node.text, style, clip, node.font)
 }
 
 def private EmitSlider(node : UiNode; style : UiStyle; clip : float4) {
@@ -1197,7 +1193,7 @@ def private EmitAll() {
             continue
         }
         let kind = node.kind
-        if (kind == UIK_PANEL || kind == UIK_COLUMN || kind == UIK_ROW || kind == UIK_GROUP) {
+        if (IsFlowContainer(kind)) {
             EmitQuad(node.rect, style.color, style.radius, clip)
             EmitBorder(node.rect, style.border_color, style.radius, style.border_width, clip)
         } elif (kind == UIK_LABEL) {
@@ -1453,9 +1449,8 @@ def public Backdrop(id : string; style : UiStyle = default<UiStyle>; blk : block
 def public For(id : string; count : int; blk : block<(index : int) : void>) {
     let nid = Acquire(id, UIK_GROUP)
     ApplyStyle(nid, UIK_GROUP, kNeutralStyle, UiLayout())
-    let saved_parent = g_parent
+    let saved_parent = OpenContainer(nid)
     let saved_salt = g_salt
-    g_parent = nid
     var i = 0
     while (i < count) {
         g_salt = MixId(saved_salt, uint64(i + 1))
@@ -1463,7 +1458,7 @@ def public For(id : string; count : int; blk : block<(index : int) : void>) {
         i++
     }
     g_salt = saved_salt
-    g_parent = saved_parent
+    CloseContainer(saved_parent)
 }
 
 def public Spacer(id : string; size : float2) {

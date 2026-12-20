@@ -42,6 +42,7 @@ require math
 require TryEditor
 require tryResources
 require tryeditor/core/EditorWindows
+require tryeditor/core/EditorWidgets
 
 var private g_tex_pick : table<string; ClickState>
 var private g_tex_clear : table<string; ClickState>
@@ -81,17 +82,6 @@ var private create_shader_names : array<string>
 var private create_shader_guids : array<uint64>
 var private create_shader_combo <- ComboState()
 var private create_status = ""
-
-def private InitInputText(var state : InputTextState; val : string) {
-    state.value = val
-    let len = length(val)
-    state.capacity = max(256, len + 1)
-    resize(state.buffer, state.capacity)
-    for (j in range(len)) {
-        state.buffer[j] = uint8(character_at(val, j))
-    }
-    state.buffer[len] = 0u8
-}
 
 def private ParseSchema(text : string; var out : array<MaterialParam>&) : bool {
     var attributes = 0u
@@ -225,59 +215,15 @@ def private Clamp01(value : float) : float {
     return value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value)
 }
 
-//! 0..1 widget channel to one stored byte, with rounding so a picker value round-trips.
-def private PackChannel(value : float) : int {
-    let v = value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value)
-    return int(v * 255.0f + 0.5f)
-}
+var private g_param_text : table<string; NarrativeState>
+var private g_param_buttons : table<string; EmptyMarkerState>
+var private g_param_second : table<string; EmptyMarkerState>
 
-//! Width of the editable value at the end of a row, and the ceiling for the bar in front of
-//! it. A material panel is docked beside the viewport and has to survive being narrow, so a
-//! row never grows wider than this: a 400-pixel bar just squeezes the panel's other columns.
-def private ValueBoxWidth() : float {
-    return 76.0f
-}
+def private RowKey(name : string) : string => "material:" + name
 
-//! The row is [title][bar][value]: the title column is measured once per parameter, the value
-//! box is pinned to the right edge, and the bar takes what is left — a narrow panel shortens
-//! the bar instead of pushing the number out of view.
-def private BarWidth(row_avail : float; title_w : float; has_value_box : bool) : float {
-    let reserved = has_value_box ? ValueBoxWidth() + 8.0f : 8.0f
-    return max(row_avail - title_w - reserved, 40.0f)
-}
-
-var private g_param_same : table<string; EmptyMarkerState>
-var private g_param_value_same : table<string; EmptyMarkerState>
-
-struct private ParamDrag {
-    active : bool
-    acc    : float
-}
-
-var private g_param_drag : table<string; ParamDrag>
-
-//! Dragging the title changes the value, like the Inspector's label drag. Returns the pixels
-//! moved since the previous frame; 0 when the title is not held.
-def private ParamDragPixels(name : string) : float {
-    if (IsItemHovered()) {
-        SetMouseCursor(ImGuiMouseCursor.ResizeEW)
-        if (IsMouseClicked(ImGuiMouseButton.Left)) {
-            g_param_drag[name].active = true
-            g_param_drag[name].acc = 0.0f
-        }
-    }
-    if (!g_param_drag[name].active) {
-        return 0.0f
-    }
-    if (!IsMouseDown(ImGuiMouseButton.Left)) {
-        g_param_drag[name].active = false
-        return 0.0f
-    }
-    g_param_drag[name].acc += GetIO().MouseDelta.x
-    let pixels = g_param_drag[name].acc
-    g_param_drag[name].acc = 0.0f
-    return pixels
-}
+//! A held parameter title is not an ImGui item, so `IsAnyItemActive` never sees it; the
+//! undo capture has to know about it too, or a label drag would be recorded frame by frame.
+def private IsParamDragActive() : bool => EditorWidgets::AnyPropertyDragActive("material:")
 
 //! The float a slider travels over is also a number to type, so the row ends with a small
 //! input field. It writes through `SetParam` like every other widget, and `%.3f` keeps the
@@ -302,38 +248,35 @@ def private DrawFloatValueBox(p : MaterialParam) {
     SetParam(p, ConfigValue(_float = v))
 }
 
-def private DrawParam(p : MaterialParam) {
+def private DrawParam(p : MaterialParam; column_w : float) {
     EnsureParam(p)
     let field = GetParamField(p)
     if (field == null) {
         with_id(p.name) {
-            text("{p.name}: unsupported type {p.value_type}")
+            let row = EditorWidgets::BeginPropertyRow(RowKey(p.name), p.name, false, column_w, false)
+            with_item_width(row.widget_w) {
+                text(g_param_text[p.name], (text = "unsupported type {p.value_type}"))
+            }
         }
         return
     }
 
-    let title = "{p.name}  [{p.value_type}]"
+    // Only a bounded float is a slider with a separate value box; an unbounded float is one
+    // field that holds its own number, so the value is not drawn twice.
+    let has_value_box = p.value_type == "f32" && p.has_min && p.has_max
+    let draggable = !material_readonly && (p.value_type == "f32" || p.value_type == "i32" ||
+                                           p.value_type == "u32" || p.value_type == "i64")
 
     // Каждый параметр живёт под своим with_id: виджеты (в том числе text) привязаны к
     // call-site, и один и тот же text в цикле по параметрам иначе отрисуется дважды.
     with_id(p.name) {
+        let row = EditorWidgets::BeginPropertyRow(RowKey(p.name), p.name, draggable, column_w,
+                                                  !material_readonly && has_value_box)
         if (material_readonly) {
-            text("{title} = {ValueToString(field.value)}")
+            text(g_param_text[p.name], (text = "{ValueToString(field.value)}"))
         } else {
-            // Одна строка на параметр: имя, виджет, для float — поле ввода. Колонка имени и
-            // правое поле ввода закреплены, поэтому виджет не сдвигается, пока значение
-            // растёт на цифру, и не уезжает при сужении панели.
-            let row_start = GetCursorPosX()
-            let row_avail = max(GetContentRegionAvail().x, 1.0f)
-            let value_w = ValueBoxWidth()
-            let title_w = min(CalcTextSize(title).x + 12.0f, row_avail * 0.5f)
-            // Only a bounded float is a slider with a separate value box; an unbounded float is
-            // one field that holds its own number, so the value is not drawn twice.
-            let has_value_box = p.value_type == "f32" && p.has_min && p.has_max
-            text("{title}")
-            let label_dx = ParamDragPixels(p.name)
-            same_line(g_param_same[p.name], (offset_from_start_x = row_start + title_w))
-            with_item_width(BarWidth(row_avail, title_w, has_value_box)) {
+            let label_dx = EditorWidgets::TakeRowDragPixels(RowKey(p.name))
+            with_item_width(row.widget_w) {
             if (p.kind == "texture") {
                 var v = 0ul
                 if (field.value is _uint64) { v = field.value as _uint64 }
@@ -449,21 +392,21 @@ def private DrawParam(p : MaterialParam) {
             } elif (p.value_type == "u8x4" && p.color) {
                 var bytes = ubyte4(255, 255, 255, 255)
                 if (field.value is _ubyte4) { bytes = field.value as _ubyte4 }
-                var v = float4(float(bytes.x), float(bytes.y), float(bytes.z), float(bytes.w)) * (1.0f / 255.0f)
+                var v = EditorWidgets::UnpackColor(bytes)
                 var changed = false
                 unsafe { changed = edit_color_edit4(addr(v), (id = "u8x4", text = "##u8x4")) }
                 if (changed) {
-                    SetParam(p, ConfigValue(_ubyte4 = ubyte4(PackChannel(v.x), PackChannel(v.y), PackChannel(v.z), PackChannel(v.w))))
+                    SetParam(p, ConfigValue(_ubyte4 = EditorWidgets::PackColor(v)))
                 }
 
             } elif (p.value_type == "u8x3" && p.color) {
                 var bytes = ubyte3(255, 255, 255)
                 if (field.value is _ubyte3) { bytes = field.value as _ubyte3 }
-                var v = float3(float(bytes.x), float(bytes.y), float(bytes.z)) * (1.0f / 255.0f)
+                var v = EditorWidgets::UnpackColor(bytes)
                 var changed = false
                 unsafe { changed = edit_color_edit3(addr(v), (id = "u8x3", text = "##u8x3")) }
                 if (changed) {
-                    SetParam(p, ConfigValue(_ubyte3 = ubyte3(PackChannel(v.x), PackChannel(v.y), PackChannel(v.z))))
+                    SetParam(p, ConfigValue(_ubyte3 = EditorWidgets::PackColor(v)))
                 }
 
             } elif (p.value_type == "i32x2") {
@@ -496,8 +439,8 @@ def private DrawParam(p : MaterialParam) {
             }
             }
             if (has_value_box) {
-                same_line(g_param_value_same[p.name], (offset_from_start_x = row_start + row_avail - value_w))
-                with_item_width(value_w) {
+                EditorWidgets::BeginValueBox(RowKey(p.name), row)
+                with_item_width(row.value_w) {
                     DrawFloatValueBox(p)
                 }
             }
@@ -508,12 +451,15 @@ def private DrawParam(p : MaterialParam) {
 // A texture is not a number in a field: show a preview, the authored path and a picker from
 // the asset tree. The .mat still stores a guid (the pak has no path table), but the user
 // never types it.
-def private DrawTextureParam(p : MaterialParam) {
+def private DrawTextureParam(p : MaterialParam; column_w : float) {
     EnsureParam(p)
     let field = GetParamField(p)
     if (field == null) {
         with_id(p.name) {
-            text("{p.name}: unsupported type {p.value_type}")
+            let row = EditorWidgets::BeginPropertyRow(RowKey(p.name), p.name, false, column_w, false)
+            with_item_width(row.widget_w) {
+                text(g_param_text[p.name], (text = "unsupported type {p.value_type}"))
+            }
         }
         return
     }
@@ -521,35 +467,44 @@ def private DrawTextureParam(p : MaterialParam) {
     var guid = 0ul
     if (field.value is _uint64) { guid = field.value as _uint64 }
 
+    var source_path = ""
+    if (guid != 0ul) {
+        source_path = GetAssetSourcePath(guid)
+    }
+
     let owner = "mat_tex_{p.name}"
     with_id(p.name) {
-        text("{p.name}")
-        same_line()
+        let row = EditorWidgets::BeginPropertyRow(RowKey(p.name), p.name, false, column_w, false)
+
+        let gap = GetStyle().ItemSpacing.x
+        let frame_w = GetStyle().FramePadding.x * 2.0f
+        let choose_w = CalcTextSize("Choose...").x + frame_w
+        let clear_w = CalcTextSize("Clear").x + frame_w
+        let buttons_w = choose_w + clear_w + gap
+
+        var has_preview = false
         if (guid != 0ul) {
             let preview = GetTexturePreview(guid)
             if (preview != null) {
+                has_preview = true
                 image(g_tex_preview[p.name], ImTextureRef(intptr(preview)), float2(32.0f, 32.0f))
-                same_line()
+                same_line(g_param_buttons[p.name])
             }
         }
 
-        var source_path = ""
-        if (guid != 0ul) {
-            source_path = GetAssetSourcePath(guid)
-        }
-        if (empty(source_path)) {
-            text("none")
-        } else {
-            text("{source_path}")
-        }
+        let preview_w = has_preview ? 32.0f + gap : 0.0f
+        let controls_w = material_readonly ? 0.0f : buttons_w + gap
+        let path_w = max(row.widget_w - preview_w - controls_w, 20.0f)
+        let shown_path = empty(source_path) ? "none" : source_path
+        text(g_param_text[p.name], (text = EditorWidgets::EllipsizeText(shown_path, path_w)))
 
         if (!material_readonly) {
-            same_line()
-            if (button(g_tex_pick[p.name], (text = "Choose..."))) {
+            same_line(g_param_second[p.name], (offset_from_start_x = row.start_x + row.avail - buttons_w))
+            if (button(g_tex_pick[p.name], (text = "Choose...", size = float2(choose_w, 0.0f)))) {
                 OpenTexturePicker(p.name, source_path, owner)
             }
             same_line()
-            if (button(g_tex_clear[p.name], (text = "Clear"))) {
+            if (button(g_tex_clear[p.name], (text = "Clear", size = float2(clear_w, 0.0f)))) {
                 SetParam(p, ConfigValue(_uint64 = 0ul))
             }
             if (DrawAssetPickerPopup(owner)) {
@@ -840,7 +795,7 @@ def private RebuildShaderChoices() {
 def private OpenCreateDialog() {
     RebuildShaderChoices()
     create_name_text = ""
-    InitInputText(create_name, "")
+    EditorWidgets::InitInputText(create_name, "")
     create_status = ""
     open_popup(create_popup)
 }
@@ -1063,18 +1018,24 @@ def DrawMaterialEditor() {
 
             var param_count = 0
             var texture_count = 0
+            var param_captions : array<string>
+            var texture_captions : array<string>
             for (p in schema) {
                 if (p.kind == "texture") {
                     texture_count++
+                    texture_captions |> push(p.name)
                 } else {
                     param_count++
+                    param_captions |> push(p.name)
                 }
             }
+            let param_column_w = EditorWidgets::PropertyColumnWidth(param_captions)
+            let texture_column_w = EditorWidgets::PropertyColumnWidth(texture_captions)
 
             separator_text(MAT_PARAMS_SECTION, (text = "Parameters ({param_count})"))
             for (p in schema) {
                 if (p.kind != "texture") {
-                    DrawParam(p)
+                    DrawParam(p, param_column_w)
                 }
             }
             if (param_count == 0) {
@@ -1084,7 +1045,7 @@ def DrawMaterialEditor() {
             separator_text(MAT_TEXTURES_SECTION, (text = "Textures ({texture_count})"))
             for (p in schema) {
                 if (p.kind == "texture") {
-                    DrawTextureParam(p)
+                    DrawTextureParam(p, texture_column_w)
                 }
             }
             if (texture_count == 0) {
@@ -1105,7 +1066,7 @@ def DrawMaterialEditor() {
 
     // One gesture is one undo step: the first changed widget opened the snapshot, and the
     // frame that no longer holds any widget closes it.
-    if (edit_active && !IsAnyItemActive()) {
+    if (edit_active && !IsAnyItemActive() && !IsParamDragActive()) {
         FinishMaterialEdit()
     }
 }

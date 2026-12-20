@@ -32,6 +32,7 @@ module ImportSettings shared public
 
 require tryengine/content/ConfigFormat
 require tryengine/content/ConfigFormatBoost
+require tryeditor/core/EditorWidgets
 
 // Native enum of the glTF import: bound in editor/src/Module_TryEditor.cpp.
 require TryEditor
@@ -40,6 +41,7 @@ require imgui
 require imgui/imgui_widgets_builtin
 require imgui/imgui_containers_builtin
 require imgui/imgui_layout_builtin
+require imgui/imgui_scope_builtin
 require imgui/imgui_id_builtin
 require imgui/imgui_boost_runtime
 require imgui/imgui_boost_v2
@@ -168,17 +170,7 @@ def public ClearFormState() {
     clear(g_bool)
     clear(g_text)
     clear(g_combo)
-}
-
-def private InitText(var state : InputTextState; val : string) {
-    state.value = val
-    let len = length(val)
-    state.capacity = max(256, len + 1)
-    resize(state.buffer, state.capacity)
-    for (j in range(len)) {
-        state.buffer[j] = uint8(character_at(val, j))
-    }
-    state.buffer[len] = 0u8
+    EditorWidgets::ClearPropertyRows("imports:")
 }
 
 // ---------------------------------------------------------------------------
@@ -312,10 +304,12 @@ def private ParseStyle(name : string; annotations : array<tuple<name : string; d
 }
 
 [generic]
-def private DrawField(key : string; style : FieldStyle; var field : auto(TT)&) {
+def private DrawField(key : string; style : FieldStyle; column_w : float; var field : auto(TT)&) {
+    let row = EditorWidgets::BeginPropertyRow("imports:" + key, style.caption, false, column_w, false)
+    with_item_width(row.widget_w) {
     static_if (typeinfo stripped_typename(type<TT>) == "bool") {
         g_bool[key].value = field
-        if (checkbox(g_bool[key], (text = style.caption))) {
+        if (checkbox(g_bool[key], (text = "##value"))) {
             field = g_bool[key].value
         }
     } static_elif (typeinfo stripped_typename(type<TT>) == "string") {
@@ -335,7 +329,7 @@ def private DrawField(key : string; style : FieldStyle; var field : auto(TT)&) {
                 }
             }
             g_combo[key].value = selected
-            if (combo(g_combo[key], (text = style.caption, items = items))) {
+            if (combo(g_combo[key], (text = "##value", items = items))) {
                 field = items[g_combo[key].value]
             }
             if (!found) {
@@ -343,14 +337,14 @@ def private DrawField(key : string; style : FieldStyle; var field : auto(TT)&) {
             }
         } else {
             if (!key_exists(g_text, key) || g_text[key].value != field) {
-                InitText(g_text[key], field)
+                EditorWidgets::InitInputText(g_text[key], field)
             }
             var edited = false
             if (style.multiline) {
-                edited = input_text_multiline(g_text[key], (text = style.caption, size = float2(0.0f, 64.0f),
+                edited = input_text_multiline(g_text[key], (text = "##value", size = float2(0.0f, 64.0f),
                                                             flags = ImGuiInputTextFlags.AllowTabInput))
             } else {
-                edited = input_text(g_text[key], (text = style.caption, flags = ImGuiInputTextFlags.None))
+                edited = input_text(g_text[key], (text = "##value", flags = ImGuiInputTextFlags.None))
             }
             if (edited) {
                 field = g_text[key].value
@@ -370,7 +364,7 @@ def private DrawField(key : string; style : FieldStyle; var field : auto(TT)&) {
             index++
         }
         g_combo[key].value = selected
-        if (combo(g_combo[key], (text = style.caption, items = labels))) {
+        if (combo(g_combo[key], (text = "##value", items = labels))) {
             var picked = 0
             for (value in each(field)) {
                 if (picked == g_combo[key].value) {
@@ -386,29 +380,38 @@ def private DrawField(key : string; style : FieldStyle; var field : auto(TT)&) {
         }
         static_if (typeinfo stripped_typename(type<TT>) == "uint64") {
             unsafe {
-                edit_drag_scalar(addr(field), (id = "drag", text = style.caption, speed = speed,
+                edit_drag_scalar(addr(field), (id = "drag", text = "##value", speed = speed,
                                                v_min = 0ul, v_max = 0ul, format = "%llu"))
             }
         } elif (typeinfo stripped_typename(type<TT>) == "uint") {
             unsafe {
-                edit_drag_scalar(addr(field), (id = "drag", text = style.caption, speed = speed,
+                edit_drag_scalar(addr(field), (id = "drag", text = "##value", speed = speed,
                                                v_min = 0u, v_max = 0u, format = "%u"))
             }
         } else {
             unsafe {
-                edit_drag_scalar(addr(field), (id = "drag", text = style.caption, speed = speed))
+                edit_drag_scalar(addr(field), (id = "drag", text = "##value", speed = speed))
             }
         }
+    }
     }
 }
 
 [generic]
 def private DrawFields(prefix : string; var value : auto(TT)&) {
+    var captions : array<string>
+    apply(value) $(name : string; var field; annotations) {
+        var style <- ParseStyle(name, annotations)
+        if (!style.hidden) {
+            captions |> push(style.caption)
+        }
+    }
+    let column_w = EditorWidgets::PropertyColumnWidth(captions)
     apply(value) $(name : string; var field; annotations) {
         var style <- ParseStyle(name, annotations)
         if (!style.hidden) {
             with_id(name) {
-                DrawField("{prefix}/{name}", style, field)
+                DrawField("{prefix}/{name}", style, column_w, field)
             }
         }
     }

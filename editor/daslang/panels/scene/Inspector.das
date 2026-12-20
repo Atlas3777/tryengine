@@ -28,6 +28,7 @@ require daslib/rtti
 require TryEditor
 require tryResources
 require tryeditor/core/EditorWindows
+require tryeditor/core/EditorWidgets
 
 var W_BOOL   : table<string; ToggleState>
 var W_STRING : table<string; InputTextState>
@@ -60,14 +61,11 @@ def clear_inspector_states() {
     clear(g_component_same_line)
     clear(g_component_separator)
     clear(g_component_buttons)
-    clear(g_row_label)
-    clear(g_row_same)
-    clear(g_row_value_same)
     clear(g_row_combo)
-    clear(g_row_drag)
     clear(g_row_text)
     clear(g_row_buttons)
     clear(g_row_second)
+    EditorWidgets::ClearPropertyRows("inspector:")
     CloseAssetPicker()
 }
 
@@ -130,19 +128,6 @@ def private DrawCatalogComponent(index : int; eid : EntityId) {
     if (info.name == "TerrainSnow") {
         TerrainSnowUI::DrawTerrainSnowActions(eid)
     }
-}
-
-// Helper to initialize InputTextState safely.
-def init_input_text(var state : InputTextState; val : string) {
-    state.value = val
-    let len = length(val)
-    state.capacity = max(256, len + 1)
-    resize(state.buffer, state.capacity)
-
-    for (j in range(len)) {
-        state.buffer[j] = uint8(character_at(val, j))
-    }
-    state.buffer[len] = uint8(0)
 }
 
 // ---------------------------------------------------------------------
@@ -520,128 +505,32 @@ def private AssetLabel(uid : uint64) : string {
 }
 
 // ---------------------------------------------------------------------
-// Row layout: [label][widget][value box]. The label never moves, the value box is pinned to
-// the right edge of the panel, and the widget absorbs the difference — narrowing the panel
-// shortens the slider instead of pushing the number out of view. Dragging the label changes
-// a numeric value the same way the slider does, so a field can be nudged without grabbing
-// the bar.
+// The label column, line joins and drag come from the shared EditorWidgets property-row
+// layout; only the field's own widget states stay keyed in this panel.
 // ---------------------------------------------------------------------
-struct private RowBox {
-    start_x  : float
-    avail    : float
-    label_w  : float
-    value_w  : float
-    widget_w : float
-}
-
-struct private LabelDrag {
-    active : bool
-    acc    : float
-}
-
-let private kValueBoxWidth : float = 72.0f
-let private kRowGap : float = 6.0f
-
-var private g_row_label : table<string; NarrativeState>
-var private g_row_same : table<string; EmptyMarkerState>
-var private g_row_value_same : table<string; EmptyMarkerState>
 var private g_row_combo : table<string; ComboState>
-var private g_row_drag : table<string; LabelDrag>
 var private g_row_text : table<string; NarrativeState>
 var private g_row_buttons : table<string; EmptyMarkerState>
 var private g_row_second : table<string; EmptyMarkerState>
 
-def private RowLabelWidth(avail : float) : float {
-    return clamp(avail * 0.42f, 72.0f, 210.0f)
+def private RowKey(id_key : string) : string => "inspector:" + id_key
+
+def private BeginRow(id_key : string; caption : string; draggable : bool; column_w : float;
+                     has_value_box : bool = false) : EditorWidgets::PropertyRow {
+    return EditorWidgets::BeginPropertyRow(RowKey(id_key), caption, draggable, column_w, has_value_box)
 }
 
-//! Cuts the text to the column width: a long field name ends in `...` instead of shifting the
-//! row, so rows stay aligned and the value box never leaves the panel.
-def private EllipsizeText(text : string; max_w : float) : string {
-    if (max_w <= 0.0f || CalcTextSize(text).x <= max_w) {
-        return text
-    }
-    let dots_w = CalcTextSize("...").x
-    var lo = 0
-    var hi = length(text)
-    while (lo < hi) {
-        let mid = (lo + hi + 1) / 2
-        if (CalcTextSize(slice(text, 0, mid)).x + dots_w <= max_w) {
-            lo = mid
-        } else {
-            hi = mid - 1
-        }
-    }
-    return "{slice(text, 0, lo)}..."
-}
-
-def private BeginRow(id_key : string; caption : string; draggable : bool; column_w : float) : RowBox {
-    var row : RowBox
-    row.start_x = GetCursorPosX()
-    row.avail = max(GetContentRegionAvail().x, 1.0f)
-    row.value_w = kValueBoxWidth
-    // The column comes from the longest field name of the block, so a short name sits next to
-    // its widget instead of a fixed 40% away from it.
-    row.label_w = clamp(column_w > 0.0f ? column_w : RowLabelWidth(row.avail), 48.0f, row.avail * 0.55f)
-    row.widget_w = max(row.avail - row.label_w - row.value_w - kRowGap * 2.0f, 36.0f)
-    text(g_row_label[id_key], (text = EllipsizeText(caption, row.label_w - kRowGap)))
-    if (draggable) {
-        if (IsItemHovered()) {
-            SetMouseCursor(ImGuiMouseCursor.ResizeEW)
-            if (IsMouseClicked(ImGuiMouseButton.Left)) {
-                g_row_drag[id_key].active = true
-                g_row_drag[id_key].acc = 0.0f
-            }
-        }
-        if (g_row_drag[id_key].active) {
-            if (!IsMouseDown(ImGuiMouseButton.Left)) {
-                g_row_drag[id_key].active = false
-            } else {
-                g_row_drag[id_key].acc += GetIO().MouseDelta.x
-            }
-        }
-    }
-    same_line(g_row_same[id_key], (offset_from_start_x = row.start_x + row.label_w))
-    return row
-}
-
-//! Horizontal travel of a label drag since the previous frame; 0 when the label is not held.
 def private TakeDragPixels(id_key : string) : float {
-    if (!g_row_drag[id_key].active) {
-        return 0.0f
-    }
-    let pixels = g_row_drag[id_key].acc
-    g_row_drag[id_key].acc = 0.0f
-    return pixels
+    return EditorWidgets::TakeRowDragPixels(RowKey(id_key))
 }
 
-//! Whole steps of a label drag for an integer field: the fractional part stays pending, so a
-//! slow drag still moves the value instead of being rounded away every frame.
 def private TakeDragSteps(id_key : string; speed : float) : int {
-    if (!g_row_drag[id_key].active || speed <= 0.0f) {
-        return 0
-    }
-    let steps = int(g_row_drag[id_key].acc * speed)
-    if (steps != 0) {
-        g_row_drag[id_key].acc -= float(steps) / speed
-    }
-    return steps
+    return EditorWidgets::TakeRowDragSteps(RowKey(id_key), speed)
 }
 
 //! A held row label is not an ImGui item, so `IsAnyItemActive` never sees it; the undo capture
 //! has to know about it too, or a label drag would be recorded frame by frame.
-def private IsLabelDragActive() : bool {
-    for (drag in values(g_row_drag)) {
-        if (drag.active) {
-            return true
-        }
-    }
-    return false
-}
-
-def private BeginValueBox(id_key : string; row : RowBox) {
-    same_line(g_row_value_same[id_key], (offset_from_start_x = row.start_x + row.avail - row.value_w))
-}
+def private IsLabelDragActive() : bool => EditorWidgets::AnyPropertyDragActive("inspector:")
 
 //! Applies a label drag to the value. The scalar widgets already clamp after a real edit, and
 //! this is a real edit: a dragged value cannot leave `@min`/`@max` either.
@@ -682,7 +571,7 @@ def private NudgeScalar(ptr : void?; type_name : string; delta : float; ui : Fie
 //! Slider-or-drag plus the editable value box at the right edge. `has_bounds` turns the widget
 //! into a real slider: an unbounded value has no ends, and a slider with invented bounds lies
 //! about its range.
-def private DrawNumericBody(var ptr : auto(T)?; row : RowBox; id_key : string; speed : float;
+def private DrawNumericBody(var ptr : auto(T)?; row : EditorWidgets::PropertyRow; id_key : string; speed : float;
                             has_bounds : bool; lo : T; hi : T; format : string) {
     // Arguments are written in declaration order: a named tuple inside a generic is expanded
     // positionally, and a skipped bound would put `format` into `v_min`.
@@ -694,7 +583,7 @@ def private DrawNumericBody(var ptr : auto(T)?; row : RowBox; id_key : string; s
                 edit_slider_scalar(ptr, (id = "numeric", text = "##numeric", v_min = lo, v_max = hi, format = format))
             }
         }
-        BeginValueBox(id_key, row)
+        EditorWidgets::BeginValueBox(RowKey(id_key), row)
         with_item_width(row.value_w) {
             unsafe {
                 edit_input_scalar(ptr, (id = "numeric_value", text = "##numeric_value", step = default<T>,
@@ -814,7 +703,7 @@ def private DragVector(ptr : void?; type_name : string; id_key : string; speed :
 
 //! The enum combo: the stored value is an integer, the label is its name. `read`/`write` come
 //! from the field schema, so a component enum of any representation (int8, uint, ...) works.
-def private DrawEnumBody(field : InspectField; ptr : void?; row : RowBox; id_key : string) {
+def private DrawEnumBody(field : InspectField; ptr : void?; row : EditorWidgets::PropertyRow; id_key : string) {
     let current = field.enum_read(ptr)
     var index = 0
     var found = false
@@ -835,10 +724,24 @@ def private DrawEnumBody(field : InspectField; ptr : void?; row : RowBox; id_key
     }
 }
 
-//! 0..1 picker channel to one stored byte, rounded so the picked colour round-trips.
-def private PackColorByte(value : float) : int {
-    let v = value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value)
-    return int(v * 255.0f + 0.5f)
+//! One numeric scalar row: the same label drag and bounds handling for every representation,
+//! with the typed widget pointer deciding how the value itself is drawn and edited.
+def private DrawScalarRow(var ptr : auto(T)?; raw : void?; field : InspectField; ui : FieldUi;
+                          id_key : string; column_w : float; speed : float; has_bounds : bool;
+                          lo : T; hi : T; format : string; take_steps : bool) {
+    let row = BeginRow(id_key, field.name, true, column_w, has_bounds)
+    if (take_steps) {
+        let steps = TakeDragSteps(id_key, speed)
+        if (steps != 0) {
+            NudgeScalar(raw, field.typeName, float(steps), ui)
+        }
+    } else {
+        let pixels = TakeDragPixels(id_key)
+        if (pixels != 0.0f) {
+            NudgeScalar(raw, field.typeName, pixels * speed, ui)
+        }
+    }
+    DrawNumericBody(ptr, row, id_key, speed, has_bounds, lo, hi, format)
 }
 
 //! A field with @asset = "kind:ext": a string holds a path and is edited by input_text, a
@@ -876,7 +779,7 @@ def private DrawAssetRow(ptr : void?; type_name : string; display_name : string;
             let clear_span = current_uid != 0ul ? clear_w + gap : 0.0f
             let buttons_w = button_w + clear_span
             let value_w = max(row.avail - row.label_w - buttons_w - gap, 40.0f)
-            text(g_row_text[id_key], (text = EllipsizeText(AssetLabel(current_uid), value_w)))
+            text(g_row_text[id_key], (text = EditorWidgets::EllipsizeText(AssetLabel(current_uid), value_w)))
             same_line(g_row_buttons[id_key], (offset_from_start_x = row.start_x + row.avail - buttons_w))
             if (button(BT_ASSET_OPEN, (text = "...", size = float2(button_w, 0.0f)))) {
                 OpenAssetPicker(ui.asset, display_name, AssetLabel(current_uid), id_key, mesh_guid,
@@ -902,7 +805,7 @@ def private DrawAssetRow(ptr : void?; type_name : string; display_name : string;
         var path_ptr = reinterpret<string?>(ptr)
         let current_val = *path_ptr
         if (!key_exists(W_STRING, id_key) || W_STRING[id_key].value != current_val) {
-            init_input_text(W_STRING[id_key], current_val)
+            EditorWidgets::InitInputText(W_STRING[id_key], current_val)
         }
         with_item_width(max(row.avail - row.label_w - button_w - gap, 40.0f)) {
             if (input_text(W_STRING[id_key], (text = "##asset_path", flags = ImGuiInputTextFlags.None))) {
@@ -916,7 +819,7 @@ def private DrawAssetRow(ptr : void?; type_name : string; display_name : string;
         if (DrawAssetPickerPopup(id_key)) {
             let picked = AssetPickerSelection()
             *path_ptr = picked
-            init_input_text(W_STRING[id_key], picked)
+            EditorWidgets::InitInputText(W_STRING[id_key], picked)
         }
     }
 }
@@ -940,13 +843,8 @@ def private DrawLeafRow(ptr : void?; field : InspectField; ui : FieldUi; id_key 
 
     if (ui.readonly) {
         let row = BeginRow(id_key, display_name, false, column_w)
-        var shown = value_text(ptr, type_name)
-        if (ui.asset.has && type_name == "uint64") {
-            unsafe {
-                shown = AssetLabel(*reinterpret<uint64?>(ptr))
-            }
-        }
-        text(g_row_text[id_key], (text = EllipsizeText(shown, row.avail - row.label_w)))
+        let shown = value_text(ptr, type_name)
+        text(g_row_text[id_key], (text = EditorWidgets::EllipsizeText(shown, row.avail - row.label_w)))
         return
     }
 
@@ -962,17 +860,15 @@ def private DrawLeafRow(ptr : void?; field : InspectField; ui : FieldUi; id_key 
         unsafe {
             if (type_name == "ubyte4") {
                 var bytes = reinterpret<ubyte4?>(ptr)
-                let current = *bytes
-                var v = float4(float(current.x), float(current.y), float(current.z), float(current.w)) * (1.0f / 255.0f)
+                var v = EditorWidgets::UnpackColor(*bytes)
                 if (edit_color_edit4(addr(v), (id = "color4", text = "##color4"))) {
-                    *bytes = ubyte4(PackColorByte(v.x), PackColorByte(v.y), PackColorByte(v.z), PackColorByte(v.w))
+                    *bytes = EditorWidgets::PackColor(v)
                 }
             } else {
                 var bytes = reinterpret<ubyte3?>(ptr)
-                let current = *bytes
-                var v = float3(float(current.x), float(current.y), float(current.z)) * (1.0f / 255.0f)
+                var v = EditorWidgets::UnpackColor(*bytes)
                 if (edit_color_edit3(addr(v), (id = "color3", text = "##color3"))) {
-                    *bytes = ubyte3(PackColorByte(v.x), PackColorByte(v.y), PackColorByte(v.z))
+                    *bytes = EditorWidgets::PackColor(v)
                 }
             }
         }
@@ -986,89 +882,39 @@ def private DrawLeafRow(ptr : void?; field : InspectField; ui : FieldUi; id_key 
     var has_bounds = ui.has_min && ui.has_max
 
     if (type_name == "float") {
-        let row = BeginRow(id_key, display_name, true, column_w)
-        let pixels = TakeDragPixels(id_key)
-        if (pixels != 0.0f) {
-            NudgeScalar(ptr, type_name, pixels * speed, ui)
-        }
-        DrawNumericBody(unsafe(reinterpret<float?>(ptr)), row, id_key, speed, has_bounds,
-                        has_bounds ? float(ui.min_value) : 0.0f, has_bounds ? float(ui.max_value) : 0.0f, "%.3f")
+        DrawScalarRow(unsafe(reinterpret<float?>(ptr)), ptr, field, ui, id_key, column_w, speed, has_bounds,
+                      has_bounds ? float(ui.min_value) : 0.0f, has_bounds ? float(ui.max_value) : 0.0f, "%.3f", false)
     } elif (type_name == "double") {
-        let row = BeginRow(id_key, display_name, true, column_w)
-        let pixels = TakeDragPixels(id_key)
-        if (pixels != 0.0f) {
-            NudgeScalar(ptr, type_name, pixels * speed, ui)
-        }
-        DrawNumericBody(unsafe(reinterpret<double?>(ptr)), row, id_key, speed, has_bounds,
-                        has_bounds ? ui.min_value : 0.0lf, has_bounds ? ui.max_value : 0.0lf, "%.3f")
+        DrawScalarRow(unsafe(reinterpret<double?>(ptr)), ptr, field, ui, id_key, column_w, speed, has_bounds,
+                      has_bounds ? ui.min_value : 0.0lf, has_bounds ? ui.max_value : 0.0lf, "%.3f", false)
     } elif (type_name == "int") {
-        let row = BeginRow(id_key, display_name, true, column_w)
-        let steps = TakeDragSteps(id_key, speed)
-        if (steps != 0) {
-            NudgeScalar(ptr, type_name, float(steps), ui)
-        }
-        DrawNumericBody(unsafe(reinterpret<int?>(ptr)), row, id_key, speed, has_bounds,
-                        has_bounds ? int(ui.min_value) : 0, has_bounds ? int(ui.max_value) : 0, "%d")
+        DrawScalarRow(unsafe(reinterpret<int?>(ptr)), ptr, field, ui, id_key, column_w, speed, has_bounds,
+                      has_bounds ? int(ui.min_value) : 0, has_bounds ? int(ui.max_value) : 0, "%d", true)
     } elif (type_name == "uint") {
-        let row = BeginRow(id_key, display_name, true, column_w)
-        let steps = TakeDragSteps(id_key, speed)
-        if (steps != 0) {
-            NudgeScalar(ptr, type_name, float(steps), ui)
-        }
-        DrawNumericBody(unsafe(reinterpret<uint?>(ptr)), row, id_key, speed, has_bounds,
-                        has_bounds ? uint(max(ui.min_value, 0.0lf)) : 0u,
-                        has_bounds ? uint(max(ui.max_value, 0.0lf)) : 0u, "%u")
+        DrawScalarRow(unsafe(reinterpret<uint?>(ptr)), ptr, field, ui, id_key, column_w, speed, has_bounds,
+                      has_bounds ? uint(max(ui.min_value, 0.0lf)) : 0u,
+                      has_bounds ? uint(max(ui.max_value, 0.0lf)) : 0u, "%u", true)
     } elif (type_name == "int8") {
-        let row = BeginRow(id_key, display_name, true, column_w)
-        let steps = TakeDragSteps(id_key, speed)
-        if (steps != 0) {
-            NudgeScalar(ptr, type_name, float(steps), ui)
-        }
-        DrawNumericBody(unsafe(reinterpret<int8?>(ptr)), row, id_key, speed, has_bounds,
-                        has_bounds ? int8(ui.min_value) : int8(0), has_bounds ? int8(ui.max_value) : int8(0), "%d")
+        DrawScalarRow(unsafe(reinterpret<int8?>(ptr)), ptr, field, ui, id_key, column_w, speed, has_bounds,
+                      has_bounds ? int8(ui.min_value) : int8(0), has_bounds ? int8(ui.max_value) : int8(0), "%d", true)
     } elif (type_name == "uint8") {
-        let row = BeginRow(id_key, display_name, true, column_w)
-        let steps = TakeDragSteps(id_key, speed)
-        if (steps != 0) {
-            NudgeScalar(ptr, type_name, float(steps), ui)
-        }
-        DrawNumericBody(unsafe(reinterpret<uint8?>(ptr)), row, id_key, speed, has_bounds,
-                        has_bounds ? uint8(max(ui.min_value, 0.0lf)) : uint8(0),
-                        has_bounds ? uint8(max(ui.max_value, 0.0lf)) : uint8(0), "%u")
+        DrawScalarRow(unsafe(reinterpret<uint8?>(ptr)), ptr, field, ui, id_key, column_w, speed, has_bounds,
+                      has_bounds ? uint8(max(ui.min_value, 0.0lf)) : uint8(0),
+                      has_bounds ? uint8(max(ui.max_value, 0.0lf)) : uint8(0), "%u", true)
     } elif (type_name == "int16") {
-        let row = BeginRow(id_key, display_name, true, column_w)
-        let steps = TakeDragSteps(id_key, speed)
-        if (steps != 0) {
-            NudgeScalar(ptr, type_name, float(steps), ui)
-        }
-        DrawNumericBody(unsafe(reinterpret<int16?>(ptr)), row, id_key, speed, has_bounds,
-                        has_bounds ? int16(ui.min_value) : int16(0), has_bounds ? int16(ui.max_value) : int16(0), "%d")
+        DrawScalarRow(unsafe(reinterpret<int16?>(ptr)), ptr, field, ui, id_key, column_w, speed, has_bounds,
+                      has_bounds ? int16(ui.min_value) : int16(0), has_bounds ? int16(ui.max_value) : int16(0), "%d", true)
     } elif (type_name == "uint16") {
-        let row = BeginRow(id_key, display_name, true, column_w)
-        let steps = TakeDragSteps(id_key, speed)
-        if (steps != 0) {
-            NudgeScalar(ptr, type_name, float(steps), ui)
-        }
-        DrawNumericBody(unsafe(reinterpret<uint16?>(ptr)), row, id_key, speed, has_bounds,
-                        has_bounds ? uint16(max(ui.min_value, 0.0lf)) : uint16(0),
-                        has_bounds ? uint16(max(ui.max_value, 0.0lf)) : uint16(0), "%u")
+        DrawScalarRow(unsafe(reinterpret<uint16?>(ptr)), ptr, field, ui, id_key, column_w, speed, has_bounds,
+                      has_bounds ? uint16(max(ui.min_value, 0.0lf)) : uint16(0),
+                      has_bounds ? uint16(max(ui.max_value, 0.0lf)) : uint16(0), "%u", true)
     } elif (type_name == "int64") {
-        let row = BeginRow(id_key, display_name, true, column_w)
-        let steps = TakeDragSteps(id_key, speed)
-        if (steps != 0) {
-            NudgeScalar(ptr, type_name, float(steps), ui)
-        }
-        DrawNumericBody(unsafe(reinterpret<int64?>(ptr)), row, id_key, speed, has_bounds,
-                        has_bounds ? int64(ui.min_value) : 0l, has_bounds ? int64(ui.max_value) : 0l, "%lld")
+        DrawScalarRow(unsafe(reinterpret<int64?>(ptr)), ptr, field, ui, id_key, column_w, speed, has_bounds,
+                      has_bounds ? int64(ui.min_value) : 0l, has_bounds ? int64(ui.max_value) : 0l, "%lld", true)
     } elif (type_name == "uint64") {
-        let row = BeginRow(id_key, display_name, true, column_w)
-        let steps = TakeDragSteps(id_key, speed)
-        if (steps != 0) {
-            NudgeScalar(ptr, type_name, float(steps), ui)
-        }
-        DrawNumericBody(unsafe(reinterpret<uint64?>(ptr)), row, id_key, speed, has_bounds,
-                        has_bounds ? uint64(max(ui.min_value, 0.0lf)) : 0ul,
-                        has_bounds ? uint64(max(ui.max_value, 0.0lf)) : 0ul, "%llu")
+        DrawScalarRow(unsafe(reinterpret<uint64?>(ptr)), ptr, field, ui, id_key, column_w, speed, has_bounds,
+                      has_bounds ? uint64(max(ui.min_value, 0.0lf)) : 0ul,
+                      has_bounds ? uint64(max(ui.max_value, 0.0lf)) : 0ul, "%llu", true)
     } elif (type_name == "bool") {
         let row = BeginRow(id_key, display_name, false, column_w)
         unsafe {
@@ -1082,7 +928,7 @@ def private DrawLeafRow(ptr : void?; field : InspectField; ui : FieldUi; id_key 
         unsafe {
             let current_val = *reinterpret<string?>(ptr)
             if (!key_exists(W_STRING, id_key) || W_STRING[id_key].value != current_val) {
-                init_input_text(W_STRING[id_key], current_val)
+                EditorWidgets::InitInputText(W_STRING[id_key], current_val)
             }
             with_item_width(row.avail - row.label_w) {
                 if (input_text(W_STRING[id_key], (text = "##text", flags = ImGuiInputTextFlags.None))) {
@@ -1125,13 +971,13 @@ def private DrawLeafRow(ptr : void?; field : InspectField; ui : FieldUi; id_key 
         // the label drag is what edits it.
         let row = BeginRow(id_key, display_name, true, column_w)
         DragVector(ptr, type_name, id_key, speed, ui)
-        text(g_row_text[id_key], (text = EllipsizeText(value_text(ptr, type_name), row.avail - row.label_w)))
+        text(g_row_text[id_key], (text = EditorWidgets::EllipsizeText(value_text(ptr, type_name), row.avail - row.label_w)))
     } elif (type_name == "float3x3" || type_name == "float3x4" || type_name == "float4x4") {
         let row = BeginRow(id_key, display_name, false, column_w)
         text(g_row_text[id_key], (text = "matrix editing is not implemented yet"))
     } elif (ends_with(type_name, "?")) {
         let row = BeginRow(id_key, display_name, false, column_w)
-        text(g_row_text[id_key], (text = EllipsizeText(value_text(ptr, type_name), row.avail - row.label_w)))
+        text(g_row_text[id_key], (text = EditorWidgets::EllipsizeText(value_text(ptr, type_name), row.avail - row.label_w)))
     } else {
         let row = BeginRow(id_key, display_name, false, column_w)
         text(g_row_text[id_key], (text = "no editor for type {type_name}"))
@@ -1168,11 +1014,11 @@ def private draw_struct_fields(ptr : void?; schema_index : int; id_prefix : stri
 
         // One label column per block: the longest name, not a fixed fraction of the panel, so
         // a short name does not sit half a row away from its widget.
-        var column_w = 0.0f
+        var captions : array<string>
         for (field in fields) {
-            column_w = max(column_w, CalcTextSize(field.name).x)
+            captions |> push(field.name)
         }
-        column_w = clamp(column_w + 14.0f, 48.0f, 200.0f)
+        let column_w = EditorWidgets::PropertyColumnWidth(captions)
 
         for (field in fields) {
             var ui = parse_field_ui(field.annotations)

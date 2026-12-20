@@ -23,7 +23,7 @@ require tryengine/core/Profiling
 
 require TryEditor
 require tryeditor/panels/build/BuildManager
-require tryeditor/panels/scene/Inspector
+require tryeditor/core/EditorWidgets
 
 require daslib/apply
 require strings
@@ -489,7 +489,7 @@ def private DrawKeyRow(index : int; documents : bool; at : int) : bool {
 
     with_item_width(-70.0f) {
         if (!key_exists(g_key_text, entry_key) || g_key_text[entry_key].value != current_key) {
-            init_input_text(g_key_text[entry_key], current_key)
+            EditorWidgets::InitInputText(g_key_text[entry_key], current_key)
         }
         if (input_text(g_key_text[entry_key], (text = "##bundle_key_{entry_key}",
                                                flags = ImGuiInputTextFlags.None))) {

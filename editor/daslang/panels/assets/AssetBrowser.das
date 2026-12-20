@@ -26,6 +26,7 @@ require daslib/strings_boost
 require math
 require tryeditor/core/AssetAuthoring
 require tryeditor/core/EditorWindows
+require tryeditor/core/EditorWidgets
 
 // Настройки темы Asset Browser
 let AB_WINDOW_PADDING = float2(4.0f, 4.0f)
@@ -207,17 +208,6 @@ def private PathBase(path : string) : string {
     return slice(path, slash + 1, length(path))
 }
 
-def private InitInputTextValue(var state : InputTextState; value : string) {
-    state.value = value
-    let len = length(value)
-    state.capacity = max(256, len + 1)
-    resize(state.buffer, state.capacity)
-    for (j in range(len)) {
-        state.buffer[j] = uint8(character_at(value, j))
-    }
-    state.buffer[len] = 0u8
-}
-
 def private CreateKindFromIndex(index : int) : AssetKind {
     if (index == 1) {
         return AssetKind.Prefab
@@ -301,7 +291,7 @@ def private OpenCreateAssetDialog(folder : string; domain : StorageDomain; kind 
     g_create_domain = domain
     g_create_kind_combo.value = CreateKindIndex(kind)
     g_create_name_text = ""
-    InitInputTextValue(g_create_name, "")
+    EditorWidgets::InitInputText(g_create_name, "")
     g_create_status = ""
     g_create_shader_kind_seen = -1
     open_popup(g_create_popup)
@@ -420,7 +410,7 @@ def private OpenRenameDialog(path : string; name : string; is_folder : bool; dom
         }
     }
     g_rename_text = base
-    InitInputTextValue(g_rename_input, base)
+    EditorWidgets::InitInputText(g_rename_input, base)
     g_rename_status = ""
     open_popup(g_rename_popup)
 }
@@ -486,7 +476,7 @@ def private OpenNewFolderDialog(parent : string; domain : StorageDomain) {
     g_folder_parent = parent
     g_folder_domain = domain
     g_folder_text = ""
-    InitInputTextValue(g_folder_input, "")
+    EditorWidgets::InitInputText(g_folder_input, "")
     g_folder_status = ""
     open_popup(g_folder_popup)
 }

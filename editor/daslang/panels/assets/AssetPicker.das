@@ -52,13 +52,14 @@ var private g_popup : PopupState
 var private g_state : AssetPickerState
 
 def private OpenPicker(title : string; owner_key : string; current_ref : string;
-                       domains : array<StorageDomain>; ext_keys : array<uint64>;
+                       var domains : array<StorageDomain>; var ext_keys : array<uint64>;
                        mesh_guid : uint64; filter_materials : bool) {
     g_state.active = true
     g_state.owner_key = owner_key
     g_state.title = title
-    g_state.domains <- clone(domains)
-    g_state.ext_keys <- clone(ext_keys)
+    // The callers build these lists for this call only, so the state takes them over.
+    g_state.domains <- domains
+    g_state.ext_keys <- ext_keys
     g_state.current_ref = current_ref
     g_state.selected_path = ""
     g_state.selected_guid = 0ul
