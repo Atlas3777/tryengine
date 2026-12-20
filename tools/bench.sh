@@ -1,62 +1,41 @@
 #!/usr/bin/env bash
-# Frame benchmark for the engine.
+# Frame benchmark for scenes authored in the editor.
 #
-# Real time by default, the way a player sees it: vsync off, frames unlimited, physics on its
-# own 60 Hz clock, render pose interpolated between the last two simulation steps. `--seconds 20`
-# is 20 seconds of wall clock; the frame count falls out of how fast the machine is.
+# The `bench` app compiles `tools/bench/EntryPoint.das` from disk, loads the scene named by
+# `--scene` through the same loader and Scene::Load path as the game, and runs the scene's frame
+# loop. The scene is any `.scene` saved from the editor with a `Benchmark` component attached to
+# one entity: its [on_attach] opens the measurement window. The component's fields hold the
+# scene's defaults (seconds, warmup, fixed-mode frames, steps, capture budget) and the flags
+# below override them for one run.
 #
-#   tools/bench.sh                          # full: basin, bodies falling, 24 lights, sun shadows
-#   tools/bench.sh --lights 10 --shadows false
-#   tools/bench.sh --quick                  # 3 s, for a fast look
-#   tools/bench.sh --seconds 60             # longer window
-#   tools/bench.sh --repeats 3 --save       # 3 runs, keep the median as the baseline
-#   tools/bench.sh --sweep lights=0,10,24   # one run per value of one knob
-#   tools/bench.sh --sun true --sun-time 18.2     # the sun on its evening path
-#   tools/bench.sh --sun-time 0 --aurora 1 --camera north   # night preset in the aurora camera
-#   tools/bench.sh --overcast 1                  # the weather lid: grey sky, dim sun
-#   tools/bench.sh --clouds 0.3                  # volumetric cloud coverage (0 clear, 1 solid)
-#   tools/bench.sh --snow                        # snow valley look-dev scene instead of the body basin
-#   tools/bench.sh --terrain                     # runtime heightmap terrain instead of the body basin
-#   tools/bench.sh --terrain --sweep terrain_cells=32,64,128   # price the chunk grid
-#   tools/bench.sh --terrain --terrain-snow-depth 0.4          # thinner wind-shaped snow cover
-#   tools/bench.sh --camera-height 2000          # camera at cloud altitude (inside the low deck)
-#   tools/bench.sh --ray-trace                   # the reference tracer instead of the raster path
-#   tools/bench.sh --camera north                 # stand still and look at the northern sky
-#   tools/bench.sh --sweep shadows=false,true
-#   tools/bench.sh --upscaler dlss-quality      # scene at 1280x720, NVIDIA DLSS up to the target
-#   tools/bench.sh --upscaler dlss-dlaa          # scene at the target size, DLSS anti-aliasing only
-#   tools/bench.sh --upscaler taa                # native temporal AA: no model, no upscale
-#   tools/bench.sh --upscaler off                # no AA: the baseline for comparisons
-#   tools/bench.sh --upscaler performance        # same, bilinear composite (no model)
-#   tools/bench.sh --upscaler dlss-quality --dlss-preset convolutional   # cheaper model (E)
-#   tools/bench.sh --upscaler dlss-quality --dlss-preset j   # transformer J (no grid on bright areas)
-#   tools/bench.sh --upscaler dlss-quality --dlss-preset m   # DLSS 4.5 model, 3x the cost here
-#   tools/bench.sh --exposure 2.0                # tonemap exposure (default 1.0)
-#   tools/bench.sh --ssao false                  # forward path: the AO target is cleared to white
-#   tools/bench.sh --csm true                    # cascaded shadow maps instead of the default ray query
-#   tools/bench.sh --csm-cascades 3 --csm-distance 60   # cascade count and shadow reach
-#   tools/bench.sh --bloom false                 # the flat HDR frame, no glow
-#   tools/bench.sh --bloom-intensity 0.2 --bloom-threshold 1.5   # glow strength and bright pass
-#   tools/bench.sh --no-rt                       # force the no-ray-tracing shader/device path
-#   tools/bench.sh --fullscreen --size 1920x1080
-#   tools/bench.sh --offscreen              # the frame cost without the compositor
-#   tools/bench.sh --frames 1200            # fixed mode: identical work, not a player's speed
-#   tools/bench.sh --offscreen --video logs/bench.mp4   # 60 fps clip of the scene
-#   tools/bench.sh --shot logs/frame.ppm    # the last measured frame, lossless, no encoder
-#   tools/bench.sh --shot logs/frame.ppm --upscaler dlss-quality --camera fixed
+#   tools/bench.sh --scene game/content/bench.scene
+#   tools/bench.sh --scene game/content/bench.scene --quick   # 3 s, for a fast look
+#   tools/bench.sh --scene game/content/bench.scene --seconds 60
+#   tools/bench.sh --scene game/content/bench.scene --repeats 3 --save
+#   tools/bench.sh --scene game/content/bench.scene --sweep seconds=5,10
+#   tools/bench.sh --scene game/content/bench.scene --ray-trace
+#   tools/bench.sh --scene game/content/bench.scene --upscaler dlss-quality
+#   tools/bench.sh --scene game/content/bench.scene --upscaler taa
+#   tools/bench.sh --scene game/content/bench.scene --upscaler off
+#   tools/bench.sh --scene game/content/bench.scene --csm-cascades 3 --csm-distance 60
+#   tools/bench.sh --scene game/content/bench.scene --no-rt
+#   tools/bench.sh --scene game/content/bench.scene --fullscreen --size 1920x1080
+#   tools/bench.sh --scene game/content/bench.scene --offscreen
+#   tools/bench.sh --scene game/content/bench.scene --frames 1200
+#   tools/bench.sh --scene game/content/bench.scene --offscreen --video logs/bench.mp4
+#   tools/bench.sh --scene game/content/bench.scene --shot logs/frame.ppm
 #
-# What a run is: the `bench` app compiles `tools/bench/EntryPoint.das` from disk (systems are
-# configured exactly as in game_client) and builds one scene out of the committed primitive
-# artifacts: a basin, a body dropped into it every simulation step, a sun and a ring of point
-# lights. There is no scene name — what a run has on screen is the knobs it was given, and the
-# report prints that line per run. The scene is a function of simulation steps, never of frame
-# time: the spawn schedule, the camera path and the pile at step N are the same everywhere, so
-# two runs stay comparable even though the frame count does not.
+# What a run is: the scene's own geometry, lights, camera, scripts and physics, on the same frame
+# loop the game runs: vsync off, physics on its fixed 60 Hz clock, scheduled events and scripts
+# dispatched per tick, world transforms interpolated between the last two steps. The measured
+# window is wall-clock seconds by default (`--seconds`), so the frame count falls out of the
+# machine's speed. The scene may have any component or script the editor can save — the bench
+# program compiles the game's script modules too.
 #
-# The fixed mode (`--frames`, `--video`) inverts that: one simulation step per rendered frame and
-# the window counted in frames. Every machine then does identical work — the right thing for an
-# A/B regression — but a fast machine plays the scene in fast-forward and its fps is not what a
-# player gets.
+# The fixed mode (`--frames`, `--video`) inverts that: one `steps` simulation tick per rendered
+# frame and the window counted in frames. Every machine then does identical work — the right
+# thing for an A/B regression — but a fast machine plays the scene in fast-forward and its fps is
+# not what a player gets.
 #
 # Windowed runs present to the screen. The driver picks the present mode and it is printed next
 # to the settings: `fifo` waits for vblank, so the frame time is 1/refresh, not work; `mailbox`
@@ -83,10 +62,12 @@ ensure_tmp
 need_tool find
 need_tool sort
 
-seconds=20
-warmup_s=2
+scene="${TRY_BENCH_SCENE:-game/content/bench.scene}"
+seconds=""
+warmup_s=""
 frames=""
 warmup=""
+steps=""
 repeats=1
 save_baseline=0
 do_build=1
@@ -96,48 +77,14 @@ offscreen=0
 video=""
 shot=""
 size="${TRY_BENCH_SIZE:-1280x720}"
-camera="${TRY_BENCH_CAMERA:-orbit}"
-camera_height=""
-snow=""
-terrain=""
-terrain_size=""
-terrain_height_scale=""
-terrain_height_offset=""
-terrain_chunk=""
-terrain_cells=""
-terrain_lods=""
-terrain_near=""
-terrain_skirt=""
-terrain_snow_depth=""
-terrain_snow_wind_x=""
-terrain_snow_wind_y=""
-terrain_snow_strength=""
-terrain_snow_generated=""
-terrain_snow_seed=""
-steps="${TRY_BENCH_STEPS:-1}"
-spawn=""
-bodies=""
-basin=""
-lights=""
-sun=""
-sun_time=""
-aurora=""
-overcast=""
-clouds=""
-shadows=""
 sweep=""
 present_note=""
 scene_note=""
+settings_note=""
 upscaler=""
 preset=""
-exposure=""
-ssao=""
-csm=""
 csm_cascades=""
 csm_distance=""
-bloom=""
-bloom_intensity=""
-bloom_threshold=""
 no_rt=0
 ray_trace=0
 
@@ -149,51 +96,19 @@ usage() {
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help) usage ;;
+        --scene) scene="${2:?}"; shift ;;
         --quick) seconds=3 ;;
         --seconds) seconds="${2:?}"; shift ;;
         --frames) frames="${2:?}"; shift ;;
         --warmup) warmup_s="${2:?}"; shift ;;
-        --repeats) repeats="${2:?}"; shift ;;
-        --spawn) spawn="${2:?}"; shift ;;
-        --bodies) bodies="${2:?}"; shift ;;
-        --basin) basin="${2:?}"; shift ;;
-        --lights) lights="${2:?}"; shift ;;
+        --warmup-frames) warmup="${2:?}"; shift ;;
         --steps) steps="${2:?}"; shift ;;
+        --repeats) repeats="${2:?}"; shift ;;
         --size) size="${2:?}"; shift ;;
-        --camera) camera="${2:?}"; shift ;;
-        --camera-height) camera_height="${2:?}"; shift ;;
-        --sun) sun="${2:?}"; shift ;;
-        --sun-time) sun_time="${2:?}"; shift ;;
-        --aurora) aurora="${2:?}"; shift ;;
-        --overcast) overcast="${2:?}"; shift ;;
-        --clouds) clouds="${2:?}"; shift ;;
-        --snow) snow=1 ;;
-        --terrain) terrain=1 ;;
-        --terrain-size) terrain_size="${2:?}"; shift ;;
-        --terrain-height-scale) terrain_height_scale="${2:?}"; shift ;;
-        --terrain-height-offset) terrain_height_offset="${2:?}"; shift ;;
-        --terrain-chunk) terrain_chunk="${2:?}"; shift ;;
-        --terrain-cells) terrain_cells="${2:?}"; shift ;;
-        --terrain-lods) terrain_lods="${2:?}"; shift ;;
-        --terrain-near) terrain_near="${2:?}"; shift ;;
-        --terrain-skirt) terrain_skirt="${2:?}"; shift ;;
-        --terrain-snow-depth) terrain_snow_depth="${2:?}"; shift ;;
-        --terrain-snow-wind-x) terrain_snow_wind_x="${2:?}"; shift ;;
-        --terrain-snow-wind-y) terrain_snow_wind_y="${2:?}"; shift ;;
-        --terrain-snow-strength) terrain_snow_strength="${2:?}"; shift ;;
-        --terrain-snow-generated) terrain_snow_generated="${2:?}"; shift ;;
-        --terrain-snow-seed) terrain_snow_seed="${2:?}"; shift ;;
-        --shadows) shadows="${2:?}"; shift ;;
         --upscaler) upscaler="${2:?}"; shift ;;
         --dlss-preset) preset="${2:?}"; shift ;;
-        --exposure) exposure="${2:?}"; shift ;;
-        --ssao) ssao="${2:?}"; shift ;;
-        --csm) csm="${2:?}"; shift ;;
         --csm-cascades) csm_cascades="${2:?}"; shift ;;
         --csm-distance) csm_distance="${2:?}"; shift ;;
-        --bloom) bloom="${2:?}"; shift ;;
-        --bloom-intensity) bloom_intensity="${2:?}"; shift ;;
-        --bloom-threshold) bloom_threshold="${2:?}"; shift ;;
         --no-rt) no_rt=1 ;;
         --ray-trace) ray_trace=1 ;;
         --sweep) sweep="${2:?}"; shift ;;
@@ -206,7 +121,7 @@ while [[ $# -gt 0 ]]; do
         --video) video="${2:?}"; shift ;;
         --shot) shot="${2:?}"; shift ;;
         -*) die "unknown option: $1 (try --help)" ;;
-        *) die "unexpected argument: $1 (the scene is fixed; use --sweep for variants)" ;;
+        *) scene="$1" ;;
     esac
     shift
 done
@@ -225,23 +140,23 @@ if [[ -n "$video" ]]; then
     offscreen=1
     # Клип — сцена по одному шагу на кадр: тогда 60 fps видео показывают реальную скорость.
     # В реальном времени кадров на секунду гуляет, и клип шёл бы рывками.
-    [[ -n "$frames" ]] || frames=$(awk -v s="$seconds" 'BEGIN { printf "%d", s * 60 }')
+    [[ -n "$frames" ]] || frames=$(awk -v s="${seconds:-20}" 'BEGIN { printf "%d", s * 60 }')
     steps=1
 fi
 
-# Два режима, по часам на каждый. По умолчанию окно — настенные секунды, а симуляция идёт в
-# реальном времени: `--seconds 20` значит прогон занимает 20 с, а кадров получается столько,
-# сколько успела машина. `--frames N` включает фиксированный режим: один шаг на кадр, окно в
-# кадрах — одинаковая работа на любой машине, но экран идёт ускоренно и fps там не игроцкий.
-warmup_frames=$(awk -v s="$warmup_s" 'BEGIN { printf "%d", s * 60 }')
+# Two modes, each with its own clock. Real time is the default: `--seconds 20` means the run
+# takes 20 s and the frame count is whatever the machine managed. `--frames N` selects the fixed
+# mode: `steps` ticks per rendered frame and the window counted in frames.
 if [[ -n "$frames" ]]; then
-    [[ -n "$warmup" ]] || warmup=$warmup_frames
-elif [[ "$steps" != 1 ]]; then
+    if [[ -n "$warmup_s" && -z "$warmup" ]]; then
+        warmup=$(awk -v s="$warmup_s" 'BEGIN { printf "%d", s * 60 }')
+    fi
+elif [[ -n "$steps" && "$steps" != 1 ]]; then
     log "note: --steps only shapes the fixed mode; real time takes its steps from the clock"
 fi
 
-# One knob swept over several values: `lights=0,32,128`. The knob name is the environment
-# variable suffix, so every setting of `tools/bench/BenchConfig.das` can be swept.
+# One knob swept over several values: `seconds=5,10`. The knob name is the environment
+# variable suffix, so the Benchmark script's fields can be swept.
 sweep_key=""
 sweep_values=()
 if [[ -n "$sweep" ]]; then
@@ -280,19 +195,17 @@ if [[ -n "$preset" ]]; then
     export TRY_DLSS_PRESET="$preset"
 fi
 
-if [[ -n "$exposure" ]]; then
-    export TRY_BENCH_EXPOSURE="$exposure"
-fi
-
 # Two hard stops, both safety nets rather than measurements: the frame limit counts frames of the
 # capture (so loading frames cannot eat it) and the timeout catches a scene that never builds. In
-# real time the window is wall clock, so the frame limit is off and only the timeout remains.
+# real time the window is wall clock, so the frame limit is off and only the timeout remains; the
+# timeout is generous because the scene's own seconds/warmup fields are only known after the load
+# and a missing/unreadable scene already fails fast in the host.
 if [[ -n "$frames" ]]; then
-    limit=$(( warmup + frames + 400 ))
-    timeout=$(( frames / 10 + 120 ))
+    limit=$(( frames + 400 ))
+    timeout=$(( (frames + ${warmup:-60}) / 10 + 300 ))
 else
     limit=0
-    timeout=$(awk -v s="$seconds" -v w="$warmup_s" 'BEGIN { printf "%d", s + w + 120 }')
+    timeout=3600
 fi
 
 runs_dir="$TMP_DIR/bench"
@@ -347,64 +260,29 @@ run_once() {
     local app_log="$prefix.app.log"
 
     local env_args=(
-        "TRY_BENCH_SECONDS=$seconds"
-        "TRY_BENCH_WARMUP_S=$warmup_s"
+        "TRY_BENCH_SCENE=$scene"
         "TRY_BENCH_LIMIT=$limit"
         "TRY_BENCH_TIMEOUT=$timeout"
         "TRY_BENCH_SIZE=$size"
-        "TRY_BENCH_CAMERA=$camera"
-        "TRY_BENCH_STEPS=$steps"
         "TRY_BENCH_SHOW=$show_window"
         "TRY_BENCH_FULLSCREEN=$fullscreen"
         "TRY_BENCH_OFFSCREEN=$offscreen"
     )
-    # Без TRY_BENCH_FRAMES сцена идёт в реальном времени.
-    [[ -n "$frames" ]] && env_args+=("TRY_BENCH_FRAMES=$frames" "TRY_BENCH_WARMUP=$warmup")
+    # Only explicit flags override the scene's Benchmark fields.
+    [[ -n "$seconds" ]] && env_args+=("TRY_BENCH_SECONDS=$seconds")
+    [[ -n "$warmup_s" ]] && env_args+=("TRY_BENCH_WARMUP_S=$warmup_s")
+    [[ -n "$frames" ]] && env_args+=("TRY_BENCH_FRAMES=$frames")
+    [[ -n "$warmup" ]] && env_args+=("TRY_BENCH_WARMUP=$warmup")
+    [[ -n "$steps" ]] && env_args+=("TRY_BENCH_STEPS=$steps")
     [[ -n "$video_fifo" ]] && env_args+=("TRY_BENCH_VIDEO=$video_fifo")
     [[ -n "$shot" ]] && env_args+=("TRY_BENCH_SCREENSHOT=$shot")
-    [[ -n "$spawn" ]] && env_args+=("TRY_BENCH_SPAWN=$spawn")
-    [[ -n "$bodies" ]] && env_args+=("TRY_BENCH_BODIES=$bodies")
-    [[ -n "$basin" ]] && env_args+=("TRY_BENCH_BASIN=$basin")
-    [[ -n "$lights" ]] && env_args+=("TRY_BENCH_LIGHTS=$lights")
-    [[ -n "$sun" ]] && env_args+=("TRY_BENCH_SUN=$sun")
-    [[ -n "$sun_time" ]] && env_args+=("TRY_BENCH_SUN_TIME=$sun_time")
-    [[ -n "$aurora" ]] && env_args+=("TRY_BENCH_AURORA=$aurora")
-    [[ -n "$overcast" ]] && env_args+=("TRY_BENCH_OVERCAST=$overcast")
-    [[ -n "$clouds" ]] && env_args+=("TRY_BENCH_CLOUDS=$clouds")
-    [[ -n "$snow" ]] && env_args+=("TRY_BENCH_SNOW=$snow")
-    [[ -n "$terrain" ]] && env_args+=("TRY_BENCH_TERRAIN=$terrain")
-    [[ -n "$terrain_size" ]] && env_args+=("TRY_BENCH_TERRAIN_SIZE=$terrain_size")
-    [[ -n "$terrain_height_scale" ]] && env_args+=("TRY_BENCH_TERRAIN_HEIGHT_SCALE=$terrain_height_scale")
-    [[ -n "$terrain_height_offset" ]] && env_args+=("TRY_BENCH_TERRAIN_HEIGHT_OFFSET=$terrain_height_offset")
-    [[ -n "$terrain_chunk" ]] && env_args+=("TRY_BENCH_TERRAIN_CHUNK=$terrain_chunk")
-    [[ -n "$terrain_cells" ]] && env_args+=("TRY_BENCH_TERRAIN_CELLS=$terrain_cells")
-    [[ -n "$terrain_lods" ]] && env_args+=("TRY_BENCH_TERRAIN_LODS=$terrain_lods")
-    [[ -n "$terrain_near" ]] && env_args+=("TRY_BENCH_TERRAIN_NEAR=$terrain_near")
-    [[ -n "$terrain_skirt" ]] && env_args+=("TRY_BENCH_TERRAIN_SKIRT=$terrain_skirt")
-    [[ -n "$terrain_snow_depth" ]] && env_args+=("TRY_BENCH_TERRAIN_SNOW_DEPTH=$terrain_snow_depth")
-    [[ -n "$terrain_snow_wind_x" ]] && env_args+=("TRY_BENCH_TERRAIN_SNOW_WIND_X=$terrain_snow_wind_x")
-    [[ -n "$terrain_snow_wind_y" ]] && env_args+=("TRY_BENCH_TERRAIN_SNOW_WIND_Y=$terrain_snow_wind_y")
-    [[ -n "$terrain_snow_strength" ]] && env_args+=("TRY_BENCH_TERRAIN_SNOW_STRENGTH=$terrain_snow_strength")
-    [[ -n "$terrain_snow_generated" ]] && env_args+=("TRY_BENCH_TERRAIN_SNOW_GENERATED=$terrain_snow_generated")
-    [[ -n "$terrain_snow_seed" ]] && env_args+=("TRY_BENCH_TERRAIN_SNOW_SEED=$terrain_snow_seed")
-    [[ -n "$camera_height" ]] && env_args+=("TRY_BENCH_CAMERA_HEIGHT=$camera_height")
-    [[ -n "$shadows" ]] && env_args+=("TRY_BENCH_SHADOWS=$shadows")
-    [[ -n "$ssao" ]] && env_args+=("TRY_SSAO=$ssao")
-    [[ -n "$csm" ]] && env_args+=("TRY_CSM=$csm")
     [[ -n "$csm_cascades" ]] && env_args+=("TRY_CSM_CASCADES=$csm_cascades")
     [[ -n "$csm_distance" ]] && env_args+=("TRY_CSM_DISTANCE=$csm_distance")
-    [[ -n "$bloom" ]] && env_args+=("TRY_BLOOM=$bloom")
-    [[ -n "$bloom_intensity" ]] && env_args+=("TRY_BLOOM_INTENSITY=$bloom_intensity")
-    [[ -n "$bloom_threshold" ]] && env_args+=("TRY_BLOOM_THRESHOLD=$bloom_threshold")
     (( no_rt )) && env_args+=("TRY_NO_RT=1")
     (( ray_trace )) && env_args+=("TRY_RAY_TRACE=1")
     env_args+=("$@")
 
-    if [[ -n "$frames" ]]; then
-        log "==> $label ($frames frames + $warmup warmup, fixed step)"
-    else
-        log "==> $label (${seconds} s wall clock + ${warmup_s} s warmup)"
-    fi
+    log "==> $label ($scene)"
     local started_ns finished_ns
     started_ns=$(date +%s%N)
     if ! env "${env_args[@]}" "$binary" >"$app_log" 2>&1; then
@@ -427,6 +305,7 @@ run_once() {
     # Что реально собрано: пресет решает больше, чем флаги, а «а солнце тут есть?» — первый
     # вопрос к числу. Строку печатает само приложение.
     scene_note="$(grep -o 'benchmark scene: .*' "$app_log" | tail -1 | sed 's/^benchmark scene: //' || true)"
+    settings_note="$(grep -o 'benchmark settings: .*' "$app_log" | tail -1 | sed 's/^benchmark settings: //' || true)"
 
     # Режим презентации выбирает драйвер, и от него зависит смысл p50: fifo на 120 Гц — это
     # ровно 8.333 ms независимо от сцены.
@@ -462,12 +341,8 @@ for value in "${variants[@]}"; do
     extra=()
     if [[ -n "$value" ]]; then
         label="bench $sweep_key=$value"
-        # Два флага рендера читает не BenchConfig по TRY_BENCH_*, а приложение по своему
-        # имени; остальные ключи — поля BenchConfig.
         case "$sweep_key" in
-            ssao) extra+=("TRY_SSAO=$value") ;;
-            csm) extra+=("TRY_CSM=$value") ;;
-            bloom) extra+=("TRY_BLOOM=$value") ;;
+            warmup_frames) extra+=("TRY_BENCH_WARMUP=$value") ;;
             *) extra+=("TRY_BENCH_$(printf '%s' "$sweep_key" | tr '[:lower:]' '[:upper:]')=$value") ;;
         esac
     fi
@@ -489,24 +364,43 @@ for value in "${variants[@]}"; do
     # `s run` is the measured window (frames x mean frame), `s all` the whole process:
     # the difference is load, compile and shutdown, which is not part of the frame cost.
     run_s="$(awk -v ms="$mean_ms" -v n="$run_frames" 'BEGIN { printf "%.2f", ms * n / 1000 }')"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$run_frames" "$mean_ms" \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$run_frames" "$mean_ms" \
         "$(median_of "${fpses[@]}")" "$(median_of "${low1s[@]}")" "$(median_of "${low01s[@]}")" \
         "$(median_of "${p95s[@]}")" "$(median_of "${p99s[@]}")" "$(median_of "${maxes[@]}")" \
         "$run_s" "$(awk -v ms="$(cat "$kept.wall_ms")" 'BEGIN { printf "%.1f", ms / 1000 }')" \
-        "$kept.tsv" "$(rel "$(cat "$kept.capture")")" "$scene_note" >>"$summary"
+        "$kept.tsv" "$(rel "$(cat "$kept.capture")")" "$scene_note" "$settings_note" >>"$summary"
 done
 
 # --- summary -------------------------------------------------------------------------------
 printf '\n%s\n' "== benchmark =="
-if [[ -n "$frames" ]]; then
-    printf 'settings    %s frames (fixed mode: %s step(s) each) + %s warmup, %s%s, camera %s' \
-        "$frames" "$steps" "$warmup" "$size" "$( (( fullscreen )) && printf ', fullscreen' )" "$camera"
-else
-    printf 'settings    %s s of wall clock + %s s warmup, %s%s, camera %s%s' \
-        "$seconds" "$warmup_s" "$size" "$( (( fullscreen )) && printf ', fullscreen' )" "$camera" \
-        "$( [[ -n "$upscaler" ]] && printf ', upscaler %s' "$upscaler" )$( [[ -n "$preset" ]] && printf ', dlss preset %s' "$preset" )$( [[ -n "$exposure" ]] && printf ', exposure %s' "$exposure" )$( [[ -n "$bloom" ]] && printf ', bloom %s' "$bloom" )$( [[ -n "$bloom_intensity" ]] && printf ', bloom intensity %s' "$bloom_intensity" )$( [[ -n "$clouds" ]] && printf ', clouds %s' "$clouds" )$( [[ -n "$camera_height" ]] && printf ', camera height %s' "$camera_height" )"
+first_scene="$(awk -F'\t' 'NR == 1 { print $14 }' "$summary")"
+first_settings="$(awk -F'\t' 'NR == 1 { print $15 }' "$summary")"
+script_frames="$(printf '%s' "$first_settings" | sed -n 's/.* frames=\([0-9][0-9]*\).*/\1/p')"
+is_fixed=0
+if [[ -n "$frames" || ( -n "$script_frames" && "$script_frames" != 0 ) ]]; then
+    is_fixed=1
 fi
-printf '\n'
+render_note=""
+if [[ -n "$upscaler" ]]; then
+    render_note+=", upscaler $upscaler"
+fi
+if [[ -n "$preset" ]]; then
+    render_note+=", dlss preset $preset"
+fi
+if [[ -n "$csm_cascades" ]]; then
+    render_note+=", csm cascades $csm_cascades"
+fi
+if [[ -n "$csm_distance" ]]; then
+    render_note+=", csm distance $csm_distance"
+fi
+if (( ray_trace )); then
+    render_note+=", ray trace"
+fi
+if (( no_rt )); then
+    render_note+=", no rt"
+fi
+printf 'scene       %s\n' "$first_scene"
+printf 'settings    %s, %s%s%s\n' "${first_settings:-$scene}" "$size" "$( (( fullscreen )) && printf ', fullscreen' )" "$render_note"
 if (( offscreen )); then
     printf 'frame       offscreen %sx%s, no swapchain: the frame cost is GPU + CPU work, not the monitor\n' \
         "${size%x*}" "${size#*x}"
@@ -519,8 +413,8 @@ elif [[ -n "$present_note" ]]; then
 fi
 # `s run` — сколько заняли измеренные кадры, `s all` — весь процесс с загрузкой и компиляцией
 # сцены: их разница не потерянные кадры, а старт.
-if [[ -n "$frames" ]]; then
-    printf 'note        fixed mode: a frame is one simulation step, so a fast machine plays it fast-forward\n'
+if (( is_fixed )); then
+    printf 'note        fixed mode: a frame is a fixed number of simulation ticks, so a fast machine plays it fast-forward\n'
     printf 'note        `s run` is how long the measured frames took, `s all` the whole process\n'
 else
     printf 'note        real time: physics steps at 60 Hz whatever the frame rate, frames are unlimited,\n'
@@ -563,10 +457,11 @@ fi
 #     not from the zone table: a zone called at two levels reports the level of its last
 #     registration there, which is how the partition used to add up to 128%.
 printf '\n%s\n' "== where the frame goes =="
-while IFS=$'\t' read -r label _frames mean _fps _low1 _low01 p95 _p99 _max _run_s _all_s tsv _capture scene_note; do
+while IFS=$'\t' read -r label _frames mean _fps _low1 _low01 p95 _p99 _max _run_s _all_s tsv _capture scene_note _settings_note; do
     frame="$(awk -F'\t' '$1 == "run" { print $7 }' "$tsv")"
     printf '\n%s\n' "-- $label (frame mean $frame ms)"
     [[ -n "$scene_note" ]] && printf '   scene: %s\n' "$scene_note"
+    [[ -n "$_settings_note" ]] && printf '   settings: %s\n' "$_settings_note"
     printf '\n  %s\n' "CPU phases, children of the frame root: they add up to the frame"
     printf '  %-26s %9s %9s %9s\n' "phase" "total ms" "% frame" "self ms"
     awk -F'\t' -v frame="$frame" '

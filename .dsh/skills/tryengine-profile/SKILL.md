@@ -54,11 +54,14 @@ GPU-пассы; в горячем цикле на сотни тысяч вызо
 
 ## Бенчмарк
 
-`tools/bench.sh` (приложение `bench`) компилирует `tools/bench/EntryPoint.das` с диска и
-собирает одну сцену-бассейн из примитивов; ручки — `--lights`, `--shadows`, `--bodies`,
-`--spawn`, `--size`, `--camera`, `--exposure`, `--seconds`/`--frames`, `--sweep`,
-`--repeats`, `--save`, `--offscreen`, `--video`, `--shot`. Полный список и семантика —
-`tools/bench/README.md`, не копируй его сюда.
+`tools/bench.sh` (приложение `bench`) компилирует `tools/bench/EntryPoint.das` с диска,
+загружает сцену редактора (`--scene PATH`, по умолчанию `game/content/bench.scene`) через
+`Loader`/`Scene::Load` и крутит её кадровый цикл. Окно замера открывает компонент
+`Benchmark` (`tools/bench/BenchRunner.das`), повешенный на сущность сцены: его `[on_attach]`
+стартует замер, поля `seconds`/`warmup_s`/`frames`/`warmup_frames`/`steps`/`capture_mb` —
+дефолты сцены, CLI (`--seconds`, `--frames`, `--sweep`, `--repeats`, `--save`, `--offscreen`,
+`--video`, `--shot`, `--upscaler`, `--ray-trace`) их переопределяет. Полный список и
+семантика — `tools/bench/README.md`, не копируй его сюда.
 
 - Реальный режим (`--seconds`) — как у игрока: vsync выключен, физика фиксированным клоком,
   поза интерполируется; `--frames N` — фиксированный шаг на кадр для A/B, кадр-лога и

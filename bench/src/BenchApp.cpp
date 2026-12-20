@@ -204,6 +204,11 @@ void BenchApp::Init(const BenchOptions& options) {
     // просит сцена.
     RegisterArtifactDir(registry, "engine_content/artifacts");
     RegisterArtifactDir(registry, "game/artifacts");
+    // The scene is authored in the editor, so its documents and loose materials are addressed
+    // by uids exactly as the editor addresses them: register the same authoritative roots.
+    RegisterAuthoritativeDir(registry, "game/content");
+    RegisterAuthoritativeDir(registry, "game/data");
+    RegisterAuthoritativeDir(registry, "editor/assets");
 
     auto script_config = GetBenchScriptConfig(*engine_);
     // JIT идёт на пуле потоков: главный поток продолжает кадры, а EngineStart/GameStart
@@ -245,7 +250,9 @@ void BenchApp::Run() {
         if (!scripts_started_ && script_system.IsReady()) {
             TRY_PROFILE_SCOPE("Script.Start");
             script_system.InvokeFunctionFast<"EngineStart">();
-            script_system.InvokeFunctionFast<"GameStart">();
+            // The bench host's own entry points: the game's GameStart/GameUpdate belong to the
+            // game application, and the bench program only compiles the game's content types.
+            script_system.InvokeFunctionFast<"BenchStart">();
             scripts_started_ = true;
             ready_at_ = std::chrono::steady_clock::now();
             const double startup_ms =
@@ -256,7 +263,7 @@ void BenchApp::Run() {
 
         if (scripts_started_ && script_system.IsReady()) {
             script_system.InvokeFunctionSafe<"EngineUpdate">();
-            script_system.InvokeFunctionSafe<"GameUpdate">();
+            script_system.InvokeFunctionSafe<"BenchUpdate">();
         }
 
         {

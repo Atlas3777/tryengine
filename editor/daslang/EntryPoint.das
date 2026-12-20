@@ -15,3 +15,5 @@ require tryeditor/core/Editor
 require tryengine/world/Scene
 require tryengine/core/Input
 require game/Game
+// The Benchmark component is authored in scenes here and started by the bench application.
+require bench/BenchRunner

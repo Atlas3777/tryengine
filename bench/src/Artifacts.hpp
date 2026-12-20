@@ -21,4 +21,12 @@ namespace trybench {
 //! Отсутствующий корень — не ошибка: в чекауте без проекта игры нет `game/artifacts`.
 void RegisterArtifactDir(tryengine::resources::AssetRegistry& registry, eastl::string_view root);
 
+//! Регистрирует авторитетные файлы одного корня (`game/content`, `game/data`,
+//! `editor/assets`): путь -> uid из sidecar `<файл>.uid`, как это делает сканирование
+//! редактора. Без него сцена, составленная в редакторе, не найдёт свои материалы и
+//! документы в хосте без редактора. `.uid` и `.meta` — sidecar, а не ассеты.
+//!
+//! Отсутствующий корень — не ошибка.
+void RegisterAuthoritativeDir(tryengine::resources::AssetRegistry& registry, eastl::string_view root);
+
 }  // namespace trybench

@@ -68,10 +68,41 @@ struct ArtifactVisitor {
     }
 };
 
+//! Обход авторитетного корня: каждый не-sidecar файл становится известен реестру по своему
+//! uid, который читает или заводит `RegisterAuthoritative` — тот же путь, что у редактора.
+struct AuthoritativeVisitor {
+    tryengine::resources::AssetRegistry& registry;
+
+    bool OnDirectoryEnter(const eastl::string_view full_path, const eastl::string_view name) {
+        (void) full_path;
+        (void) name;
+        return true;
+    }
+
+    void OnDirectoryLeave() {}
+
+    void OnFile(const eastl::string_view full_path, const eastl::string_view name) {
+        if (EndsWith(name, ".uid") || EndsWith(name, ".meta"))
+            return;
+        registry.RegisterAuthoritative(eastl::string_view(full_path.data(), full_path.size()));
+    }
+
+private:
+    static bool EndsWith(const eastl::string_view text, const eastl::string_view suffix) {
+        return text.size() >= suffix.size() &&
+               eastl::string_view(text.data() + text.size() - suffix.size(), suffix.size()) == suffix;
+    }
+};
+
 }  // namespace
 
 void RegisterArtifactDir(tryengine::resources::AssetRegistry& registry, const eastl::string_view root) {
     ArtifactVisitor visitor{registry};
+    tryengine::filesystem::Walk(root, visitor);
+}
+
+void RegisterAuthoritativeDir(tryengine::resources::AssetRegistry& registry, const eastl::string_view root) {
+    AuthoritativeVisitor visitor{registry};
     tryengine::filesystem::Walk(root, visitor);
 }
 
